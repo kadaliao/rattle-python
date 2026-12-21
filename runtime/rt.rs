@@ -45,6 +45,14 @@ pub fn bound<'a, T>(value: &'a T, is_set: bool, name: &str) -> &'a T {
     value
 }
 
+// The same for a variable of the module.
+pub fn defined<'a, T>(value: &'a T, is_set: bool, name: &str) -> &'a T {
+    if !is_set {
+        fail("NameError", &format!("name '{}' is not defined", name));
+    }
+    value
+}
+
 // A module variable that functions use too.
 pub struct Global<T> {
     name: &'static str,
@@ -539,21 +547,21 @@ pub fn exp(x: f64) -> f64 {
 
 pub fn log(x: f64) -> f64 {
     if x <= 0.0 {
-        fail("ValueError", "expected a positive input")
+        fail("ValueError", &format!("expected a positive input, got {}", float_text(x)))
     }
     x.ln()
 }
 
 pub fn log2(x: f64) -> f64 {
     if x <= 0.0 {
-        fail("ValueError", "expected a positive input")
+        fail("ValueError", &format!("expected a positive input, got {}", float_text(x)))
     }
     x.log2()
 }
 
 pub fn log10(x: f64) -> f64 {
     if x <= 0.0 {
-        fail("ValueError", "expected a positive input")
+        fail("ValueError", &format!("expected a positive input, got {}", float_text(x)))
     }
     x.log10()
 }
@@ -1170,13 +1178,36 @@ impl fmt::Display for Str {
     }
 }
 
+// Whether repr() writes a character as it is: the rest are controls, spaces and private ones.
+fn is_printable(c: char) -> bool {
+    let c = c as u32;
+    if c < 0x7f {
+        return c >= 32;
+    }
+    !(c <= 0xa0 || c == 0xad || (c >= 0x600 && c <= 0x605) || c == 0x61c || c == 0x6dd || c == 0x70f
+        || c == 0x890 || c == 0x891 || c == 0x8e2 || c == 0x1680 || c == 0x180e || (c >= 0x2000 && c <= 0x200f)
+        || (c >= 0x2028 && c <= 0x202f) || (c >= 0x205f && c <= 0x206f) || c == 0x3000 || (c >= 0xe000 && c <= 0xf8ff)
+        || c == 0xfeff || (c >= 0xfff0 && c <= 0xfffb) || c == 0x110bd || c == 0x110cd || (c >= 0x13430 && c <= 0x1343f)
+        || (c >= 0x1bca0 && c <= 0x1bca3) || (c >= 0x1d173 && c <= 0x1d17a) || (c >= 0xe0001 && c <= 0xe007f) || c >= 0xf0000)
+}
+
+fn escaped(c: char) -> String {
+    let code = c as u32;
+    if code < 0x100 {
+        format!("\\x{:02x}", code)
+    } else if code < 0x10000 {
+        format!("\\u{:04x}", code)
+    } else {
+        format!("\\U{:08x}", code)
+    }
+}
+
 impl Value for Str {
     fn repr(&self, out: &mut String) {
         let s = self.as_str();
         let quote = if s.contains('\'') && !s.contains('"') { '"' } else { '\'' };
         out.push(quote);
         for c in s.chars() {
-            let code = c as u32;
             if c == '\\' {
                 out.push_str("\\\\");
             } else if c == quote {
@@ -1188,8 +1219,8 @@ impl Value for Str {
                 out.push_str("\\t");
             } else if c == '\r' {
                 out.push_str("\\r");
-            } else if code < 32 || code == 127 {
-                out.push_str(&format!("\\x{:02x}", code));
+            } else if !is_printable(c) {
+                out.push_str(&escaped(c));
             } else {
                 out.push(c);
             }

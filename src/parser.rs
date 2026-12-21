@@ -910,9 +910,25 @@ impl Parser {
                     parts.push(FPart::Lit(lit));
                     lit = String::new();
                 }
-                let toks = tokenize(expr.trim())?;
+                // `{x=}` stands for `x=` and the value.
+                let shown = expr.trim_end();
+                let last = shown.trim_end_matches('=');
+                if shown.len() == last.len() + 1 && !last.ends_with('!') && !last.ends_with('<') && !last.ends_with('>') {
+                    parts.push(FPart::Lit(expr.clone()));
+                    expr = last.to_string();
+                    if conv == ' ' && spec.is_empty() {
+                        conv = 'r';
+                    }
+                }
+                let toks = match tokenize(expr.trim()) {
+                    Ok(toks) => toks,
+                    Err(_) => return Err(format!("line {}: f-string: invalid expression '{}'", self.line(), expr)),
+                };
                 let mut sub = Parser::new(toks);
-                let e = sub.parse_testlist()?;
+                let e = match sub.parse_testlist() {
+                    Ok(e) if sub.is_newline() || sub.is_eof() => e,
+                    _ => return Err(format!("line {}: f-string: invalid expression '{}'", self.line(), expr)),
+                };
                 parts.push(FPart::Expr(e, conv, spec));
                 i = j + 1;
             } else if c == '}' {

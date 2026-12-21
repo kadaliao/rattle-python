@@ -1182,7 +1182,8 @@ impl Emitter {
                 return Ok((format!("globals.{}.get()", name), 'n'));
             }
             if has(&self.flagged, n) && (u == self.t.cur) {
-                return Ok((format!("rt::bound(&{}, has__{}, {})", name, n, quote(n)), 'r'));
+                let check = if u == 0 { "defined" } else { "bound" };
+                return Ok((format!("rt::{}(&{}, has__{}, {})", check, name, n, quote(n)), 'r'));
             }
             if u != 0 && has(&self.refs, n) {
                 return Ok((name, 'r'));

@@ -44,3 +44,5 @@ def shout(text, times):
     text += "!"
     return text * times
 print(shout(name, 2), name)
+n = 3
+print(f"{n=} {n = } {n!r:>4} {n + 1=:05d} {n == 3} {n != 3} {n >= 3}", repr("é\x00\x7f\u200b\ufeff\u3000"))

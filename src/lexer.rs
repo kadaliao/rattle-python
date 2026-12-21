@@ -349,6 +349,9 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, String> {
                 let lower = s.to_lowercase();
                 let raw = lower.contains("r");
                 let is_f = lower.contains("f");
+                if lower.contains("b") {
+                    return Err(format!("line {}: bytes are not supported", line));
+                }
                 let (text, np, nl) = read_string(&chars, p, raw, line)?;
                 pos = np;
                 let tok = if is_f { Tok::FStr(text) } else { Tok::Str(text) };

@@ -378,6 +378,30 @@ pub fn fmt_float(f: f64) -> String {
     }
 }
 
+// Whether repr() writes a character as it is: the rest are controls, spaces and private ones.
+fn is_printable(c: char) -> bool {
+    let c = c as u32;
+    if c < 0x7f {
+        return c >= 32;
+    }
+    !(c <= 0xa0 || c == 0xad || (c >= 0x600 && c <= 0x605) || c == 0x61c || c == 0x6dd || c == 0x70f
+        || c == 0x890 || c == 0x891 || c == 0x8e2 || c == 0x1680 || c == 0x180e || (c >= 0x2000 && c <= 0x200f)
+        || (c >= 0x2028 && c <= 0x202f) || (c >= 0x205f && c <= 0x206f) || c == 0x3000 || (c >= 0xe000 && c <= 0xf8ff)
+        || c == 0xfeff || (c >= 0xfff0 && c <= 0xfffb) || c == 0x110bd || c == 0x110cd || (c >= 0x13430 && c <= 0x1343f)
+        || (c >= 0x1bca0 && c <= 0x1bca3) || (c >= 0x1d173 && c <= 0x1d17a) || (c >= 0xe0001 && c <= 0xe007f) || c >= 0xf0000)
+}
+
+fn escaped(c: char) -> String {
+    let code = c as u32;
+    if code < 0x100 {
+        format!("\\x{:02x}", code)
+    } else if code < 0x10000 {
+        format!("\\u{:04x}", code)
+    } else {
+        format!("\\U{:08x}", code)
+    }
+}
+
 fn str_repr(st: &str) -> String {
     let q = if st.contains("'") && !st.contains("\"") { '"' } else { '\'' };
     let mut out = String::new();
@@ -394,6 +418,8 @@ fn str_repr(st: &str) -> String {
             out.push_str("\\t");
         } else if c == '\r' {
             out.push_str("\\r");
+        } else if !is_printable(c) {
+            out.push_str(&escaped(c));
         } else {
             out.push(c);
         }

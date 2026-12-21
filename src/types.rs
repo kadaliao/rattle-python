@@ -8,6 +8,14 @@
 use crate::ast::*;
 use std::rc::Rc;
 
+// The exceptions that a compiled program can raise. Nothing catches them, so they only have a name.
+const EXCEPTIONS: [&str; 24] = [
+    "ArithmeticError", "AssertionError", "AttributeError", "BufferError", "EOFError", "Exception", "FloatingPointError",
+    "ImportError", "IndexError", "KeyError", "LookupError", "MemoryError", "NameError", "NotImplementedError", "OSError",
+    "OverflowError", "RecursionError", "ReferenceError", "RuntimeError", "SystemError", "SystemExit", "TypeError",
+    "ValueError", "ZeroDivisionError",
+];
+
 #[derive(Clone, PartialEq)]
 pub enum Ty {
     Unknown,
@@ -1179,8 +1187,8 @@ impl Types {
             },
             _ => return self.err("this 'raise' is not supported in compiled programs"),
         };
-        if !name.ends_with("Error") && !name.ends_with("Exception") && name.as_str() != "SystemExit" {
-            return self.err("this 'raise' is not supported in compiled programs");
+        if !EXCEPTIONS.iter().any(|x| *x == name.as_str()) {
+            return self.err(&format!("the exception '{}' is not defined, or is not supported in compiled programs", name));
         }
         Ok((name.clone(), message))
     }
@@ -1271,7 +1279,7 @@ impl Types {
                         self.same(&x, ty, "this list")?;
                     }
                     Ty::Dict(k, v) => {
-                        self.same(&k, &i, "the keys of this dict")?;
+                        self.same(&k, &i, "the set of keys of this dict")?;
                         self.same(&v, ty, "the values of this dict")?;
                     }
                     Ty::Unknown | Ty::Var(_) => {
@@ -1398,7 +1406,7 @@ impl Types {
                 let mut vt = Ty::Unknown;
                 for (k, v) in pairs.iter() {
                     let k = self.value(k)?;
-                    kt = self.same(&kt, &k, "the keys of this dict")?;
+                    kt = self.same(&kt, &k, "the set of keys of this dict")?;
                     let v = self.value(v)?;
                     vt = self.same(&vt, &v, "the values of this dict")?;
                 }
@@ -1469,7 +1477,7 @@ impl Types {
                         Ok(Ty::Str)
                     }
                     Ty::Dict(k, v) => {
-                        self.same(&k, &it, "the keys of this dict")?;
+                        self.same(&k, &it, "the set of keys of this dict")?;
                         Ok(*v)
                     }
                     Ty::Tuple(parts) => {
@@ -2392,7 +2400,7 @@ impl Types {
                         self.same(&Ty::Str, &types[1], name)?;
                         Ok(Ty::Str)
                     }
-                    _ => self.err(&format!("this string method is not supported in compiled programs: {}()", name)),
+                    _ => self.err(&format!("{}() of a string, with these arguments, is not supported in compiled programs", name)),
                 }
             }
             Ty::Dict(k, v) => {
@@ -2402,11 +2410,11 @@ impl Types {
                 }
                 match (name, n) {
                     ("get", 2) | ("pop", 2) | ("setdefault", 2) => {
-                        self.same(k, &types[0], "the keys of this dict")?;
+                        self.same(k, &types[0], "the set of keys of this dict")?;
                         self.same(v, &types[1], "the values of this dict")
                     }
                     ("pop", 1) => {
-                        self.same(k, &types[0], "the keys of this dict")?;
+                        self.same(k, &types[0], "the set of keys of this dict")?;
                         Ok((**v).clone())
                     }
                     ("clear", 0) => Ok(Ty::None),
