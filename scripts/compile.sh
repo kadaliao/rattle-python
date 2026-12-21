@@ -3,7 +3,7 @@
 #
 # Compiles a Python program, with the modules that it imports, to a verified
 # Linux executable, called like the program unless you name it. The options are
-# those of the compiler: --big-ints, --trace, --path DIR and --include MODULE.
+# those of the compiler: --big-ints, --trace, --why, --path DIR and --include MODULE.
 #
 # RATTLE_DIR is as for scripts/prove.sh, and PROOFS_DIR is the OUT_DIR where that
 # script ran: this one reuses the proofs of the standard library and the runtime

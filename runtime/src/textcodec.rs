@@ -360,7 +360,7 @@ fn decode_escapes(bytes: &[u8], raw: bool, errors: &str, out: &mut String) -> R<
             if seen < digits {
                 let why = match c {
                     b'x' => "truncated \\xXX escape",
-                    b'u' => if raw { "truncated \\uXXXX escape" } else { "truncated \\uXXXX escape" },
+                    b'u' => "truncated \\uXXXX escape",
                     _ => "truncated \\UXXXXXXXX escape",
                 };
                 bad(out, shown, bytes, start, i, why, errors)?;

@@ -31,6 +31,8 @@ use std::thread;
 // Expressions may be nested deeply, and the compiler calls itself for each level.
 const STACK_BYTES: usize = 512 * 1024 * 1024;
 
+const VERSION: &str = "0.3.0";
+
 const USAGE: &str = "usage: rattle-python [--big-ints] [--trace] [--why] [--path DIR] [--include MODULE] [--lib DIR] FILE.py";
 
 fn main() {
@@ -78,6 +80,10 @@ fn run(args: Vec<String>) -> i32 {
             "--big-ints" => big_ints = true,
             "--trace" => trace = true,
             "--why" => why = true,
+            "--version" => {
+                println!("rattle-python {}", VERSION);
+                return 0;
+            }
             "--path" if i + 1 < args.len() => {
                 i += 1;
                 search.push(args[i].clone());
