@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Compares random expressions in compiled programs with CPython.
+"""Compares random compiled programs with CPython: half have expressions, and half have statements.
 
 usage: tests/compiled/fuzz.py RATTLE_PYTHON [PROGRAMS] [SEED]
 
-It compiles the generated code with rustc, to be quick. Each expression gives a
-value in CPython that fits in 64 bits, so a compiled program has to print the same.
+It compiles the generated code with rustc, to be quick. Each value in CPython fits
+in 64 bits, so a compiled program has to print the same.
 """
 import os
 import random
@@ -109,7 +109,8 @@ class Random:
                 lambda: f"({make('float')} {r.choice(['+', '-', '*', '/', '//', '%'])} {number()})",
                 lambda: f"({number()} {r.choice(['+', '-', '*', '/', '//', '%'])} {make('float')})",
                 lambda: f"({make('int')} / {make('int')})",
-                lambda: f"({make('float')} ** 2)",
+                # The last digit of a power differs between C libraries.
+                lambda: f"round({make('float')} ** 2, 3)",
                 lambda: f"-{make('float')}",
                 lambda: f"abs({make('float')})",
                 lambda: f"float({number()})",
@@ -182,7 +183,158 @@ class Random:
         return r.choice(choices[kind])()
 
 
+class Statements:
+    """Functions that change ints and lists of ints, which other variables may share."""
+
+    def __init__(self, seed):
+        self.r = random.Random(seed)
+        self.lines = []
+        self.functions = []
+        self.loops = 0
+
+    def int(self, d=2):
+        r = self.r
+        kind = r.randrange(12) if d else r.randrange(3)
+        if kind < 2:
+            return r.choice(self.ints)
+        if kind == 2:
+            return str(r.randrange(-3, 10))
+        if kind < 5:
+            return f"({self.int(d - 1)} {r.choice('+-*')} {self.int(d - 1)}) % {r.choice([7, 101, -13])}"
+        if kind == 5:
+            return f"({self.int(d - 1)} // {r.choice([2, 3, -4])})"
+        if kind == 6:
+            return f"len({r.choice(self.lists)})"
+        if kind == 7:
+            return f"sum({r.choice(self.lists)}) % 1009"
+        if kind == 8:
+            return f"at({r.choice(self.lists)}, {self.int(d - 1)})"
+        if kind == 9:
+            return f"({self.int(d - 1)} if {self.test(d - 1)} else {self.int(d - 1)})"
+        if kind == 10 and self.functions:
+            return f"{r.choice(self.functions)}({self.int(0)}, {r.choice(self.lists)})"
+        return f"({self.int(d - 1)} {r.choice(['and', 'or'])} {self.int(d - 1)})"
+
+    def test(self, d=1):
+        r = self.r
+        return r.choice([
+            lambda: f"{self.int(d)} {r.choice(['<', '<=', '==', '!=', '>'])} {self.int(d)}",
+            lambda: f"{self.int(d)} in {r.choice(self.lists)}",
+            lambda: r.choice(self.lists),
+            lambda: f"not {r.choice(self.ints)}",
+            lambda: f"{r.choice(self.lists)} == {r.choice(self.lists)}",
+            lambda: f"{self.int(0)} < {self.int(0)} <= {self.int(0)}",
+        ])()
+
+    def list(self):
+        r = self.r
+        return r.choice([
+            lambda: r.choice(self.lists),
+            lambda: f"{r.choice(self.lists)}[{r.choice(['', '1', '-3'])}:{r.choice(['', '4', '-1'])}]",
+            lambda: f"[{self.int()}, {self.int()}]",
+            lambda: f"({r.choice(self.lists)} + {r.choice(self.lists)})[:9]",
+            lambda: f"[(e_ + {self.int(1)}) % 50 for e_ in {r.choice(self.lists)}]",
+            lambda: f"sorted({r.choice(self.lists)})",
+            lambda: "[]",
+        ])()
+
+    def add(self, indent, text):
+        self.lines.append("    " * indent + text)
+
+    def block(self, indent, size, depth, loop, function):
+        for _ in range(size):
+            self.statement(indent, depth, loop, function)
+
+    def statement(self, indent, depth, loop, function):
+        r = self.r
+        kind = r.randrange(19 if depth else 13)
+        a, b, x, y = r.choice(self.ints), r.choice(self.ints), r.choice(self.lists), r.choice(self.lists)
+        if kind == 0:
+            self.add(indent, f"{a} = {self.int()}")
+        elif kind == 1:
+            self.add(indent, f"{a} {r.choice(['+=', '-='])} {self.int()}")
+            self.add(indent, f"{a} %= 1000")
+        elif kind == 2 and a != b:
+            self.add(indent, f"{a}, {b} = {self.int()}, {self.int()}")
+        elif kind in (3, 4):
+            self.add(indent, f"{x} = {self.list()}")
+        elif kind == 5:
+            self.add(indent, f"if len({x}) < 20:")
+            self.add(indent + 1, r.choice([f"{x}.append({self.int()})", f"{x} += [{self.int()}]", f"{x}.insert({self.int(0)}, {self.int()})"]))
+        elif kind == 6:
+            self.add(indent, f"if {x}:")
+            self.add(indent + 1, r.choice([f"{x}[-1] = {self.int()}", f"{x}[0] += {self.int()}", f"{a} = {x}.pop()", f"{x}[0], {x}[-1] = {x}[-1], {x}[0]", f"del {x}[0]"]))
+            self.add(indent, f"if {x} and abs({x}[0]) > 1000:")
+            self.add(indent + 1, f"{x}[0] %= 1000")
+        elif kind == 7:
+            self.add(indent, f"{x}.{r.choice(['sort', 'reverse'])}()")
+        elif kind == 8:
+            self.add(indent, f"print({a}, {x}, {b}, {y})")
+        elif kind == 9:
+            self.add(indent, f"print({self.int()}, {self.test()}, {self.int()})")
+        elif kind == 10 and loop:
+            self.add(indent, f"if {self.test()}:")
+            self.add(indent + 1, r.choice(["break", "continue"]))
+        elif kind == 11 and function:
+            self.add(indent, f"if {self.test()}:")
+            self.add(indent + 1, f"return {self.int()}")
+        elif kind == 12:
+            self.add(indent, f"{x} = {y}")
+        elif kind in (13, 14):
+            self.add(indent, f"if {self.test()}:")
+            self.block(indent + 1, r.randrange(1, 3), depth - 1, loop, function)
+            if r.random() < 0.5:
+                self.add(indent, f"elif {self.test()}:")
+                self.block(indent + 1, r.randrange(1, 3), depth - 1, loop, function)
+            if r.random() < 0.5:
+                self.add(indent, "else:")
+                self.block(indent + 1, r.randrange(1, 3), depth - 1, loop, function)
+        elif kind in (15, 16, 17):
+            self.loops += 1
+            var = r.choice([a, f"i{self.loops}"])
+            over = r.choice([f"range({r.randrange(0, 5)})", f"range({r.randrange(0, 5)}, {r.randrange(-2, 3)}, -1)", f"{x}[:4]", x])
+            guard = f"n{self.loops}"
+            self.add(indent, f"{guard} = 0")
+            self.add(indent, f"for {var} in {over}:")
+            self.add(indent + 1, f"{guard} += 1")
+            self.add(indent + 1, f"if {guard} > 6:")
+            self.add(indent + 2, "break")
+            self.ints.append(var)
+            self.block(indent + 1, r.randrange(1, 4), depth - 1, True, function)
+            self.ints.pop()
+            if r.random() < 0.3:
+                self.add(indent, "else:")
+                self.block(indent + 1, 1, 0, loop, function)
+        elif kind == 18:
+            self.loops += 1
+            guard = f"n{self.loops}"
+            self.add(indent, f"{guard} = 0")
+            self.add(indent, f"while {guard} < 4 and ({self.test()}):")
+            self.add(indent + 1, f"{guard} += 1")
+            self.block(indent + 1, r.randrange(1, 4), depth - 1, True, function)
+        else:
+            self.add(indent, "pass")
+
+    def program(self):
+        r = self.r
+        self.lines += ["g = 5", "calls = 0", "shared = [4, 1, 3]", ""]
+        self.lines += ["def at(items: list[int], i):", "    return items[i % len(items)] if items else -1", ""]
+        for name in ("f1", "f2", "f3"):
+            self.ints, self.lists = ["p", "u", "g"], ["q", "s", "shared"]
+            self.lines += [f"def {name}(p, q: list[int]):", "    global g, calls, shared", "    calls += 1", "    if calls > 400:", "        return 0", "    u = p % 11", "    s = q"]
+            self.block(1, r.randrange(4, 9), 2, False, True)
+            self.lines += [f"    return {self.int()}", ""]
+            self.functions.append(name)
+        self.ints, self.lists = ["a", "b", "g"], ["x", "y", "shared"]
+        self.lines += ["a = 1", "b = -2", "x = [3, 5, 8, 2]", "y = x"]
+        self.block(0, 25, 2, False, False)
+        self.lines += ["print(a, b, g, calls, x, y, shared)"]
+        return "\n".join(self.lines) + "\n"
+
+
 def program(seed):
+    if seed % 2:
+        return Statements(seed).program()
     rng = Random(seed)
     lines = []
     for kind, names in VARIABLES.items():
@@ -214,6 +366,10 @@ def run(compiler, folder, seed):
     if got.stdout == want.stdout:
         return None
     sources = open(source).read().splitlines()
+    if seed % 2:
+        lines = list(zip(got.stdout.split("\n"), want.stdout.split("\n")))
+        i = next((i for i, (x, y) in enumerate(lines) if x != y), len(lines))
+        return f"seed {seed}: line {i + 1} of the output differs: {lines[i:i + 1]}\n{got.stderr[-300:]}{want.stderr[-300:]}"
     prints = [x for x in sources if x.startswith("print(")]
     a, b = got.stdout.split("\n"), want.stdout.split("\n")
     for i, (x, y) in enumerate(zip(a, b)):

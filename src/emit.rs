@@ -1035,7 +1035,7 @@ impl Emitter {
                     return Ok(());
                 }
                 if let Expr::Index(b, j) = &**a {
-                    if matches!(self.t.value(b)?, Ty::List(_)) {
+                    if matches!(self.t.value(b)?, Ty::List(_)) && !self.effects(i) {
                         let b = self.recv(b)?;
                         let j = self.int(j)?;
                         let i = self.int(i)?;
@@ -1059,22 +1059,27 @@ impl Emitter {
         }
     }
 
+    // Whether no function call can make an expression stand for something else.
+    fn is_fixed(&self, e: &Expr) -> bool {
+        match e {
+            Expr::Int(_) | Expr::Float(_) | Expr::Bool(_) | Expr::Str(_) => true,
+            Expr::Unary(_, x) => self.is_fixed(x),
+            Expr::Name(n) => match self.t.find_var(n) {
+                Some((0, _)) => self.t.find_scope(n).is_some() || self.share_of(n) != Some(Share::Slot),
+                _ => true,
+            },
+            _ => false,
+        }
+    }
+
     fn aug_assign(&mut self, target: &Expr, op: &str, v: &Expr) -> C<()> {
         let ty = self.t.value(target)?;
-        if op == "+" && matches!(ty, Ty::List(_)) {
-            let a = self.recv(target)?;
-            let vt = if self.is_iterator(v) { Ty::Unknown } else { self.t.value(v)? };
-            if matches!(vt, Ty::List(_)) {
-                let v = self.by_ref(v)?;
-                self.line(&format!("{}.extend({});", a, v));
-            } else {
-                let it = self.iter_code(v)?;
-                self.line(&format!("{}.extend(&rt::List::collect({}));", a, it.s));
-            }
-            return Ok(());
-        }
+        let extends = op == "+" && matches!(ty, Ty::List(_));
+        // Python reads the target first and sets it last, whatever the value does in between.
+        let moves = self.effects(v) && !self.is_fixed(target);
         if let Expr::Index(a, i) = target {
-            if !is_simple(a) || !is_simple(i) {
+            let again = !extends && (!is_simple(a) || !is_simple(i));
+            if again || (moves && !(self.is_fixed(a) && self.is_fixed(i))) {
                 // Each part of the target is worked out once.
                 let at = self.t.value(a)?;
                 let it = self.t.value(i)?;
@@ -1088,6 +1093,18 @@ impl Emitter {
                 self.t.scope.truncate(depth);
                 return Ok(());
             }
+        }
+        if extends {
+            let a = if moves { self.keep(target)? } else { self.recv(target)? };
+            let vt = if self.is_iterator(v) { Ty::Unknown } else { self.t.value(v)? };
+            if matches!(vt, Ty::List(_)) {
+                let v = self.by_ref(v)?;
+                self.line(&format!("{}.extend({});", a, v));
+            } else {
+                let it = self.iter_code(v)?;
+                self.line(&format!("{}.extend(&rt::List::collect({}));", a, it.s));
+            }
+            return if moves { self.store(target, &ty, &a) } else { Ok(()) };
         }
         if let Expr::Name(n) = target {
             let plain = match self.t.find_var(n) {
