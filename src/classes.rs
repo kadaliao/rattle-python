@@ -576,6 +576,12 @@ impl Gen {
         if self.is_unset(&v) && !is_special(&text) {
             return Ok(Val { ty: Ty::Bot, ..v });
         }
+        if is_single(&v.ty) && !v.quiet {
+            let mut lets = String::new();
+            let v = self.settle(v, &mut lets);
+            let out = self.get_attr(v, name)?;
+            return Ok(self.after(&lets, &out));
+        }
         match &v.ty {
             Ty::Bot => return Ok(v),
             Ty::Module(m) => return self.module_attr(*m, name),
@@ -645,7 +651,9 @@ impl Gen {
             // A method with its object
             if field.is_none() && groups.len() == 1 {
                 if let Some((_, Member::Static(u))) = &groups[0].0 {
-                    return Ok(quiet("()".to_string(), Ty::Func(*u)));
+                    let mut lets = String::new();
+                    self.settle(v, &mut lets);
+                    return Ok(self.after(&lets, &quiet("()".to_string(), Ty::Func(*u))));
                 }
             }
             if field.is_none() && !is_special(&text) && groups.iter().all(|(m, _)| matches!(m, Some((_, Member::Method(_))))) {
@@ -654,7 +662,8 @@ impl Gen {
             return self.dynamic_attr(&v, name);
         }
         let mut lets = String::new();
-        let obj = if groups.len() == 1 && field.is_none() { v } else { self.settle(v, &mut lets) };
+        let is_read = matches!(groups[0].0, Some((_, Member::Property(_, _))));
+        let obj = if groups.len() == 1 && field.is_none() && (is_read || v.quiet) { v } else { self.settle(v, &mut lets) };
         let mut arms = Vec::new();
         for (m, classes) in groups {
             let val = match m {
@@ -852,6 +861,9 @@ impl Gen {
         let mut lets = String::new();
         let mut obj = v;
         let mut given = args.clone();
+        if groups.len() == 1 && !matches!(groups[0].0, Some((_, Member::Method(_) | Member::Property(_, _)))) && !obj.quiet {
+            obj = self.settle(obj, &mut lets);
+        }
         if groups.len() > 1 {
             obj = self.settle(obj, &mut lets);
             if !args.odd {
@@ -1031,6 +1043,12 @@ impl Gen {
 
     // type(v)
     pub fn type_of(&mut self, v: Val) -> C<Val> {
+        if !v.quiet && !matches!(v.ty, Ty::Dyn | Ty::Bot | Ty::Opt(_) | Ty::Num | Ty::Iter(_) | Ty::Method(_, _) | Ty::Dict(_, _)) {
+            let mut lets = String::new();
+            let v = self.settle(v, &mut lets);
+            let out = self.type_of(v)?;
+            return Ok(self.after(&lets, &out));
+        }
         match &v.ty {
             Ty::Inst(c) => {
                 let c = *c;

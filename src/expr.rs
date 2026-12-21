@@ -129,6 +129,11 @@ fn set_operation(op: &str) -> &'static str {
     }
 }
 
+// Whether a value is known without its code, which still has something to do
+fn is_known(v: &Val) -> bool {
+    (is_single(&v.ty) || v.ty == Ty::None) && !v.quiet
+}
+
 impl Gen {
     // A value that never comes, since the code leaves with an error first
     pub fn throw(&self, exc: &str) -> Val {
@@ -968,6 +973,12 @@ impl Gen {
         if self.is_open(a) || self.is_open(b) {
             return Ok("false".to_string());
         }
+        if is_known(a) || is_known(b) {
+            let mut lets = String::new();
+            let (a, b) = (self.settle(a.clone(), &mut lets), self.settle(b.clone(), &mut lets));
+            let code = self.equals(&a, &b)?;
+            return Ok(self.wrap(&lets, &code));
+        }
         if matches!(a.ty, Ty::Inst(_)) || matches!(b.ty, Ty::Inst(_)) {
             let out = self.split_pair(a, b, "__eq__", "__eq__", &mut |g: &mut Gen, a: &Val, b: &Val| Ok(own(g.equals(a, b)?, Ty::Bool)))?;
             if let Some(out) = out {
@@ -1099,6 +1110,12 @@ impl Gen {
     pub fn is_same(&mut self, a: &Val, b: &Val) -> C<String> {
         if self.is_open(a) || self.is_open(b) {
             return Ok("false".to_string());
+        }
+        if is_known(a) || is_known(b) {
+            let mut lets = String::new();
+            let (a, b) = (self.settle(a.clone(), &mut lets), self.settle(b.clone(), &mut lets));
+            let code = self.is_same(&a, &b)?;
+            return Ok(self.wrap(&lets, &code));
         }
         Ok(match (&a.ty, &b.ty) {
             (Ty::None, Ty::None) => "true".to_string(),

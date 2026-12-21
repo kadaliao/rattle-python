@@ -427,6 +427,11 @@ impl FloatSum {
         FloatSum { total: from, lost: 0.0 }
     }
 
+    // The first float after an int
+    pub fn begin(&mut self, x: f64) {
+        self.total += x;
+    }
+
     #[inline]
     pub fn add(&mut self, x: f64) {
         let t = self.total + x;

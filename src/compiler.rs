@@ -1173,6 +1173,15 @@ impl Gen {
         if b.quiet || is_plain_code(&a.code) { a } else { self.settle(a, lets) }
     }
 
+    // A value that comes after what `lets` does
+    pub fn after(&mut self, lets: &str, v: &Val) -> Val {
+        if lets.is_empty() {
+            return v.clone();
+        }
+        let code = if is_single(&v.ty) { v.code.clone() } else { self.owned(v) };
+        own(self.wrap(lets, &code), v.ty.clone())
+    }
+
     pub fn wrap(&self, lets: &str, code: &str) -> String {
         if lets.is_empty() { code.to_string() } else { format!("({{ {}{} }})", lets, code) }
     }

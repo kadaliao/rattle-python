@@ -945,6 +945,12 @@ impl Gen {
 
     pub fn method_val(&mut self, v: Val, name: Sym, args: &Args) -> C<Val> {
         let v = self.unwrap(v, &format!(".{}", name.text()));
+        if is_single(&v.ty) && !v.quiet {
+            let mut lets = String::new();
+            let v = self.settle(v, &mut lets);
+            let out = self.method_val(v, name, args)?;
+            return Ok(self.after(&lets, &out));
+        }
         let out = match &v.ty {
             Ty::Module(_) => {
                 let f = self.get_attr(v.clone(), name)?;
@@ -1971,8 +1977,11 @@ impl Gen {
         let total = self.slot(s);
         let floats = self.site(e.id, 1);
         let is_float = self.slot(floats) == Ty::Float && matches!(total, Ty::Int | Ty::Num | Ty::Float);
+        // Numbers and values of any type need the correction for floats too.
+        let is_any = !is_float && matches!(total, Ty::Dyn | Ty::Num | Ty::Float);
         let out = self.temp("n");
         let start_is_int = start.ty == Ty::Int;
+        let start_is_zero = !start_is_int || start.code == "0i64";
         let code = self.capture(&mut |g: &mut Gen| {
             let label = g.temp("l");
             let (out, total) = (out.clone(), total.clone());
@@ -1984,7 +1993,10 @@ impl Gen {
                 if ty == Ty::Float {
                     g.flow_slot(floats, &Ty::Float);
                     if is_float {
-                        g.line(&format!("{}.add({}); {}_some = true;", out, g.owned(&x), out));
+                        let x = g.owned(&x);
+                        g.line(&if start_is_zero { format!("{}.add({}); {}_some = true;", out, x, out) } else {
+                            format!("if {}_some {{ {}.add({}); }} else {{ {}.begin({}); {}_some = true; }}", out, out, x, out, x, out)
+                        });
                         return Ok(());
                     }
                 } else {
@@ -1992,6 +2004,17 @@ impl Gen {
                     if old != Ty::Bot || ty != Ty::Int {
                         g.flow_slot(floats, &Ty::Dyn);
                     }
+                }
+                if is_any {
+                    let new = match (&total, &ty) {
+                        (Ty::Num | Ty::Float, Ty::Int | Ty::Num | Ty::Float) => Ty::Num,
+                        _ => Ty::Dyn,
+                    };
+                    let x = g.dynamic_ref(&x)?;
+                    let code = g.q(&format!("{}.add({})", out, x));
+                    g.line(&format!("{};", code));
+                    g.flow_slot(s, &new);
+                    return Ok(());
                 }
                 let new = g.binary("+", place(out.clone(), total.clone()), x)?;
                 g.flow_slot(s, &new.ty);
@@ -2010,6 +2033,13 @@ impl Gen {
                     head, code, out, out, self.owned(&start)), Ty::Num));
             }
             return Ok(own(format!("({{ {}{}{}.value() }})", head, code, out), Ty::Float));
+        }
+        if is_any {
+            let from = self.dynamic(&start)?;
+            let head = self.q(&format!("Sum::new({})", from));
+            let v = format!("({{ let mut {} = {};\n{}{}.value() }})", out, head, code, out);
+            let v = self.convert(&own(v, Ty::Dyn), &total)?;
+            return Ok(own(v, total));
         }
         let first = self.convert(&start, &total)?;
         Ok(own(format!("({{ let mut {}: {} = {};\n{}{} }})", out, self.rty(&total), first, code, out), total))

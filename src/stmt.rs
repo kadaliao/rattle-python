@@ -580,7 +580,10 @@ impl Gen {
         let val = self.unwrap(val, "unpacking");
         if let (Ty::Tuple(parts), None) = (&val.ty, star) {
             if parts.len() != items.len() {
-                let code = self.fail(&format!("wrong_count({}, {})", parts.len(), items.len()));
+                let mut lets = String::new();
+                self.settle(val.clone(), &mut lets);
+                let code = self.fail(&format!("wrong_count({}, {})", items.len(), parts.len()));
+                self.line(&lets);
                 self.line(&format!("if true {{ {}; }}", code));
                 return Ok(());
             }

@@ -74,45 +74,66 @@ pub fn sum_floats<I: Steps<Item = f64>>(items: I, from: Num) -> R<Num> {
     Ok(if any { Num::F(sum.value()) } else { from })
 }
 
-pub fn sum_v<I: Steps<Item = V>>(items: I, from: V) -> R<V> {
-    let mut items = items;
-    let mut out = from;
-    if let V::Str(_) = &out {
-        return Err(type_error("sum() can't sum strings [use ''.join(seq) instead]"));
+// The sum of values of any type. As in CPython, floats that follow ints or the start add up with a correction,
+// until something comes that isn't a number.
+pub struct Sum {
+    out: V,
+    floats: Option<FloatSum>,
+    // Whether only ints came until now
+    ints: bool,
+}
+
+impl Sum {
+    pub fn new(from: V) -> R<Sum> {
+        let floats = match &from {
+            V::Str(_) => return Err(type_error("sum() can't sum strings [use ''.join(seq) instead]")),
+            V::Float(x) => Some(FloatSum::new(*x)),
+            _ => None,
+        };
+        let ints = matches!(from, V::Int(_));
+        Ok(Sum { out: from, floats, ints })
     }
-    let mut floats: Option<FloatSum> = None;
-    while let Some(x) = items.step()? {
-        // Floats add up with a correction, as long as only numbers come.
-        if let Some(sum) = &mut floats {
-            match &x {
+
+    pub fn add(&mut self, x: &V) -> R<()> {
+        if let Some(sum) = &mut self.floats {
+            match x {
                 V::Float(y) => {
                     sum.add(*y);
-                    continue;
+                    return Ok(());
                 }
                 V::Int(y) => {
                     sum.add(*y as f64);
-                    continue;
+                    return Ok(());
                 }
-                _ => out = V::Float(sum.value()),
+                _ => self.out = V::Float(sum.value()),
             }
-            floats = None;
-        } else if let (V::Float(y), V::Int(_) | V::Float(_)) = (&x, &out) {
-            let mut sum = FloatSum::new(to_float(&out)?);
-            sum.add(*y);
-            floats = Some(sum);
-            continue;
-        } else if let (V::Int(y), V::Float(z)) = (&x, &out) {
-            let mut sum = FloatSum::new(*z);
-            sum.add(*y as f64);
-            floats = Some(sum);
-            continue;
+            self.floats = None;
         }
-        out = add_v(&out, &x)?;
+        self.out = add_v(&self.out, x)?;
+        if self.ints && !matches!(x, V::Int(_) | V::Bool(_)) {
+            self.ints = false;
+            if let V::Float(y) = &self.out {
+                self.floats = Some(FloatSum::new(*y));
+            }
+        }
+        Ok(())
     }
-    Ok(match floats {
-        Some(sum) => V::Float(sum.value()),
-        None => out,
-    })
+
+    pub fn value(self) -> V {
+        match self.floats {
+            Some(sum) => V::Float(sum.value()),
+            None => self.out,
+        }
+    }
+}
+
+pub fn sum_v<I: Steps<Item = V>>(items: I, from: V) -> R<V> {
+    let mut items = items;
+    let mut sum = Sum::new(from)?;
+    while let Some(x) = items.step()? {
+        sum.add(&x)?;
+    }
+    Ok(sum.value())
 }
 
 pub fn any<T: Value, I: Steps<Item = T>>(items: I) -> R<bool> {
