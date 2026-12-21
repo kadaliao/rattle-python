@@ -471,7 +471,7 @@ impl Gen {
                 let test = self.cond(c)?;
                 let (a, b) = (self.expr(a)?, self.expr(b)?);
                 let ty = self.kept_join(&a.ty, &b.ty);
-                let is_quiet = a.quiet && b.quiet;
+                let is_quiet = a.quiet && b.quiet && is_calm(&test);
                 let (a, b) = (self.convert(&a, &ty)?, self.convert(&b, &ty)?);
                 Val { quiet: is_quiet, ..own(format!("(if {} {{ {} }} else {{ {} }})", test, a, b), ty) }
             }

@@ -49,10 +49,10 @@ impl Gen {
         let mut kinds = Vec::new();
         for a in args.iter() {
             let v = self.expr(&a.value)?;
-            // A keyword may have another place than its parameter, so what has effects runs first.
-            let v = if odd || args.iter().any(|a| matches!(a.kind, ArgKind::Kw(_))) && !v.quiet {
+            // A keyword may have another place than its parameter, so what has effects or may fail runs first.
+            let v = if odd || args.iter().any(|a| matches!(a.kind, ArgKind::Kw(_))) && !(if args.len() > 1 { is_idle(&v) } else { v.quiet }) {
                 let mut lets = String::new();
-                let v = self.settle(v, &mut lets);
+                let v = if odd { self.settle(v, &mut lets) } else { self.settle_all(v, &mut lets) };
                 out.lets.push_str(&lets);
                 v
             } else {

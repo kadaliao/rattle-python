@@ -592,7 +592,13 @@ impl Gen {
                 for (x, y) in x.iter().zip(y.iter()) {
                     out.push(self.join(x, y));
                 }
-                tuple_of(out)
+                let new = tuple_of(out);
+                // A tuple that gets another one like itself each time would never have a type.
+                if tuple_depth(&new) > 8 {
+                    self.escape(&new);
+                    return Ty::Dyn;
+                }
+                new
             }
             (Ty::Inst(c), Ty::Inst(d)) if self.classes[*c].family == self.classes[*d].family => Ty::Inst(self.common(*c, *d)),
             (Ty::Inst(c), Ty::Inst(d)) if self.unite(*c, *d) => Ty::Dyn,
@@ -2071,6 +2077,34 @@ pub fn is_sure(code: &str) -> bool {
 // Whether the program can go without working out a value
 pub fn is_idle(v: &Val) -> bool {
     v.quiet && is_sure(&v.code)
+}
+
+// Whether code only looks at values, and calls nothing that the program may define
+pub fn is_calm(code: &str) -> bool {
+    let bytes = code.as_bytes();
+    for i in 0..bytes.len() {
+        if bytes[i] != b'(' {
+            continue;
+        }
+        let mut from = i;
+        while from > 0 && (bytes[from - 1].is_ascii_alphanumeric() || matches!(bytes[from - 1], b'_' | b'!')) {
+            from -= 1;
+        }
+        if !matches!(&code[from..i], "" | "is_some" | "is_none" | "is_empty" | "get" | "borrow" | "len" | "matches!" | "seen" | "defined" | "Some" | "if"
+            | "match" | "Int" | "Bool" | "Str" | "Float" | "same" | "new") {
+            return false;
+        }
+    }
+    true
+}
+
+// How many tuples are in each other
+fn tuple_depth(t: &Ty) -> usize {
+    match t {
+        Ty::Tuple(items) => 1 + items.iter().map(|x| tuple_depth(x)).max().unwrap_or(0),
+        Ty::Opt(x) => tuple_depth(x),
+        _ => 0,
+    }
 }
 
 pub fn is_plain_code(code: &str) -> bool {
