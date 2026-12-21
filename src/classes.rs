@@ -95,7 +95,8 @@ fn has_method(t: &Ty, name: &str) -> bool {
 impl Gen {
     // Asks to start again with a class, and those that come from it, made when the program runs
     pub fn make_dynamic<T>(&mut self, c: usize) -> C<T> {
-        if std::env::var("WHY").is_ok() { eprintln!("DYN {} line {} of {}", self.classes[c].name.text(), self.line, self.modules[self.units[self.fun.unit].module].name); }
+        let name = self.classes[c].name.text();
+        self.explain(format!("the objects of {} are made when the program runs", name));
         let mut keys = self.class_keys(c);
         if keys.len() > 1 && !self.classes[c].mixed {
             // Only the class at the top of its own line, not all that it is used together with
@@ -156,7 +157,6 @@ impl Gen {
     pub fn note_any_attr(&mut self) {
         let module = self.units[self.fun.unit].module;
         if !self.any_attr && !self.modules[module].library {
-            if std::env::var("WHY").is_ok() { eprintln!("any_attr line {} of {}", self.line, self.modules[module].name); }
             self.any_attr = true;
             self.change("an attribute by any name");
         }
@@ -167,7 +167,6 @@ impl Gen {
         if !self.any_set {
             self.any_set = true;
             self.any_attr = true;
-            if std::env::var("WHY").is_ok() { eprintln!("any_set line {} of {}", self.line, self.modules[self.units[self.fun.unit].module].name); }
             self.change("a write to an attribute by any name");
         }
     }
@@ -350,7 +349,9 @@ impl Gen {
         let new = self.join(&old, &t);
         if !self.same_ty(&old, &new) {
             let name = self.classes[f].fields[i].name.text();
-            if new == Ty::Dyn { self.why(&format!("field {}", name), &old, &t); }
+            if new == Ty::Dyn {
+                self.explain_types(&format!("the attribute {}", name), &old, &t);
+            }
             self.change(&format!("field {}", name));
             self.classes[f].fields[i].ty = new;
         }
@@ -1471,15 +1472,6 @@ impl Gen {
             }
             if !escapes && !as_value {
                 continue;
-            }
-            if std::env::var("WHY").is_ok() {
-                let i_ = &self.classes[i];
-                for (n, m) in i_.members.iter() {
-                    if self.is_listed(i, *n, m) {
-                        eprintln!("free {}.{} as_value {} any_attr {} any_set {} gets {} calls {}", i_.qual, n.text(), as_value, self.any_attr, self.any_set,
-                            self.dyn_gets.contains(n), self.dyn_calls.iter().any(|(k, _)| k == n));
-                    }
-                }
             }
             for (name, m) in self.classes[i].members.clone() {
                 let listed = self.is_listed(i, name, &m);

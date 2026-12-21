@@ -5,6 +5,7 @@
 //        rattle-python --path DIR FILE.py    looks for modules in DIR too
 //        rattle-python --big-ints FILE.py    ints have no limit, but are slower
 //        rattle-python --trace FILE.py       says in which line an uncaught exception came up
+//        rattle-python --why FILE.py         also says what is slow, as its types aren't known, and why
 //        rattle-python --include MODULE FILE.py    adds a module that the program imports by a computed name
 //        rattle-python --lib DIR FILE.py     has the standard library somewhere else than in lib/ beside the compiler
 
@@ -30,7 +31,7 @@ use std::thread;
 // Expressions may be nested deeply, and the compiler calls itself for each level.
 const STACK_BYTES: usize = 512 * 1024 * 1024;
 
-const USAGE: &str = "usage: rattle-python [--big-ints] [--trace] [--path DIR] [--include MODULE] [--lib DIR] FILE.py";
+const USAGE: &str = "usage: rattle-python [--big-ints] [--trace] [--why] [--path DIR] [--include MODULE] [--lib DIR] FILE.py";
 
 fn main() {
     let args: Vec<String> = env::args().collect();
@@ -67,6 +68,7 @@ fn run(args: Vec<String>) -> i32 {
     let mut search = Vec::new();
     let mut big_ints = false;
     let mut trace = false;
+    let mut why = false;
     let mut include = Vec::new();
     let mut library = None;
     let mut file = None;
@@ -75,6 +77,7 @@ fn run(args: Vec<String>) -> i32 {
         match args[i].as_str() {
             "--big-ints" => big_ints = true,
             "--trace" => trace = true,
+            "--why" => why = true,
             "--path" if i + 1 < args.len() => {
                 i += 1;
                 search.push(args[i].clone());
@@ -123,10 +126,12 @@ fn run(args: Vec<String>) -> i32 {
     let mut unions = Vec::new();
     let (mut typed_names, mut typed_rounds) = (Vec::new(), 0);
     let mut guesses = Vec::new();
+    let mut reasons: Vec<String> = Vec::new();
     loop {
         let mut g = compiler::Gen::new(search.clone(), library.clone(), modules.clone());
         g.big_ints = big_ints;
         g.trace = trace;
+        g.explains = why;
         g.dynamic_names = dynamic.clone();
         g.unions = unions.clone();
         g.typed_names = typed_names.clone();
@@ -147,6 +152,9 @@ fn run(args: Vec<String>) -> i32 {
                 for m in g.missing.iter() {
                     eprintln!("note: there is no module '{}'", m);
                 }
+                for text in reasons.iter().chain(g.reasons.iter()) {
+                    eprintln!("{}", text);
+                }
                 print!("{}", code);
                 return 0;
             }
@@ -158,6 +166,7 @@ fn run(args: Vec<String>) -> i32 {
                     typed_names = g.typed_names.clone();
                     typed_rounds = g.typed_rounds;
                     guesses = g.guesses.clone();
+                    reasons.extend(g.reasons.iter().filter(|r| r.ends_with("are made when the program runs")).cloned());
                     continue;
                 }
                 eprintln!("{}", e);

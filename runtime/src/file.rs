@@ -28,34 +28,37 @@ fn open_files() -> &'static RefCell<Vec<File>> {
     })
 }
 
-// Runs the program on a thread with a large stack, for deep recursion.
+fn run_program(names: &'static [&'static str], program: fn() -> R<()>, stack: usize) -> i32 {
+    start_names(names);
+    limit_stack(stack / 8);
+    LINES.with(|l| l.set(io::stdout().is_terminal()));
+    let code = match program() {
+        Ok(()) => 0,
+        Err(e) => e.finish(),
+    };
+    run_at_exit();
+    if let Some(last) = AT_END.with(|slot| slot.take()) {
+        finalize(last());
+    }
+    finish_output();
+    code
+}
+
+// Runs the program on a thread with a large stack, for deep recursion, or as large as the system allows.
 pub fn start(names: &'static [&'static str], program: fn() -> R<()>) {
-    let run = move || {
-        start_names(names);
-        limit_stack(512 * 1024 * 1024);
-        LINES.with(|l| l.set(io::stdout().is_terminal()));
-        let code = match program() {
-            Ok(()) => 0,
-            Err(e) => e.finish(),
-        };
-        run_at_exit();
-        if let Some(last) = AT_END.with(|slot| slot.take()) {
-            finalize(last());
+    let mut stack: usize = 4 * 1024 * 1024 * 1024;
+    while stack >= 8 * 1024 * 1024 {
+        let size = stack;
+        if let Ok(worker) = thread::Builder::new().stack_size(size).spawn(move || run_program(names, program, size)) {
+            std::process::exit(match worker.join() {
+                Ok(code) => code,
+                Err(_) => 1,
+            });
         }
-        finish_output();
-        code
-    };
-    let code = match thread::Builder::new().stack_size(4 * 1024 * 1024 * 1024).spawn(run) {
-        Ok(worker) => match worker.join() {
-            Ok(code) => code,
-            Err(_) => 1,
-        },
-        Err(_) => {
-            eprintln!("cannot start the program's thread");
-            1
-        }
-    };
-    std::process::exit(code);
+        stack /= 4;
+    }
+    eprintln!("cannot start the program's thread");
+    std::process::exit(1);
 }
 
 thread_local! {

@@ -147,6 +147,9 @@ pub struct Gen {
     pub changed: bool,
     pub settled: bool,
     pub why: String,
+    // Whether the option --why asks what makes the program slower, and what does
+    pub explains: bool,
+    pub reasons: Vec<String>,
     pub fun: Fun,
     pub out: String,
     pub order: Vec<usize>,
@@ -341,6 +344,8 @@ impl Gen {
             changed: false,
             settled: false,
             why: String::new(),
+            explains: false,
+            reasons: Vec::new(),
             fun: fresh_fun(0),
             out: String::new(),
             order: Vec::new(),
@@ -461,7 +466,7 @@ impl Gen {
         }
         if self.mentions(&t, s, 0) {
             if old != Ty::Dyn {
-                self.why("holds itself", &old, &t);
+                self.explain("a container may hold itself".to_string());
                 self.slots[s] = Link::Is(Ty::Dyn);
                 self.change("a type that holds itself");
                 self.escape(&old);
@@ -475,7 +480,7 @@ impl Gen {
         if !self.same_ty(&self.slot(s), &new) {
             let new = if self.mentions(&new, s, 0) { Ty::Dyn } else { new };
             if new == Ty::Dyn {
-                self.why("slot", &old, &t);
+                self.explain_types("a container", &old, &t);
                 self.slots[s] = Link::Is(Ty::Dyn);
                 self.escape(&old);
                 self.escape(&t);
@@ -486,9 +491,22 @@ impl Gen {
         }
     }
 
-    pub fn why(&self, what: &str, a: &Ty, b: &Ty) {
-        if std::env::var("WHY").is_ok() && !self.modules[self.units[self.fun.unit].module].library {
-            eprintln!("{} line {} {}: {} | {}", what, self.line, self.units[self.fun.unit].name.text(), self.rty(a), self.rty(b));
+    // Notes, for the option --why, what makes the program slower.
+    pub fn explain(&mut self, text: String) {
+        let m = &self.modules[self.units[self.fun.unit].module];
+        if self.explains && !m.library {
+            let text = format!("why: {}:{}: {}", m.file, self.line, text);
+            if !self.reasons.contains(&text) {
+                self.reasons.push(text);
+            }
+        }
+    }
+
+    pub fn explain_types(&mut self, what: &str, a: &Ty, b: &Ty) {
+        let (a, b) = (self.py_name(a), self.py_name(b));
+        // What only follows from something else that isn't known would hide the reasons.
+        if a != b && a != "object" && b != "object" {
+            self.explain(format!("{} may hold values of type {} and of type {}", what, a, b));
         }
     }
 
@@ -677,7 +695,6 @@ impl Gen {
             Ty::Inst(c) => {
                 let f = self.classes[*c].family;
                 if !self.classes[f].escapes {
-                    self.why("escape", t, &Ty::Dyn);
                     self.classes[f].escapes = true;
                     self.change("an object becomes dynamic");
                     // The runtime looks for these: print() for write, dict() for keys, and so on.
@@ -704,7 +721,6 @@ impl Gen {
         let s = self.root(s);
         let old = self.slot(s);
         if old != Ty::Dyn {
-            self.why("make_dyn", &old, &Ty::Dyn);
             self.slots[s] = Link::Is(Ty::Dyn);
             self.change("a container becomes dynamic");
             self.escape(&old);
@@ -751,7 +767,7 @@ impl Gen {
         if !self.same_ty(&old, &new) {
             let name = self.vars[v].name.text();
             if new == Ty::Dyn {
-                self.why(&format!("var {}", name), &old, t);
+                self.explain_types(&name, &old, t);
             }
             self.change(&name);
             self.vars[v].ty = new;
@@ -1836,7 +1852,6 @@ impl Gen {
             }
             self.settle_needs(rounds > 60);
             rounds += 1;
-            if std::env::var("WHY").is_ok() { eprintln!("round {} {}", rounds, self.why); }
             if !self.changed {
                 if self.settled {
                     self.wish_typed()?;
