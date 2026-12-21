@@ -93,6 +93,11 @@ pub fn set_stdout(v: &V) {
     }));
 }
 
+// What the program put in the place of sys.stdout
+pub fn print_target() -> Option<V> {
+    STDOUT.with(|s| s.get()).cloned()
+}
+
 pub fn print_text(text: &str) -> R<()> {
     if let Some(file) = STDOUT.with(|s| s.get()) {
         return write_to(file, text);

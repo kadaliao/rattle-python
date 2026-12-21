@@ -971,6 +971,7 @@ impl Gen {
                 let mut code = self.capture(&mut |g: &mut Gen| g.set_var(v, &reference("v".to_string(), Ty::Dyn)))?;
                 if n.is("stdout") && self.modules[m].name.as_str() == "sys" {
                     code.push_str("set_stdout(v);\n");
+                    self.note_stdout();
                 }
                 let id = self.name_id(n);
                 writes.push_str(&format!("{} => {{\n{}}}\n", id, code));

@@ -118,6 +118,10 @@ pub struct Gen {
     // when all starts again, how often that happened, the second definitions, and the units of both
     pub typed_names: Vec<crate::typed::DefKey>,
     pub typed_rounds: usize,
+    // The classes that arguments without an annotation are likely to be of, by function and place
+    pub guesses: Vec<(crate::typed::DefKey, usize, ClassKey)>,
+    // The functions that are values, but have calls that know more about their arguments
+    pub known_calls: Vec<usize>,
     pub again: bool,
     pub copies: HashMap<usize, Rc<Def>>,
     pub typed_of: HashMap<usize, usize>,
@@ -172,6 +176,8 @@ pub struct Gen {
     pub texts: Vec<String>,
     // Whether a comparison may give something else than a bool
     pub rich_compare: bool,
+    // Whether sys.stdout may be an object of the program
+    pub sets_stdout: bool,
     // Whether a class has a __format__ of its own
     pub has_format: bool,
     pub big_ints: bool,
@@ -312,6 +318,8 @@ impl Gen {
             unions: Vec::new(),
             typed_names: Vec::new(),
             typed_rounds: 0,
+            guesses: Vec::new(),
+            known_calls: Vec::new(),
             again: false,
             copies: HashMap::new(),
             typed_of: HashMap::new(),
@@ -350,6 +358,7 @@ impl Gen {
             sigs: Vec::new(),
             texts: Vec::new(),
             rich_compare: false,
+            sets_stdout: false,
             has_format: false,
             big_ints: false,
             trace: false,
@@ -668,6 +677,12 @@ impl Gen {
                     self.why("escape", t, &Ty::Dyn);
                     self.classes[f].escapes = true;
                     self.change("an object becomes dynamic");
+                    // The runtime looks for these: print() for write, dict() for keys, and so on.
+                    for name in ["write", "flush", "read", "keys", "items", "append", "clear", "copy", "send", "throw", "close"] {
+                        if self.any_member(f, sym(name)) {
+                            self.note_get(sym(name));
+                        }
+                    }
                 }
             }
             Ty::Func(u) => self.free(*u),

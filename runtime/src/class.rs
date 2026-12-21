@@ -1247,6 +1247,38 @@ fn native_with(sig: &'static Sig, name: &str, code: Native) -> V {
     }))
 }
 
+// The same for arguments that are all given by place, if they fit
+fn bind_plain(sig: &'static Sig, defaults: &Vec<V>, args: &[V]) -> Option<Vec<V>> {
+    let mut out = Vec::with_capacity(sig.params.len());
+    let mut next = 0;
+    let mut next_default = 0;
+    let mut has_star = false;
+    for (_, kind, has_default) in sig.params.iter() {
+        let default = if *has_default {
+            next_default += 1;
+            defaults.get(next_default - 1)
+        } else {
+            None
+        };
+        out.push(match *kind {
+            '*' => {
+                has_star = true;
+                if next < args.len() { V::Tuple(Rc::from(&args[next..])) } else { empty_tuple() }
+            }
+            '2' => V::Dict(Dict::new()),
+            'k' => default?.clone(),
+            _ => {
+                next += 1;
+                match args.get(next - 1) {
+                    Some(v) => v.clone(),
+                    None => default?.clone(),
+                }
+            }
+        });
+    }
+    if args.len() > next && !has_star { None } else { Some(out) }
+}
+
 // Gives each parameter of a function its value.
 #[inline(never)]
 pub fn bind_args(sig: &'static Sig, qualname: &str, defaults: &[V], args: &[V], kw: &[Kw]) -> R<Vec<V>> {
@@ -1374,7 +1406,11 @@ impl Func {
                 if args.len() as i64 == self.sig.plain && kw.is_empty() {
                     return code(args);
                 }
-                let all = bind_args(self.sig, self.qualname().as_str(), &self.defaults.borrow().clone(), args, kw)?;
+                let quick = if kw.is_empty() { bind_plain(self.sig, &self.defaults.borrow(), args) } else { None };
+                let all = match quick {
+                    Some(all) => all,
+                    None => bind_args(self.sig, self.qualname().as_str(), &self.defaults.borrow().clone(), args, kw)?,
+                };
                 code(&all)
             }
             Code::Native(code) => code(args, kw),
@@ -2062,6 +2098,27 @@ pub fn getattr_or(v: &V, name: u32, default: Option<V>) -> R<Option<V>> {
     match getattr(v, name) {
         Ok(out) => Ok(Some(out)),
         Err(e) => if e.is(k::ATTRIBUTE_ERROR) { Ok(default) } else { Err(e) },
+    }
+}
+
+// getattr(v, name, default)
+pub fn getattr_else(v: &V, name: u32, default: &V) -> R<V> {
+    // Without making an exception, which takes longer than the rest
+    if let V::Inst(i) = v {
+        let class = i.class();
+        if class.flags() & (HAS_GETATTR | HAS_GETATTRIBUTE) == 0 && class.lookup(name).is_none() {
+            return Ok(match i.get(name) {
+                Some(out) => out,
+                None => match own_special(v, name) {
+                    Some(out) => out,
+                    None => default.clone(),
+                },
+            });
+        }
+    }
+    match getattr_or(v, name, None)? {
+        Some(out) => Ok(out),
+        None => Ok(default.clone()),
     }
 }
 

@@ -663,7 +663,23 @@ tuple!(7, A 0, B 1, C 2, D 3, E 4, F 5, G 6);
 tuple!(8, A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7);
 
 pub fn tuple(items: Vec<V>) -> V {
-    V::Tuple(items.into())
+    if items.is_empty() { empty_tuple() } else { V::Tuple(items.into()) }
+}
+
+thread_local! {
+    static EMPTY: std::cell::Cell<Option<&'static V>> = const { std::cell::Cell::new(None) };
+}
+
+// `()`, of which there is only one
+pub fn empty_tuple() -> V {
+    EMPTY.with(|e| match e.get() {
+        Some(v) => v.clone(),
+        None => {
+            let v: &'static V = Box::leak(Box::new(V::Tuple(Vec::new().into())));
+            e.set(Some(v));
+            v.clone()
+        }
+    })
 }
 
 pub fn text<T: Value>(v: &T) -> R<Str> {

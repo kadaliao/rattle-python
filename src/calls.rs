@@ -251,6 +251,9 @@ impl Gen {
             }
         }
         self.reach(u);
+        if self.settled && self.units[u].as_value && !args.odd {
+            self.note_known(u, &all);
+        }
         let given = self.given_args(u)?;
         let direct = args.direct && self.is_direct(u);
         if args.odd {
@@ -411,7 +414,12 @@ impl Gen {
             let out = own(self.q(&format!("call(&{}, {}, {})", f, a, k)), Ty::Dyn);
             return Ok(self.wrapped(args, out));
         }
-        let _ = name;
+        if let (true, Some(way)) = (self.is_wide(), name.strip_suffix("_float")) {
+            if matches!(way, "floor" | "ceil" | "trunc") {
+                let x = self.native_arg('f', &args.pos[0])?;
+                return Ok(own(self.q(&format!("float_int_v(({}).{}())", x, way)), Ty::Dyn));
+            }
+        }
         let mut parts = Vec::new();
         if kinds.first() == Some(&'L') {
             return self.call_on_list(path, &kinds, ret, args);
@@ -1438,8 +1446,8 @@ impl Gen {
             },
             ("int", 1) => match &v.ty {
                 Ty::Int | Ty::Bool => Some(own(self.convert(&v, &Ty::Int)?, Ty::Int)),
-                Ty::Float => Some(own(self.q(&format!("float_int({})", self.owned(&v))), Ty::Int)),
-                Ty::Num => Some(own(self.q(&format!("float_int({}.float())", self.owned(&v))), Ty::Int)),
+                Ty::Float if !self.is_wide() => Some(own(self.q(&format!("float_int({})", self.owned(&v))), Ty::Int)),
+                Ty::Num if !self.is_wide() => Some(own(self.q(&format!("float_int({}.float())", self.owned(&v))), Ty::Int)),
                 Ty::Str if !self.is_wide() => Some(own(self.q(&format!("{}.to_int()", self.recv(&v))), Ty::Int)),
                 _ => {
                     let v = self.dynamic_ref(&v)?;
@@ -1465,7 +1473,7 @@ impl Gen {
                 _ => Some(own(self.q(&format!("{}.hash()", self.recv(&v))), Ty::Int)),
             },
             ("round", 1) => match &v.ty {
-                Ty::Float => Some(own(self.q(&format!("round({})", self.owned(&v))), Ty::Int)),
+                Ty::Float if !self.is_wide() => Some(own(self.q(&format!("round({})", self.owned(&v))), Ty::Int)),
                 Ty::Int => Some(v.clone()),
                 _ => None,
             },
@@ -1506,6 +1514,10 @@ impl Gen {
                 Some(own(self.q(&format!("{}({}, {})", name, steps, from)), ty))
             }
             ("isinstance", 2) => None,
+            ("issubclass", 2) if args.kw.is_empty() => {
+                let (v, class) = (self.dynamic_ref(&v)?, self.dynamic_ref(&args.pos[1])?);
+                Some(own(self.q(&format!("issubclass({}, {})", v, class)), Ty::Bool))
+            }
             ("id", 1) => {
                 let v = self.dynamic_ref(&v)?;
                 Some(own(format!("id({})", v), Ty::Int))
@@ -1849,6 +1861,15 @@ impl Gen {
                         return Ok(own(format!("({{ {} }})", code), Ty::None));
                     }
                     self.note_get(attr);
+                    if name == "getattr" && count == 3 && matches!(v.ty, Ty::Dyn) {
+                        let mut lets = String::new();
+                        let v = self.settle(v, &mut lets);
+                        let default = self.expr(&args[2].value)?;
+                        let default = self.dynamic_ref(&default)?;
+                        let id = self.name_id(attr);
+                        let code = self.q(&format!("getattr_else({}, {}, {})", self.by_ref(&v), id, default));
+                        return Ok(own(self.wrap(&lets, &code), Ty::Dyn));
+                    }
                 } else if name == "setattr" {
                     let v = self.expr(&args[0].value)?;
                     if let Ty::Inst(c) = &v.ty {
@@ -1997,7 +2018,7 @@ impl Gen {
     fn print(&mut self, args: &Vec<Arg>) -> C<Val> {
         let mut sep = "\" \"".to_string();
         let mut end = "\"\\n\"".to_string();
-        let mut simple = true;
+        let mut simple = !self.sets_stdout;
         let mut flush = "false".to_string();
         for a in args.iter() {
             match a.kind {

@@ -245,6 +245,14 @@ pub fn float_in(v: &V) -> Option<f64> {
     }
 }
 
+#[inline]
+pub fn object_in<T: Typed>(v: &V) -> Option<Rc<T>> {
+    match v {
+        V::Obj(o) => T::cast(o),
+        _ => None,
+    }
+}
+
 pub fn maybe_in<T: Value>(v: &V) -> Option<Option<T>> {
     match v {
         V::None => Some(None),

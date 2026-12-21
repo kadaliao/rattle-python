@@ -205,6 +205,28 @@ pub fn b_print(args: &[V], kw: &[Kw]) -> R<V> {
         }
     };
     let (sep, end) = (text_of("sep", " ")?, text_of("end", "\n")?);
+    let file = match keyword(kw, "file") {
+        None | Some(V::None) => print_target(),
+        Some(f) => Some(f),
+    };
+    if let Some(file @ (V::Inst(_) | V::Obj(_))) = &file {
+        // Such an object gets each part on its own.
+        let mut first = true;
+        for v in args.iter() {
+            if !first {
+                write_to(file, sep.as_str())?;
+            }
+            first = false;
+            let mut out = String::new();
+            show_v(v, &mut out)?;
+            write_to(file, &out)?;
+        }
+        write_to(file, end.as_str())?;
+        if flag(kw, "flush")? {
+            call_method(n::flush, &[file.clone()], &[])?;
+        }
+        return Ok(V::None);
+    }
     let mut out = String::new();
     let mut first = true;
     for v in args.iter() {
@@ -215,7 +237,7 @@ pub fn b_print(args: &[V], kw: &[Kw]) -> R<V> {
         show_v(v, &mut out)?;
     }
     out.push_str(end.as_str());
-    match keyword(kw, "file") {
+    match file {
         Some(f) => write_to(&f, &out)?,
         None => print_text(&out)?,
     }

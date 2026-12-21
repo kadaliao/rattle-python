@@ -143,6 +143,14 @@ impl Gen {
         }
     }
 
+    // Notes that sys.stdout may be an object of the program, which gets what print() shows bit by bit.
+    pub fn note_stdout(&mut self) {
+        if !self.sets_stdout {
+            self.sets_stdout = true;
+            self.change("another sys.stdout");
+        }
+    }
+
     pub fn note_any_attr(&mut self) {
         let module = self.units[self.fun.unit].module;
         if !self.any_attr && !self.modules[module].library {
@@ -339,7 +347,7 @@ impl Gen {
         self.change("a class with a field");
     }
 
-    fn is_owner(&self, d: usize, name: Sym) -> bool {
+    pub fn is_owner(&self, d: usize, name: Sym) -> bool {
         self.owners.get(&name).is_some_and(|all| all.contains(&d))
     }
 
@@ -755,6 +763,7 @@ impl Gen {
                             let now = self.read_var(x);
                             let now = self.dynamic_ref(&now)?;
                             self.line(&format!("set_stdout({});", now));
+                            self.note_stdout();
                         }
                         Ok(())
                     }
