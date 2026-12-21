@@ -2,6 +2,7 @@
 
 use crate::*;
 use std::cell::RefCell;
+use std::cell::Cell;
 use std::rc::Rc;
 
 // min() and max(). Of equal items the first one wins.
@@ -400,6 +401,26 @@ pub fn b_delattr(args: &[V], _kw: &[Kw]) -> R<V> {
     Ok(V::None)
 }
 
+pub fn b_aiter(args: &[V], _kw: &[Kw]) -> R<V> {
+    async_iter(arg("aiter", args, 0)?)
+}
+
+pub fn b_anext(args: &[V], _kw: &[Kw]) -> R<V> {
+    let v = arg("anext", args, 0)?;
+    let own = match v {
+        V::Iter(it) => it.0.run_async(n::__anext__, &[])?,
+        _ => call_special(v, n::__anext__, &[])?,
+    };
+    let step = match own {
+        Some(step) => step,
+        None => return Err(type_error(&format!("'{}' object is not an async iterator", type_name(v)))),
+    };
+    Ok(match args.get(1) {
+        Some(other) => async_next_or(step, other.clone()),
+        None => step,
+    })
+}
+
 pub fn b_callable(args: &[V], _kw: &[Kw]) -> R<V> {
     let v = arg("callable", args, 0)?;
     Ok(V::Bool(match v {
@@ -496,22 +517,41 @@ pub fn b_exit(args: &[V], _kw: &[Kw]) -> R<V> {
 
 type Plain = fn(&[V], &[Kw]) -> R<V>;
 
-pub const FUNCTIONS: [(&str, Plain); 41] = [
+pub const FUNCTIONS: &[(&str, Plain)] = &[
     ("print", b_print), ("len", b_len), ("repr", b_repr), ("ascii", b_ascii), ("isinstance", b_isinstance),
     ("issubclass", b_issubclass), ("min", b_min), ("max", b_max), ("sum", b_sum), ("any", b_any), ("all", b_all),
     ("sorted", b_sorted), ("abs", b_abs), ("round", b_round), ("pow", b_pow), ("divmod", b_divmod),
     ("enumerate", b_enumerate), ("zip", b_zip), ("map", b_map), ("filter", b_filter), ("reversed", b_reversed),
     ("iter", b_iter), ("next", b_next), ("getattr", b_getattr), ("hasattr", b_hasattr), ("setattr", b_setattr),
-    ("delattr", b_delattr), ("callable", b_callable), ("id", b_id), ("hash", b_hash), ("ord", b_ord), ("chr", b_chr),
+    ("delattr", b_delattr), ("callable", b_callable), ("aiter", b_aiter), ("anext", b_anext), ("id", b_id), ("hash", b_hash), ("ord", b_ord), ("chr", b_chr),
     ("hex", b_hex), ("oct", b_oct), ("bin", b_bin), ("format", b_format), ("dir", b_dir), ("vars", b_vars),
     ("input", b_input), ("open", b_open), ("exit", b_exit),
 ];
 
 // A builtin by its name, as a value
+thread_local! {
+    // Each function is made once, so that `is` can compare them.
+    static MADE: Cell<Option<&'static Dict<Str, V>>> = const { Cell::new(None) };
+}
+
 pub fn builtin(name: &str) -> R<V> {
+    let made = MADE.with(|slot| match slot.get() {
+        Some(made) => made,
+        None => {
+            let made: &'static Dict<Str, V> = Box::leak(Box::new(Dict::new()));
+            slot.set(Some(made));
+            made
+        }
+    });
+    let key = Str::new(name);
+    if let Some(f) = made.find(&key)? {
+        return Ok(f);
+    }
     for (own, f) in FUNCTIONS.iter() {
         if *own == name {
-            return Ok(native(name, Rc::new(*f)));
+            let f = native(name, Rc::new(*f));
+            made.set(key, f.clone())?;
+            return Ok(f);
         }
     }
     let mut id = 0;

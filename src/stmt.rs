@@ -45,6 +45,15 @@ impl Gen {
                     self.line(&format!("let _ = {};", code));
                 }
             }
+            // `X = X` at the top of a module takes over a builtin name.
+            St::Assign(targets, v) if matches!((&targets[0].k, &v.k), (Ex::Name(a), Ex::Name(b)) if *a == *b
+                && self.units[self.fun.unit].kind == UnitKind::Module && self.fun.body.is_empty()
+                && (crate::calls::is_builtin(&a.text()) || builtin_class_id(&a.text()).is_some())) => {
+                if let Ex::Name(n) = &v.k {
+                    let v = self.builtin_name(&n.text())?;
+                    self.assign(&targets[0], v, false)?;
+                }
+            }
             St::Assign(targets, v) => self.assign_stmt(targets, v)?,
             St::Annotated(t, _, v) => {
                 if let Some(v) = v {
@@ -734,29 +743,16 @@ impl Gen {
 
     fn async_for(&mut self, t: &Expr, i: &Expr, a: &Vec<Stmt>, b: &Vec<Stmt>) -> C<()> {
         let it = self.expr(i)?;
-        let it = self.method_of(it, sym("__aiter__"), Vec::new())?;
         let (label, out) = (self.temp("l"), self.temp("e"));
         self.line(&format!("'{}: {{", out));
-        let m = self.temp("m");
-        let line = format!("let {} = {};", m, self.owned(&it));
-        self.line(&line);
-        self.line(&format!("'{}: loop {{", label));
-        let id = self.temp("t");
-        self.line(&format!("let e: Exc = '{}: {{", id));
-        self.fun.errs.push(id);
-        let step = self.method_of(place(m, it.ty), sym("__anext__"), Vec::new())?;
-        let item = self.await_val(step)?;
-        self.assign(t, item, false)?;
-        self.fun.errs.pop();
-        self.fun.loops.push(Loop { label: label.clone(), out, finals: self.fun.finals.len() });
-        self.block(a)?;
-        self.fun.loops.pop();
-        self.line(&format!("continue '{};", label));
-        self.line("};");
-        self.line(&format!("if e.is(61) {{ break '{}; }}", label));
-        let code = self.fail("e");
-        self.line(&format!("{};", code));
-        self.line("}");
+        let (inner, end) = (label.clone(), out.clone());
+        self.each_async(it, &label, &mut |g: &mut Gen, item: Val| {
+            g.assign(t, item, false)?;
+            g.fun.loops.push(Loop { label: inner.clone(), out: end.clone(), finals: g.fun.finals.len() });
+            let done = g.block(a);
+            g.fun.loops.pop();
+            done
+        })?;
         self.block(b)?;
         self.line("}");
         Ok(())

@@ -1,17 +1,20 @@
 // Written by scripts/library.py: the modules that come with the compiler.
 
-pub const LIBRARY: [(&str, &str); 37] = [
+pub const LIBRARY: [(&str, &str); 40] = [
     ("__future__", include_str!("../lib/__future__.py")),
     ("_collections_abc", include_str!("../lib/cpython/_collections_abc.py")),
+    ("_groups", include_str!("../lib/_groups.py")),
     ("_thread", include_str!("../lib/_thread.py")),
     ("_weakrefset", include_str!("../lib/_weakrefset.py")),
     ("abc", include_str!("../lib/abc.py")),
+    ("asyncio", include_str!("../lib/asyncio.py")),
     ("bisect", include_str!("../lib/bisect.py")),
     ("builtins", include_str!("../lib/builtins.py")),
     ("collections", include_str!("../lib/collections.py")),
     ("collections.abc", include_str!("../lib/collections.abc.py")),
     ("contextlib", include_str!("../lib/cpython/contextlib.py")),
-    ("copy", include_str!("../lib/cpython/copy.py")),
+    ("contextvars", include_str!("../lib/contextvars.py")),
+    ("copy", include_str!("../lib/copy.py")),
     ("copyreg", include_str!("../lib/cpython/copyreg.py")),
     ("dataclasses", include_str!("../lib/dataclasses.py")),
     ("enum", include_str!("../lib/cpython/enum.py")),

@@ -350,6 +350,12 @@ fn has_yield(body: &Vec<Stmt>) -> bool {
     any_in(body, &|e| matches!(e.k, Ex::Yield(_) | Ex::YieldFrom(_)))
 }
 
+// Whether a generator expression is an async generator
+fn waits(item: &Expr, fors: &Vec<For>) -> bool {
+    let test = |e: &Expr| any_expr(e, &|x| matches!(x.k, Ex::Await(_)));
+    test(item) || fors.iter().any(|f| f.is_async || f.ifs.iter().any(|c| test(c))) || fors.iter().skip(1).any(|f| test(&f.iter))
+}
+
 pub fn is_name(e: &Expr, name: &str) -> bool {
     matches!(&e.k, Ex::Name(n) if n.is(name))
 }
@@ -405,6 +411,7 @@ impl Gen {
             module,
             parent,
             is_gen: false,
+            is_agen: false,
             def,
             fors: None,
             item: None,
@@ -474,6 +481,7 @@ impl Gen {
         }
         self.units[unit].outside = outside;
         self.units[unit].is_gen = def.is_async || has_yield(&def.body);
+        self.units[unit].is_agen = def.is_async && has_yield(&def.body);
         self.scan_block(&def.body)?;
         self.units[unit].falls = !self.scan.dead;
         self.scan = old;
@@ -690,6 +698,7 @@ impl Gen {
                 self.units[u].locals.push(first);
                 self.units[u].expr_id = e.id;
                 self.units[u].is_gen = true;
+                self.units[u].is_agen = waits(item, fors);
                 self.units[u].falls = true;
                 self.unit_of.insert(e.id, u);
                 let mut fresh = self.fresh_scan(u);

@@ -22,7 +22,7 @@ impl Clone for Exc {
 }
 
 // The builtin classes, with the base of each. A class's place here is its number.
-pub const BUILTIN_CLASSES: [(&str, u32); 98] = [
+pub const BUILTIN_CLASSES: [(&str, u32); 100] = [
     ("object", 0), ("type", 0), ("int", 0), ("bool", 2), ("float", 0), ("complex", 0), ("str", 0), ("bytes", 0),
     ("bytearray", 0), ("list", 0), ("tuple", 0), ("dict", 0), ("set", 0), ("frozenset", 0), ("range", 0), ("slice", 0),
     ("function", 0), ("method", 0), ("generator", 0), ("NoneType", 0), ("NotImplementedType", 0), ("ellipsis", 0),
@@ -42,6 +42,7 @@ pub const BUILTIN_CLASSES: [(&str, u32); 98] = [
     ("ChildProcessError", 48), ("InterruptedError", 48), ("ProcessLookupError", 48), ("BlockingIOError", 48),
     ("IndentationError", 62), ("UnicodeTranslateError", 67), ("BaseExceptionGroup", 30), ("ExceptionGroup", 31),
     ("iterator", 0), ("TextIOWrapper", 0), ("deque", 0), ("defaultdict", 11), ("OrderedDict", 11), ("memoryview", 0),
+    ("coroutine", 0), ("async_generator", 0),
 ];
 
 // The numbers of the classes that the runtime itself names.
@@ -100,6 +101,7 @@ pub mod k {
     pub const NOT_IMPLEMENTED_ERROR: u32 = 58;
     pub const RECURSION_ERROR: u32 = 59;
     pub const STOP_ITERATION: u32 = 60;
+    pub const STOP_ASYNC_ITERATION: u32 = 61;
     pub const SYSTEM_ERROR: u32 = 63;
     pub const SYSTEM_EXIT: u32 = 64;
     pub const TYPE_ERROR: u32 = 65;
@@ -113,6 +115,8 @@ pub mod k {
     pub const DEFAULTDICT: u32 = 95;
     pub const ORDERED_DICT: u32 = 96;
     pub const MEMORYVIEW: u32 = 97;
+    pub const COROUTINE: u32 = 98;
+    pub const ASYNC_GENERATOR: u32 = 99;
 }
 
 // Whether a builtin class is, or comes from, another.

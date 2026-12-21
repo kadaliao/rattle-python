@@ -1417,13 +1417,18 @@ impl Gen {
                 let ret = self.units[u].ret.clone();
                 let _ = ret;
             }
+            let maker = if self.units[u].is_agen {
+                let s = self.units[u].yields;
+                self.flow_slot(s, &Ty::Dyn);
+                "async_generator"
+            } else if self.units[u].def.is_async { "coroutine" } else { "generator" };
             let item = self.rty(&self.slot(self.units[u].yields));
             let keeps = if self.fun.keeps_ret { "let mut ret: Option<V> = None;\n" } else { "" };
             let end = if falls { "Ok(V::None)\n" } else if ends { "" } else { "Err(no_value())\n" };
             return Ok(format!(
                 "fn {}({}) -> Iter<{}> {{\n{}{}let co: Co<{}> = Co::new();\nlet channel = co.clone();\n\
-                 generator(&channel, Box::pin(async move {{\n{}{}{}{}{}}}))\n}}\n",
-                name, params.join(", "), item, clones, head, item, once, locals, keeps, body, end));
+                 {}(&channel, Box::pin(async move {{\n{}{}{}{}{}}}))\n}}\n",
+                name, params.join(", "), item, clones, head, item, maker, once, locals, keeps, body, end));
         }
         if falls {
             self.flow_ret(u, &Ty::None);

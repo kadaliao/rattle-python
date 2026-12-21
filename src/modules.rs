@@ -64,6 +64,7 @@ pub const NATIVES: &[(&str, &str, &str, &str)] = &[
     ("random_seed", "random_seed", "iv", "n"),
     ("random_float", "random_float", "i", "f"),
     ("random_bits", "random_bits", "ii", "i"),
+    ("random_bytes", "random_bytes", "ii", "v"),
     ("random_state", "random_state_v", "i", "v"),
     ("random_restore", "random_restore_v", "iv", "n"),
     ("standard_file", "standard", "i", "V"),
@@ -105,6 +106,9 @@ pub const NATIVES: &[(&str, &str, &str, &str)] = &[
     ("os_rename", "os_rename", "vv", "n"),
     ("os_getpid", "os_getpid", "", "I"),
     ("os_urandom", "os_urandom", "i", "v"),
+    ("copy_table", "copy_table", "v", "N"),
+    ("copy_shallow", "copy_shallow", "v", "v"),
+    ("copy_deep", "copy_deep", "vv", "v"),
     ("lru_make", "lru_make", "vvb", "v"),
     ("call_partial", "call_partial", "vvvvv", "v"),
     ("get_items", "get_items", "v", "v"),
@@ -245,6 +249,10 @@ impl Gen {
             Err(e) => return Err(format!("  File \"{}\"\nSyntaxError: {}", file, e)),
         };
         self.next_id = next;
+        if src.contains("ExceptionGroup") && name != "_groups" {
+            let names = vec![(sym("ExceptionGroup"), None), (sym("BaseExceptionGroup"), None)];
+            body.insert(0, Stmt { line: 1, k: St::From(0, "_groups".to_string(), names) });
+        }
         let m = self.modules.len();
         let unit = self.units.len();
         self.modules.push(Module {
@@ -384,6 +392,7 @@ impl Gen {
                     let unit = self.modules[m].unit;
                     match self.units[unit].names.get(n).copied() {
                         Some(v) => self.vars[v].global = true,
+                        None if self.builtin_member(m, *n) => {}
                         None => {
                             self.load(&format!("{}.{}", full, n.text()))?;
                         }

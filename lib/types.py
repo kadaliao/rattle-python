@@ -1,6 +1,12 @@
 def _f():
     yield
 
+async def _g():
+    pass
+
+async def _h():
+    yield
+
 class _C:
     def _m(self):
         pass
@@ -8,8 +14,8 @@ class _C:
 FunctionType = type(lambda: None)
 LambdaType = FunctionType
 GeneratorType = type(_f())
-CoroutineType = GeneratorType
-AsyncGeneratorType = GeneratorType
+CoroutineType = type(_g())
+AsyncGeneratorType = type(_h())
 MethodType = type(_C()._m)
 BuiltinFunctionType = type(len)
 BuiltinMethodType = type([].append)

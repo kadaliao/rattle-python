@@ -359,6 +359,13 @@ impl<K: Value, W: Value> Dict<K, W> {
         out
     }
 
+    // An empty dict of the same class
+    pub fn like(&self) -> Dict<K, W> {
+        let out = Dict::new();
+        out.0.borrow_mut().more = self.0.borrow().more.clone();
+        out
+    }
+
     // The same items in a dict that is not a defaultdict or OrderedDict
     pub fn plain_copy(&self) -> Dict<K, W> {
         let table = self.0.borrow();

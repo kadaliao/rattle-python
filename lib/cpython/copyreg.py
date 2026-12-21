@@ -1,3 +1,4 @@
+# Taken from CPython 3.13 with changes: see scripts/library.py.
 """Helper to provide extensibility for pickle.
 
 This is only useful to add pickle support for extension types defined in
@@ -7,7 +8,10 @@ C, not for instances of user-defined classes.
 __all__ = ["pickle", "constructor",
            "add_extension", "remove_extension", "clear_extension_cache"]
 
+from _rt import copy_table
+
 dispatch_table = {}
+copy_table(dispatch_table)
 
 def pickle(ob_type, pickle_function, constructor_ob=None):
     if not callable(pickle_function):

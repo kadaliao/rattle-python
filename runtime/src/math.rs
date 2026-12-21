@@ -557,6 +557,27 @@ pub fn random_bits(which: i64, bits: i64) -> R<i64> {
     }, bits)
 }
 
+// Any number of random bits, as bytes with the lowest first
+pub fn random_bytes(which: i64, bits: i64) -> R<V> {
+    if bits < 0 {
+        return Err(value_error("number of bits must be non-negative"));
+    }
+    let mut out = Vec::new();
+    let mut left = bits;
+    while left > 0 {
+        let word = with_twister(which, |t, bits| (if bits < 32 { t.next() >> (32 - bits) } else { t.next() }) as i64, left)?;
+        let mut word = word as u32;
+        let mut n = 0;
+        while n < 32 && n < left {
+            out.push((word & 255) as u8);
+            word >>= 8;
+            n += 8;
+        }
+        left -= 32;
+    }
+    Ok(V::Bytes(std::rc::Rc::new(out)))
+}
+
 // The state of a generator, as a list of numbers with the place last
 pub fn random_state(which: i64) -> R<List<i64>> {
     TWISTERS.with(|all| match all.borrow().get(which as usize) {

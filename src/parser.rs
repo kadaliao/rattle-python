@@ -281,12 +281,11 @@ impl Parser {
     fn try_rest(&mut self) -> P<St> {
         let body = self.block()?;
         let mut handlers = Vec::new();
+        let mut star = false;
         while self.is_kw("except") {
             let line = self.line();
             self.advance();
-            if self.is_op("*") {
-                return self.err("except* is not supported");
-            }
+            star = self.op("*");
             let mut typ = None;
             let mut name = None;
             if !self.is_op(":") {
@@ -312,7 +311,56 @@ impl Parser {
         if handlers.is_empty() && last.is_empty() {
             return self.err("expected 'except' or 'finally' block");
         }
+        if star {
+            handlers = vec![self.star_handler(handlers)?];
+        }
         Ok(St::Try(body, handlers, orelse, last))
+    }
+
+    // Parses statements that stand for something in the program.
+    fn snippet(&mut self, line: usize, text: &str) -> P<Vec<Stmt>> {
+        let (mut out, next) = parse(text, self.next_id)?;
+        self.next_id = next;
+        for s in out.iter_mut() {
+            s.line = line;
+        }
+        Ok(out)
+    }
+
+    // One handler that does what all the `except*` do: each gets the part of the group that has its class.
+    fn star_handler(&mut self, handlers: Vec<Handler>) -> P<Handler> {
+        self.next_id += 1;
+        let n = self.next_id;
+        let line = handlers[0].line;
+        let mut out = self.snippet(line, &format!(
+            "from _groups import wrap as _eg{0}w, split as _eg{0}s, finish as _eg{0}f\n_eg{0}g = _eg{0}w(_eg{0}x)\n_eg{0}r = []\n", n))?;
+        for h in handlers {
+            let typ = match h.typ {
+                Some(typ) => typ,
+                None => return self.err("expected one or more exception types"),
+            };
+            let name = match h.name {
+                Some(name) => name.text().to_string(),
+                None => format!("_eg{}e", n),
+            };
+            let mut part = self.snippet(h.line, &format!(
+                "_eg{0}m, _eg{0}g = _eg{0}s(_eg{0}g, None)\nif _eg{0}m is not None:\n    try:\n        {1} = _eg{0}m\n    except BaseException as _eg{0}y:\n        _eg{0}r.append((_eg{0}m, _eg{0}y))\n",
+                n, name))?;
+            if let St::Assign(_, e) = &mut part[0].k {
+                if let Ex::Call(_, args) = &mut e.k {
+                    args[1].value = typ;
+                }
+            }
+            if let St::If(_, then, _) = &mut part[1].k {
+                if let St::Try(body, _, _, _) = &mut then[0].k {
+                    body.extend(h.body);
+                }
+            }
+            out.extend(part);
+        }
+        out.extend(self.snippet(line, &format!("_eg{0}f(_eg{0}x, _eg{0}g, _eg{0}r)\n", n))?);
+        let typ = self.make(line, Ex::Name(sym("BaseException")));
+        Ok(Handler { line, typ: Some(typ), name: Some(sym(&format!("_eg{}x", n))), body: out })
     }
 
     fn with_rest(&mut self, is_async: bool) -> P<St> {

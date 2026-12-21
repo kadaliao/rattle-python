@@ -1413,7 +1413,12 @@ impl Gen {
         if extra {
             shown.push_str("for (name, _) in self.extra.borrow().items().iter() { out.push(*name); }\n");
         }
-        out.push_str(&format!("fn fields(&self) -> Vec<u32> {{\nlet mut out: Vec<u32> = Vec::new();\n{}out\n}}\n}}\n\n", shown));
+        out.push_str(&format!("fn fields(&self) -> Vec<u32> {{\nlet mut out: Vec<u32> = Vec::new();\n{}out\n}}\n", shown));
+        out.push_str(&if escapes {
+            format!("fn blank(&self) -> Option<V> {{\nSome(V::Obj(new_{}({})))\n}}\n}}\n\n", name, if multi { "self.class" } else { "" })
+        } else {
+            "fn blank(&self) -> Option<V> {\nNone\n}\n}\n\n".to_string()
+        });
 
         // Typed: what the runtime can do with a value of the type
         out.push_str(&format!("impl Typed for {} {{\n", name));

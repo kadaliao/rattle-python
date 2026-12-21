@@ -56,6 +56,8 @@ const SET_NAMES: &[u32] = &[
 ];
 const ITER_NAMES: &[u32] = &[n::__iter__, n::__next__];
 const GENERATOR_NAMES: &[u32] = &[n::__iter__, n::__next__, n::send, n::throw, n::close, n::__await__];
+const COROUTINE_NAMES: &[u32] = &[n::send, n::throw, n::close, n::__await__];
+const ASYNC_NAMES: &[u32] = &[n::__aiter__, n::__anext__, n::asend, n::athrow, n::aclose];
 const EXCEPTION_NAMES: &[u32] = &[n::__new__, n::with_traceback, n::add_note, n::__setstate__];
 const FILE_NAMES: &[u32] = &[
     n::__iter__, n::__next__, n::__enter__, n::__exit__, n::read, n::readline, n::readlines, n::write, n::writelines,
@@ -92,6 +94,8 @@ fn names_of(id: u32) -> [&'static [u32]; 2] {
         k::SET => [FROZEN_NAMES, SET_NAMES],
         k::ITERATOR => [ITER_NAMES, NONE_NAMES],
         k::GENERATOR => [GENERATOR_NAMES, NONE_NAMES],
+        k::COROUTINE => [COROUTINE_NAMES, NONE_NAMES],
+        k::ASYNC_GENERATOR => [ASYNC_NAMES, NONE_NAMES],
         k::BASE_EXCEPTION => [EXCEPTION_NAMES, NONE_NAMES],
         k::FILE => [FILE_NAMES, NONE_NAMES],
         k::PROPERTY => [PROPERTY_NAMES, NONE_NAMES],
@@ -177,7 +181,7 @@ fn is_static(id: u32, name: u32) -> bool {
     matches!((id, name), (k::DICT, n::fromkeys) | (k::INT, n::from_bytes) | (k::STR, n::maketrans) | (_, n::fromhex))
 }
 
-fn at<'a>(args: &'a [V], i: usize) -> R<&'a V> {
+pub fn at<'a>(args: &'a [V], i: usize) -> R<&'a V> {
     match args.get(i) {
         Some(v) => Ok(v),
         None => Err(type_error(&format!("expected at least {} argument{}, got {}", i + 1, if i == 0 { "" } else { "s" }, args.len()))),
@@ -284,19 +288,15 @@ pub fn builtin_method(id: u32, name: u32, all: &[V], kw: &[Kw]) -> R<Option<V>> 
         V::Iter(it) => match name {
             n::__iter__ | n::__await__ => return Ok(Some(me.clone())),
             n::__next__ => return Ok(Some(it.take()?)),
-            n::send | n::throw if it.0.is_generator() => {
+            n::__aiter__ if it.0.kind() == k::ASYNC_GENERATOR => return Ok(Some(me.clone())),
+            n::__anext__ | n::asend | n::athrow | n::aclose => if let Some(out) = it.0.run_async(name, args)? {
+                return Ok(Some(out));
+            },
+            n::send | n::throw if it.0.kind() != k::ITERATOR => {
                 let step = if name == n::send {
                     it.0.send(at(args, 0)?.clone())?
                 } else {
-                    // throw(type, value) is the old way.
-                    let v = match (at(args, 0)?, args.get(1)) {
-                        (V::Class(c), Some(v)) if !matches!(v, V::None) => match v {
-                            V::Inst(_) => v.clone(),
-                            _ => construct(c, &[v.clone()], &[])?,
-                        },
-                        (v, _) => v.clone(),
-                    };
-                    it.0.throw(raise_value(&v))?
+                    it.0.throw(thrown(args)?)?
                 };
                 return match step {
                     Some(v) => Ok(Some(v)),
@@ -306,7 +306,7 @@ pub fn builtin_method(id: u32, name: u32, all: &[V], kw: &[Kw]) -> R<Option<V>> 
                     }),
                 };
             }
-            n::close if it.0.is_generator() => {
+            n::close if it.0.kind() != k::ITERATOR => {
                 it.0.close()?;
                 return Ok(Some(V::None));
             }
@@ -458,6 +458,7 @@ fn shared_method(v: &V, me: &V, name: u32, args: &[V], kw: &[Kw]) -> R<Option<V>
             _ => return Err(type_error("object.__new__(X): X is not a type object")),
         },
         n::__init_subclass__ => V::None,
+        n::__reduce__ | n::__reduce_ex__ => reduce_plain(v)?,
         n::__repr__ => {
             let mut out = String::new();
             repr_plain(if object || is_exception(v) { v } else { me }, &mut out)?;

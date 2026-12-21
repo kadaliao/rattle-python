@@ -1,4 +1,4 @@
-from _rt import random_new, random_seed, random_float, random_bits, random_state, random_restore
+from _rt import random_new, random_seed, random_float, random_bits, random_bytes, random_state, random_restore
 from _rt import log as _log, sqrt as _sqrt, exp as _exp, cos as _cos, sin as _sin
 from math import floor as _floor
 
@@ -26,7 +26,12 @@ class Random:
         return random_float(self._which)
 
     def getrandbits(self, k):
+        if k > 63:
+            return int.from_bytes(random_bytes(self._which, k), "little")
         return random_bits(self._which, k)
+
+    def randbytes(self, n):
+        return random_bytes(self._which, n * 8)
 
     def _randbelow(self, n):
         k = n.bit_length()
@@ -105,6 +110,47 @@ class Random:
     def weibullvariate(self, alpha, beta):
         u = 1.0 - random_float(self._which)
         return alpha * (-_log(u)) ** (1.0 / beta)
+
+    def gammavariate(self, alpha, beta):
+        if alpha <= 0.0 or beta <= 0.0:
+            raise ValueError("gammavariate: alpha and beta must be > 0.0")
+        if alpha > 1.0:
+            ainv = _sqrt(2.0 * alpha - 1.0)
+            bbb = alpha - 1.3862943611198906
+            ccc = alpha + ainv
+            while True:
+                u1 = random_float(self._which)
+                if not 1e-7 < u1 < 0.9999999:
+                    continue
+                u2 = 1.0 - random_float(self._which)
+                v = _log(u1 / (1.0 - u1)) / ainv
+                x = alpha * _exp(v)
+                z = u1 * u1 * u2
+                r = bbb + ccc * v - x
+                if r + 2.504077396776274 - 4.5 * z >= 0.0 or r >= _log(z):
+                    return x * beta
+        elif alpha == 1.0:
+            return -_log(1.0 - random_float(self._which)) * beta
+        while True:
+            u = random_float(self._which)
+            b = (2.718281828459045 + alpha) / 2.718281828459045
+            p = b * u
+            if p <= 1.0:
+                x = p ** (1.0 / alpha)
+            else:
+                x = -_log((b - p) / alpha)
+            u1 = random_float(self._which)
+            if p > 1.0:
+                if u1 <= x ** (alpha - 1.0):
+                    return x * beta
+            elif u1 <= _exp(-x):
+                return x * beta
+
+    def betavariate(self, alpha, beta):
+        y = self.gammavariate(alpha, 1.0)
+        if y:
+            return y / (y + self.gammavariate(beta, 1.0))
+        return 0.0
 
     def choice(self, seq):
         if len(seq) == 0:
@@ -233,3 +279,12 @@ def choices(population, weights=None, *, cum_weights=None, k=1):
 
 def sample(population, k):
     return _inst.sample(population, k)
+
+def randbytes(n):
+    return _inst.randbytes(n)
+
+def gammavariate(alpha, beta):
+    return _inst.gammavariate(alpha, beta)
+
+def betavariate(alpha, beta):
+    return _inst.betavariate(alpha, beta)

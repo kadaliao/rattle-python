@@ -6,6 +6,7 @@
 mod big;
 mod builtins;
 mod class;
+mod copying;
 mod deque;
 mod dict;
 mod exc;
@@ -28,6 +29,7 @@ mod value;
 pub use big::*;
 pub use builtins::*;
 pub use class::*;
+pub use copying::*;
 pub use deque::*;
 pub use dict::*;
 pub use exc::*;

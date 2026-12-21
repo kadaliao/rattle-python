@@ -1719,6 +1719,13 @@ impl Gen {
                 body(g, &inner)
             }
         };
+        if f.is_async {
+            let it = match first {
+                Some(v) => v,
+                None => self.expr(&f.iter)?,
+            };
+            return self.each_async(it, &label, &mut step);
+        }
         match first {
             Some(v) => {
                 let (steps, ty) = self.steps_of(v)?;
@@ -1733,6 +1740,16 @@ impl Gen {
             Some(u) => *u,
             None => return self.err("an unknown generator expression"),
         };
+        if fors[0].is_async {
+            let it = self.expr(&fors[0].iter)?;
+            let it = self.dynamic(&it)?;
+            let first = self.q(&format!("async_iter(&{})", it));
+            let p = self.units[u].params[0];
+            self.flow_var(p, &Ty::Dyn);
+            let given = self.given_args(u)?;
+            let code = self.unit_call(u, given, vec![format!("&{}", first)]);
+            return Ok(self.finish_call(u, code));
+        }
         let (steps, ty) = self.steps(&fors[0].iter, true)?;
         let s = self.site(e.id, 0);
         self.flow_slot(s, &ty);
@@ -1777,6 +1794,11 @@ impl Gen {
     // `yield v`
     fn give(&mut self, v: &Val) -> C<Val> {
         let s = self.units[self.fun.unit].yields;
+        if self.units[self.fun.unit].is_agen {
+            self.flow_slot(s, &Ty::Dyn);
+            let code = self.dynamic(v)?;
+            return Ok(own(self.q(&format!("co.give_item({}).await", code)), Ty::Dyn));
+        }
         let code = self.into_slot(v, s)?;
         Ok(own(self.q(&format!("co.give({}).await", code)), Ty::Dyn))
     }
@@ -1813,6 +1835,24 @@ impl Gen {
     }
 
     // Loops
+
+    // `async for`
+    pub fn each_async(&mut self, it: Val, label: &str, body: &mut dyn FnMut(&mut Gen, Val) -> C<()>) -> C<()> {
+        let s = self.units[self.fun.unit].yields;
+        self.flow_slot(s, &Ty::Dyn);
+        let (m, x) = (self.temp("m"), self.temp("x"));
+        let it = self.dynamic(&it)?;
+        let it = self.q(&format!("async_iter(&{})", it));
+        self.line("{");
+        self.line(&format!("let {}: V = {};", m, it));
+        self.line(&format!("'{}: loop {{", label));
+        let step = self.q(&format!("next_async(&co, &{}).await", m));
+        self.line(&format!("let {}: V = match {} {{ Some(x) => x, None => break '{} }};", x, step, label));
+        body(self, place(x, Ty::Dyn))?;
+        self.line("}");
+        self.line("}");
+        Ok(())
+    }
 
     // Writes a loop over what an expression gives.
     pub fn each(&mut self, e: &Expr, label: &str, body: &mut dyn FnMut(&mut Gen, Val) -> C<()>) -> C<()> {

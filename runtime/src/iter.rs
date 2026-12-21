@@ -29,8 +29,17 @@ pub trait Source<T> {
     fn result(&self) -> V {
         V::None
     }
-    fn is_generator(&self) -> bool {
-        false
+    // The number of its class: an iterator, a generator, a coroutine or an async generator
+    fn kind(&self) -> u32 {
+        k::ITERATOR
+    }
+    // What asend() and the like of an async generator give
+    fn run_async(&self, _name: u32, _args: &[V]) -> R<Option<V>> {
+        Ok(None)
+    }
+    // The generator within an async generator
+    fn inner(&self) -> Option<Iter<V>> {
+        None
     }
     fn address(&self) -> usize;
 }
@@ -97,8 +106,7 @@ impl<T: Value> Value for Iter<T> {
         T::iter_from_v(v)
     }
     fn repr(&self, out: &mut String) -> R<()> {
-        out.push_str(if self.0.is_generator() { "<generator object at 0x" } else { "<iterator object at 0x" });
-        out.push_str(&format!("{:x}>", self.0.address()));
+        out.push_str(&format!("<{} object at 0x{:x}>", BUILTIN_CLASSES[self.0.kind() as usize].0, self.0.address()));
         Ok(())
     }
     fn equal(&self, other: &Iter<T>) -> R<bool> {
@@ -141,8 +149,8 @@ impl<T: Value> Source<V> for ToV<T> {
     fn result(&self) -> V {
         self.0.0.result()
     }
-    fn is_generator(&self) -> bool {
-        self.0.0.is_generator()
+    fn kind(&self) -> u32 {
+        self.0.0.kind()
     }
     fn address(&self) -> usize {
         self.0.0.address()
@@ -235,12 +243,25 @@ pub struct Gen<T> {
     body: RefCell<Option<Body>>,
     started: Cell<bool>,
     result: RefCell<V>,
+    kind: u32,
+}
+
+fn new_gen<T: Value>(co: &Co<T>, body: Body, kind: u32) -> Iter<T> {
+    Iter(Rc::new(Gen {
+        channel: co.0.clone(), body: RefCell::new(Some(body)), started: Cell::new(false), result: RefCell::new(V::None), kind,
+    }))
 }
 
 pub fn generator<T: Value>(co: &Co<T>, body: Body) -> Iter<T> {
-    Iter(Rc::new(Gen {
-        channel: co.0.clone(), body: RefCell::new(Some(body)), started: Cell::new(false), result: RefCell::new(V::None),
-    }))
+    new_gen(co, body, k::GENERATOR)
+}
+
+pub fn coroutine<T: Value>(co: &Co<T>, body: Body) -> Iter<T> {
+    new_gen(co, body, k::COROUTINE)
+}
+
+pub fn async_generator(co: &Co<V>, body: Body) -> Iter<V> {
+    Iter(Rc::new(AsyncGen(new_gen(co, body, k::ASYNC_GENERATOR))))
 }
 
 impl<T: Value> Source<T> for Gen<T> {
@@ -272,7 +293,12 @@ impl<T: Value> Source<T> for Gen<T> {
             }
             Err(e) => {
                 if e.is(k::STOP_ITERATION) {
-                    let out = raise(k::RUNTIME_ERROR, "generator raised StopIteration");
+                    let shown = match self.kind {
+                        k::COROUTINE => "coroutine",
+                        k::ASYNC_GENERATOR => "async generator",
+                        _ => "generator",
+                    };
+                    let out = raise(k::RUNTIME_ERROR, &format!("{} raised StopIteration", shown));
                     if let V::Inst(i) = out.value() {
                         i.set(n::__cause__, e.value());
                     }
@@ -313,11 +339,199 @@ impl<T: Value> Source<T> for Gen<T> {
     fn result(&self) -> V {
         self.result.replace(V::None)
     }
-    fn is_generator(&self) -> bool {
-        true
+    fn kind(&self) -> u32 {
+        self.kind
     }
     fn address(&self) -> usize {
         address(self)
+    }
+}
+
+// Async generators: a generator that gives what it awaits, and also its items, which `IS_ITEM` tells apart. The one
+// that runs it looks there as soon as the generator has stopped.
+
+thread_local! {
+    static IS_ITEM: Cell<bool> = const { Cell::new(false) };
+}
+
+fn take_item() -> bool {
+    IS_ITEM.with(|c| c.replace(false))
+}
+
+impl Co<V> {
+    // `yield v` in an async generator
+    #[inline]
+    pub fn give_item(&self, v: V) -> Pause<V> {
+        IS_ITEM.with(|c| c.set(true));
+        self.give(v)
+    }
+}
+
+struct AsyncGen(Iter<V>);
+
+impl Source<V> for AsyncGen {
+    fn next(&self) -> R<Option<V>> {
+        Err(type_error("'async_generator' object is not iterable"))
+    }
+    fn kind(&self) -> u32 {
+        k::ASYNC_GENERATOR
+    }
+    fn inner(&self) -> Option<Iter<V>> {
+        Some(self.0.clone())
+    }
+    fn run_async(&self, name: u32, args: &[V]) -> R<Option<V>> {
+        let first = match name {
+            n::__anext__ => Ok(V::None),
+            n::asend => Ok(crate::methods::at(args, 0)?.clone()),
+            n::athrow => Err(thrown(args)?),
+            n::aclose => Err(raise(k::GENERATOR_EXIT, "")),
+            _ => return Ok(None),
+        };
+        let step = AsyncStep {
+            of: self.0.clone(), first: RefCell::new(Some(first)), closes: name == n::aclose, done: Cell::new(false),
+            result: RefCell::new(V::None),
+        };
+        Ok(Some(V::Iter(Iter(Rc::new(step)))))
+    }
+    fn address(&self) -> usize {
+        self.0.0.address()
+    }
+}
+
+// What throw() of a generator raises
+pub fn thrown(args: &[V]) -> R<Exc> {
+    // throw(type, value) is the old way.
+    let v = match (crate::methods::at(args, 0)?, args.get(1)) {
+        (V::Class(c), Some(v)) if !matches!(v, V::None) => match v {
+            V::Inst(_) => v.clone(),
+            _ => construct(c, &[v.clone()], &[])?,
+        },
+        (v, _) => v.clone(),
+    };
+    Ok(raise_value(&v))
+}
+
+// Runs an async generator until its next item, which is then the result.
+struct AsyncStep {
+    of: Iter<V>,
+    first: RefCell<Option<R<V>>>,
+    closes: bool,
+    done: Cell<bool>,
+    result: RefCell<V>,
+}
+
+impl AsyncStep {
+    fn go(&self, sent: R<V>) -> R<Option<V>> {
+        if self.done.get() {
+            return Err(raise(k::RUNTIME_ERROR, "cannot reuse already awaited asend()"));
+        }
+        let first = self.first.borrow_mut().take();
+        let sent = match (first, sent) {
+            (Some(first), Ok(_)) => first,
+            (_, sent) => sent,
+        };
+        let step = match sent {
+            Ok(V::None) => self.of.0.next(),
+            Ok(v) => self.of.0.send(v),
+            Err(e) => self.of.0.throw(e),
+        };
+        if let Ok(Some(v)) = step {
+            if !take_item() {
+                return Ok(Some(v));
+            }
+            self.done.set(true);
+            if self.closes {
+                return Err(raise(k::RUNTIME_ERROR, "async generator ignored GeneratorExit"));
+            }
+            *self.result.borrow_mut() = v;
+            return Ok(None);
+        }
+        self.done.set(true);
+        match step {
+            Err(e) => if self.closes && (e.is(k::GENERATOR_EXIT) || e.is(k::STOP_ASYNC_ITERATION)) { Ok(None) } else { Err(e) },
+            _ => if self.closes { Ok(None) } else { Err(raise(k::STOP_ASYNC_ITERATION, "")) },
+        }
+    }
+}
+
+impl Source<V> for AsyncStep {
+    fn next(&self) -> R<Option<V>> {
+        self.go(Ok(V::None))
+    }
+    fn send(&self, v: V) -> R<Option<V>> {
+        self.go(Ok(v))
+    }
+    fn throw(&self, e: Exc) -> R<Option<V>> {
+        self.go(Err(e))
+    }
+    fn result(&self) -> V {
+        self.result.replace(V::None)
+    }
+    fn kind(&self) -> u32 {
+        k::GENERATOR
+    }
+    fn address(&self) -> usize {
+        address(self)
+    }
+}
+
+// anext(it, other)
+pub fn async_next_or(step: V, other: V) -> V {
+    let co: Co<V> = Co::new();
+    let channel = co.clone();
+    V::Iter(coroutine(&channel, Box::pin(async move {
+        match wait_for(&co, step).await {
+            Err(e) => if e.is(k::STOP_ASYNC_ITERATION) { Ok(other) } else { Err(e) },
+            done => done,
+        }
+    })))
+}
+
+// What `async for` runs over
+pub fn async_iter(v: &V) -> R<V> {
+    if let V::Iter(it) = v {
+        if it.0.kind() == k::ASYNC_GENERATOR {
+            return Ok(v.clone());
+        }
+    }
+    match call_special(v, n::__aiter__, &[])? {
+        Some(it) => Ok(it),
+        None => Err(type_error(&format!(
+            "'async for' requires an object with __aiter__ method, got {}", type_name(v)
+        ))),
+    }
+}
+
+// The next item for `async for`
+pub async fn next_async(co: &Co<V>, v: &V) -> R<Option<V>> {
+    if let V::Iter(it) = v {
+        if let Some(of) = it.0.inner() {
+            let mut sent: R<V> = Ok(V::None);
+            loop {
+                let step = match sent {
+                    Ok(V::None) => of.0.next(),
+                    Ok(v) => of.0.send(v),
+                    Err(e) => of.0.throw(e),
+                };
+                match step? {
+                    Some(v) => {
+                        if take_item() {
+                            return Ok(Some(v));
+                        }
+                        sent = co.give(v).await;
+                    }
+                    None => return Ok(None),
+                }
+            }
+        }
+    }
+    let step = match call_special(v, n::__anext__, &[])? {
+        Some(step) => step,
+        None => return Err(no_attribute(&type_name(v), "__anext__")),
+    };
+    match wait_for(co, step).await {
+        Ok(v) => Ok(Some(v)),
+        Err(e) => if e.is(k::STOP_ASYNC_ITERATION) { Ok(None) } else { Err(e) },
     }
 }
 

@@ -73,6 +73,8 @@ pub trait Object: 'static {
     fn give(&self);
     // The names of its fields, for dir() and the like
     fn fields(&self) -> Vec<u32>;
+    // A new object of the class, without attributes
+    fn blank(&self) -> Option<V>;
 }
 
 pub trait Typed: Object + Sized {

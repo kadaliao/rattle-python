@@ -19,9 +19,10 @@ TAKEN = {
         ("return type(sys._getframe().f_locals)", "return dict"),
     ],
     "contextlib": [],
-    "copy": [],
     "enum": [],
-    "copyreg": [],
+    "copyreg": [
+        ("dispatch_table = {}\n", "from _rt import copy_table\n\ndispatch_table = {}\ncopy_table(dispatch_table)\n"),
+    ],
     "keyword": [],
     "pprint": [],
     "reprlib": [],

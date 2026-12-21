@@ -27,7 +27,7 @@ __subclasscheck__ __cause__ __context__ __traceback__ __suppress_context__ __not
 __getstate__ __setstate__ __match_args__ __post_init__ __file__ __path__ __all__ __fspath__ __objclass__ __subclasses__
 __prepare__ mro __sizeof__ __reduce_ex__ __package__ __spec__ __loader__ __type_params__ __kwdefaults__ __code__
 __globals__ __closure__ __builtins__ __version__ __main__ __abstractmethods__ __isabstractmethod__ __orig_bases__
-__static_attributes__ __firstlineno__ __next_in_mro__
+__static_attributes__ __firstlineno__ __next_in_mro__ asend athrow aclose
 """.split()
 
 assert len(set(NAMES)) == len(NAMES)

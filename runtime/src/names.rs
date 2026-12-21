@@ -287,9 +287,12 @@ pub mod n {
     pub const __static_attributes__: u32 = 282;
     pub const __firstlineno__: u32 = 283;
     pub const __next_in_mro__: u32 = 284;
+    pub const asend: u32 = 285;
+    pub const athrow: u32 = 286;
+    pub const aclose: u32 = 287;
 }
 
-pub const NAME_COUNT: usize = 285;
+pub const NAME_COUNT: usize = 288;
 
 pub const NAME_TEXTS: [&str; NAME_COUNT] = [
     "capitalize", "casefold", "center", "count", "encode", "endswith", "expandtabs", "find", "format", "format_map",
@@ -325,5 +328,5 @@ pub const NAME_TEXTS: [&str; NAME_COUNT] = [
     "__subclasses__", "__prepare__", "mro", "__sizeof__", "__reduce_ex__", "__package__", "__spec__", "__loader__",
     "__type_params__", "__kwdefaults__", "__code__", "__globals__", "__closure__", "__builtins__", "__version__",
     "__main__", "__abstractmethods__", "__isabstractmethod__", "__orig_bases__", "__static_attributes__",
-    "__firstlineno__", "__next_in_mro__",
+    "__firstlineno__", "__next_in_mro__", "asend", "athrow", "aclose",
 ];

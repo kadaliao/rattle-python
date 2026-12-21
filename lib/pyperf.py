@@ -74,7 +74,7 @@ def _shown(x):
     return isinstance(x, (list, tuple)) and all(_shown(y) for y in x)
 
 class Runner:
-    def __init__(self, add_cmdline_args=None, values=None, processes=None, loops=None, warmups=None):
+    def __init__(self, add_cmdline_args=None, values=None, processes=None, loops=None, warmups=None, min_time=None, metadata=None):
         self.metadata = {}
         self.argparser = ArgumentParser()
         self.loops = 0

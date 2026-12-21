@@ -520,7 +520,9 @@ pub fn build_class(name: &Str, bases: Vec<Class>, attrs: Names, meta: Option<Cla
     for b in bases.iter() {
         let l = b.layout();
         if l != 0 {
-            if layout != 0 && layout != l && !builtin_is(layout, l) && !builtin_is(l, layout) {
+            // Exceptions of all kinds look the same.
+            let exceptions = builtin_is(l, k::BASE_EXCEPTION) && builtin_is(layout, k::BASE_EXCEPTION);
+            if layout != 0 && layout != l && !exceptions && !builtin_is(layout, l) && !builtin_is(l, layout) {
                 return Err(type_error("multiple bases have instance lay-out conflict"));
             }
             if layout == 0 || builtin_is(l, layout) {
@@ -897,7 +899,7 @@ pub fn class_id(v: &V) -> u32 {
         V::Class(_) => k::TYPE,
         V::Inst(i) => i.class().id(),
         V::Obj(o) => o.class().id(),
-        V::Iter(it) => if it.0.is_generator() { k::GENERATOR } else { k::ITERATOR },
+        V::Iter(it) => it.0.kind(),
         V::Module(_) => k::MODULE,
         V::Property(_) => k::PROPERTY,
         V::Static(_) => k::STATICMETHOD,
@@ -1461,6 +1463,8 @@ fn own_special(v: &V, name: u32) -> Option<V> {
             _ => None,
         },
         n::__doc__ => Some(V::None),
+        n::__cause__ | n::__context__ | n::__traceback__ if is_exception(v) => Some(V::None),
+        n::__suppress_context__ if is_exception(v) => Some(V::Bool(false)),
         _ => None,
     }
 }

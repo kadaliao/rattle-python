@@ -107,6 +107,8 @@ pub struct Unit {
     // The class whose body has it
     pub class: Option<usize>,
     pub is_gen: bool,
+    // An async generator
+    pub is_agen: bool,
     pub reached: bool,
     // Whether the program uses it as a value
     pub as_value: bool,

@@ -26,10 +26,10 @@ pub fn plain_args(pos: Vec<Val>) -> Args {
     Args { pos, kw: Vec::new(), odd: false, items: Vec::new(), lets: String::new() }
 }
 
-const FUNCTIONS: [&str; 41] = [
+const FUNCTIONS: &[&str] = &[
     "print", "len", "repr", "ascii", "isinstance", "issubclass", "min", "max", "sum", "any", "all", "sorted", "abs", "round", "pow",
     "divmod", "enumerate", "zip", "map", "filter", "reversed", "iter", "next", "getattr", "hasattr", "setattr", "delattr",
-    "callable", "id", "hash", "ord", "chr", "hex", "oct", "bin", "format", "dir", "vars", "input", "open", "exit",
+    "callable", "aiter", "anext", "id", "hash", "ord", "chr", "hex", "oct", "bin", "format", "dir", "vars", "input", "open", "exit",
 ];
 
 // Builtin functions of one argument that need no more than its value
