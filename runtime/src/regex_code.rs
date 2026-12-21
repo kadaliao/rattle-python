@@ -217,7 +217,9 @@ impl ReSet {
             }
         }
         let mut out = ReSet { bits: [false; 256], beyond: None, span: ReSpan::Table, class, ranges: joined, known: RefCell::new(Vec::new()) };
-        out.bits = std::array::from_fn(|c| out.test(c as u32));
+        for c in 0..256 {
+            out.bits[c] = out.test(c as u32);
+        }
         out.beyond = out.find_beyond();
         out.span = out.find_span();
         out
@@ -999,7 +1001,10 @@ impl Coder {
                 ReOp::Jump(self.long_chain(&places))
             } else {
                 let starts: Vec<u32> = lists.iter().map(|w| self.chain(w, &mut made)).collect();
-                let to = std::array::from_fn(|c| starts[which[c]]);
+                let mut to = [0; 258];
+                for c in 0..258 {
+                    to[c] = starts[which[c]];
+                }
                 self.p.tables.push(ReTable { to });
                 ReOp::Switch(self.p.tables.len() as u32 - 1)
             };
@@ -1039,11 +1044,12 @@ impl Coder {
         for which in 0..self.p.loops.len() {
             let body = self.next(self.p.loops[which].body);
             let after = self.next(self.p.loops[which].after);
-            self.p.loops[which].ways = std::array::from_fn(|c| match c {
-                RE_BEYOND => body.beyond as u8 | (after.beyond as u8) << 1,
-                RE_END => body.end as u8 | (after.end as u8) << 1,
-                _ => body.bits[c] as u8 | (after.bits[c] as u8) << 1,
-            });
+            let ways = &mut self.p.loops[which].ways;
+            for c in 0..256 {
+                ways[c] = body.bits[c] as u8 | (after.bits[c] as u8) << 1;
+            }
+            ways[RE_BEYOND] = body.beyond as u8 | (after.beyond as u8) << 1;
+            ways[RE_END] = body.end as u8 | (after.end as u8) << 1;
         }
     }
 

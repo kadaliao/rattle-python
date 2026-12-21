@@ -908,13 +908,18 @@ pub fn class_id(v: &V) -> u32 {
         V::Static(_) => k::STATICMETHOD,
         V::ClassMethod(_) => k::CLASSMETHOD,
         V::Super(_) => k::SUPER,
-        V::File(_) => k::FILE,
+        V::File(f) => f.class_id(),
         V::NotImplemented => k::NOT_IMPLEMENTED,
         V::Ellipsis => k::ELLIPSIS,
     }
 }
 
 pub fn type_name(v: &V) -> String {
+    if let V::Obj(o) = v {
+        if o.as_array().is_some() {
+            return "array.array".to_string();
+        }
+    }
     class_of(v).name().as_str().to_string()
 }
 
@@ -1974,6 +1979,7 @@ pub fn call_special(v: &V, name: u32, args: &[V]) -> R<Option<V>> {
 
 pub fn has_special(v: &V, name: u32) -> bool {
     match v {
+        V::Obj(o) if o.as_array().is_some() => class_of(v).lookup(name).is_some(),
         V::Inst(_) | V::Obj(_) => class_of(v).special(name).is_some(),
         V::Class(c) => match c.meta() {
             Some(m) => m.special(name).is_some(),

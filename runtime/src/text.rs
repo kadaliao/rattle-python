@@ -87,6 +87,22 @@ impl Str {
         Some(Str::Short(bytes.len() as u8, out))
     }
 
+    // A part of a longer text. For a short one, bytes after it may come along, which don't count.
+    #[inline]
+    pub fn part(text: &str, from: usize, to: usize) -> Str {
+        if from <= to && to - from <= SHORT {
+            if let Some(rest) = text.as_bytes().get(from..) {
+                if let Some(bytes) = rest.first_chunk::<SHORT>() {
+                    return Str::Short((to - from) as u8, *bytes);
+                }
+            }
+        }
+        match text.get(from..to) {
+            Some(part) => Str::new(part),
+            None => Str::new(""),
+        }
+    }
+
     #[inline]
     pub fn of_byte(b: u8) -> Str {
         let mut out = [0u8; SHORT];
@@ -928,11 +944,30 @@ impl Value for Str {
 }
 
 pub fn hash_bytes(bytes: &[u8]) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in bytes.iter() {
-        h = (h ^ *b as u64).wrapping_mul(0x100_0000_01b3);
+    let len = bytes.len();
+    let mut h = 0xcbf2_9ce4_8422_2325 ^ len as u64;
+    if len < 8 {
+        let mut last = 0;
+        for b in bytes.iter() {
+            last = (last << 8) | *b as u64;
+        }
+        return mix(mix(h ^ last));
     }
-    mix(h)
+    let mut at = 0;
+    while at + 8 < len {
+        h = mix(h ^ eight(bytes, at));
+        at += 8;
+    }
+    // The last eight bytes, some of which may have been in the round before
+    mix(mix(h ^ eight(bytes, len - 8)))
+}
+
+#[inline]
+fn eight(bytes: &[u8], at: usize) -> u64 {
+    match bytes[at..].first_chunk::<8>() {
+        Some(part) => u64::from_le_bytes(*part),
+        None => 0,
+    }
 }
 
 // Below, at or above zero

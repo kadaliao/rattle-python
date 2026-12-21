@@ -501,14 +501,22 @@ pub fn b_input(args: &[V], _kw: &[Kw]) -> R<V> {
 }
 
 pub fn b_open(args: &[V], kw: &[Kw]) -> R<V> {
-    let mode = match args.get(1) {
-        Some(v) => str_of(v)?,
-        None => match keyword(kw, "mode") {
-            Some(v) => str_of(&v)?,
-            None => Str::new("r"),
-        },
+    let part = |i: usize, name: &str| -> R<Option<Str>> {
+        let named = keyword(kw, name);
+        match (args.get(i), &named) {
+            (Some(V::None), _) | (None, None | Some(V::None)) => Ok(None),
+            (Some(v), _) | (None, Some(v)) => Ok(Some(str_of(v)?)),
+        }
     };
-    open(arg("open", args, 0)?, mode.as_str())
+    let mode = match part(1, "mode")? {
+        Some(mode) => mode,
+        None => Str::new("r"),
+    };
+    let file = match keyword(kw, "file") {
+        Some(v) => v,
+        None => arg("open", args, 0)?.clone(),
+    };
+    open(&file, mode.as_str(), part(3, "encoding")?, part(4, "errors")?, part(5, "newline")?)
 }
 
 pub fn b_exit(args: &[V], _kw: &[Kw]) -> R<V> {
@@ -866,6 +874,14 @@ pub fn construct_builtin(id: u32, args: &[V], kw: &[Kw]) -> R<V> {
             _ => return Err(type_error("super() needs a class and an object")),
         },
         k::NONE => V::None,
+        k::STRING_IO | k::BYTES_IO => {
+            let named = keyword(kw, if id == k::STRING_IO { "initial_value" } else { "initial_bytes" });
+            match (first, &named) {
+                (Some(v), _) | (None, Some(v)) => memory(v, id == k::BYTES_IO)?,
+                _ => memory(&V::None, id == k::BYTES_IO)?,
+            }
+        }
+        k::FILE => text_view(arg("TextIOWrapper", args, 0)?, args.get(1), kw)?,
         k::MODULE => module(str_of(arg("module", args, 0)?)?.as_str(), Vec::new()),
         k::METHOD => V::Bound(Rc::new((arg("method", args, 0)?.clone(), arg("method", args, 1)?.clone()))),
         _ => return Err(type_error(&format!("cannot create '{}' instances", builtin_class(id).name().as_str()))),

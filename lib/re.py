@@ -1,4 +1,5 @@
-from _rt import regex_new, regex_run, regex_findall, regex_split, regex_scan, regex_pieces, regex_sub, regex_escape
+from _rt import regex_new, regex_run, regex_findall, regex_split, regex_scan, regex_after
+from _rt import regex_pieces, regex_sub, regex_escape
 from _rt import regex_group, regex_groups, regex_start, regex_end, regex_span, regex_expand, regex_part
 
 _END = 9223372036854775807
@@ -155,7 +156,7 @@ class Pattern:
         return regex_findall(self._number, string, pos, endpos)
 
     def finditer(self, string, pos=0, endpos=_END):
-        return _matches(self, string, pos, endpos)
+        return _matches(self, regex_scan(self._number, string, pos, endpos, 4))
 
     def split(self, string, maxsplit=0):
         return regex_split(self._number, string, maxsplit)
@@ -198,20 +199,17 @@ _SHOWN = [
     ("ASCII", 256),
 ]
 
-def _matches(pattern, string, pos, endpos):
-    at = pos
-    barred = -1
+# Goes on from the first four matches.
+def _matches(pattern, found):
     most = 4
     while True:
-        found = regex_scan(pattern._number, string, pos, endpos, at, barred, most)
         for one in found:
             yield Match(pattern, one)
         if len(found) < most:
             return
-        at = regex_end(found[-1], 0)
-        barred = at if regex_start(found[-1], 0) == at else -1
         if most < 256:
             most *= 2
+        found = regex_after(found[-1], most)
 
 _cache = {}
 

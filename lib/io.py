@@ -1,63 +1,25 @@
-from _rt import memory_file
-from builtins import open
-from abc import ABC, ABCMeta
+from _rt import io_class
 
-DEFAULT_BUFFER_SIZE = 8192
+IOBase = io_class("IOBase")
+RawIOBase = IOBase
+TextIOBase = io_class("TextIOBase")
+BufferedIOBase = io_class("BufferedIOBase")
+TextIOWrapper = io_class("TextIOWrapper")
+StringIO = io_class("StringIO")
+BytesIO = io_class("BytesIO")
+BufferedReader = io_class("BufferedReader")
+BufferedWriter = BufferedReader
+UnsupportedOperation = io_class("UnsupportedOperation")
+DEFAULT_BUFFER_SIZE = 131072
 SEEK_SET = 0
 SEEK_CUR = 1
 SEEK_END = 2
-_File = type(memory_file(None, False))
+open = io_class("open")
+FileIO = BufferedReader
+BufferedRandom = BufferedReader
 
-class UnsupportedOperation(OSError, ValueError):
-    pass
+def open_code(path):
+    return open(path, "rb")
 
-class IOBase(metaclass=ABCMeta):
-    def close(self):
-        pass
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *args):
-        self.close()
-
-    def flush(self):
-        pass
-
-    def readable(self):
-        return False
-
-    def writable(self):
-        return False
-
-    def seekable(self):
-        return False
-
-    def isatty(self):
-        return False
-
-class RawIOBase(IOBase):
-    pass
-
-class BufferedIOBase(IOBase):
-    pass
-
-class TextIOBase(IOBase):
-    pass
-
-IOBase.register(_File)
-TextIOBase.register(_File)
-BufferedIOBase.register(_File)
-TextIOWrapper = _File
-BufferedReader = _File
-BufferedWriter = _File
-FileIO = _File
-
-def StringIO(initial_value="", newline="\n"):
-    return memory_file(initial_value, False)
-
-def BytesIO(initial_bytes=b""):
-    return memory_file(initial_bytes, True)
-
-def text_encoding(encoding, stacklevel=2):
-    return encoding or "utf-8"
+def text_encoding(encoding, stacklevel=2, /):
+    return "utf-8" if encoding is None else encoding

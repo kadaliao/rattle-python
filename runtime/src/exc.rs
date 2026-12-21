@@ -22,7 +22,7 @@ impl Clone for Exc {
 }
 
 // The builtin classes, with the base of each. A class's place here is its number.
-pub const BUILTIN_CLASSES: [(&str, u32); 102] = [
+pub const BUILTIN_CLASSES: [(&str, u32); 108] = [
     ("object", 0), ("type", 0), ("int", 0), ("bool", 2), ("float", 0), ("complex", 0), ("str", 0), ("bytes", 0),
     ("bytearray", 0), ("list", 0), ("tuple", 0), ("dict", 0), ("set", 0), ("frozenset", 0), ("range", 0), ("slice", 0),
     ("function", 0), ("method", 0), ("generator", 0), ("NoneType", 0), ("NotImplementedType", 0), ("ellipsis", 0),
@@ -41,7 +41,9 @@ pub const BUILTIN_CLASSES: [(&str, u32); 102] = [
     ("UnicodeWarning", 71), ("BytesWarning", 71), ("ConnectionError", 48), ("BrokenPipeError", 82),
     ("ChildProcessError", 48), ("InterruptedError", 48), ("ProcessLookupError", 48), ("BlockingIOError", 48),
     ("IndentationError", 62), ("UnicodeTranslateError", 67), ("BaseExceptionGroup", 30), ("ExceptionGroup", 31),
-    ("iterator", 0), ("TextIOWrapper", 0), ("deque", 0), ("defaultdict", 11), ("OrderedDict", 11), ("memoryview", 0),
+    ("iterator", 0), ("IOBase", 0), ("TextIOBase", 93), ("BufferedIOBase", 93), ("TextIOWrapper", 94), ("StringIO", 94),
+    ("BytesIO", 95), ("BufferedReader", 95),
+    ("deque", 0), ("defaultdict", 11), ("OrderedDict", 11), ("memoryview", 0),
     ("coroutine", 0), ("async_generator", 0), ("code", 0), ("builtin_function_or_method", 0),
 ];
 
@@ -110,15 +112,19 @@ pub mod k {
     pub const UNICODE_ENCODE_ERROR: u32 = 69;
     pub const ZERO_DIVISION_ERROR: u32 = 70;
     pub const ITERATOR: u32 = 92;
-    pub const FILE: u32 = 93;
-    pub const DEQUE: u32 = 94;
-    pub const DEFAULTDICT: u32 = 95;
-    pub const ORDERED_DICT: u32 = 96;
-    pub const MEMORYVIEW: u32 = 97;
-    pub const COROUTINE: u32 = 98;
-    pub const ASYNC_GENERATOR: u32 = 99;
-    pub const CODE: u32 = 100;
-    pub const BUILTIN_FUNCTION: u32 = 101;
+    pub const IO_BASE: u32 = 93;
+    pub const FILE: u32 = 96;
+    pub const STRING_IO: u32 = 97;
+    pub const BYTES_IO: u32 = 98;
+    pub const BINARY_FILE: u32 = 99;
+    pub const DEQUE: u32 = 100;
+    pub const DEFAULTDICT: u32 = 101;
+    pub const ORDERED_DICT: u32 = 102;
+    pub const MEMORYVIEW: u32 = 103;
+    pub const COROUTINE: u32 = 104;
+    pub const ASYNC_GENERATOR: u32 = 105;
+    pub const CODE: u32 = 106;
+    pub const BUILTIN_FUNCTION: u32 = 107;
 }
 
 // Whether a builtin class is, or comes from, another.

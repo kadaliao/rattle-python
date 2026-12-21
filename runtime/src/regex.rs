@@ -776,6 +776,8 @@ impl Wide {
     }
 }
 
+// The text to search
+#[derive(Clone)]
 enum Subject {
     Ascii(Str),
     Wide(Rc<Wide>),
@@ -816,8 +818,8 @@ struct Template {
 struct Engine {
     patterns: Vec<Rc<Pattern>>,
     matcher: Matcher,
-    // The last text that wasn't ASCII
-    wide: Option<Rc<Wide>>,
+    // The long texts used last that aren't ASCII, up to four of them
+    wide: Vec<Rc<Wide>>,
     // The class PatternError
     error: V,
 }
@@ -830,7 +832,7 @@ fn engine() -> &'static RefCell<Engine> {
     if let Some(e) = ENGINE.with(|e| e.get()) {
         return e;
     }
-    let made = Engine { patterns: Vec::new(), matcher: Matcher::new(), wide: None, error: V::None };
+    let made = Engine { patterns: Vec::new(), matcher: Matcher::new(), wide: Vec::new(), error: V::None };
     let made: &'static RefCell<Engine> = Box::leak(Box::new(RefCell::new(made)));
     ENGINE.with(|e| e.set(Some(made)));
     made
@@ -862,16 +864,10 @@ fn subject(v: &V) -> R<Subject> {
             if s.is_ascii() {
                 return Ok(Subject::Ascii(s.clone()));
             }
-            if let (Str::Long(text), Some(w)) = (s, &engine().borrow().wide) {
-                if matches!(&w.text, Str::Long(old) if Rc::ptr_eq(old, text)) {
-                    return Ok(Subject::Wide(w.clone()));
-                }
-            }
-            let made = Rc::new(Wide::new(s));
-            if let Str::Long(_) = s {
-                engine().borrow_mut().wide = Some(made.clone());
-            }
-            Ok(Subject::Wide(made))
+            Ok(Subject::Wide(match s {
+                Str::Long(text) => long_text(s, text),
+                Str::Short(_, _) => Rc::new(Wide::new(s)),
+            }))
         }
         V::Bytes(b) => Ok(Subject::Bytes(b.clone())),
         V::ByteArray(b) => Ok(Subject::Bytes(Rc::new(b.borrow().clone()))),
@@ -881,6 +877,20 @@ fn subject(v: &V) -> R<Subject> {
         },
         _ => Err(not_text(v)),
     }
+}
+
+fn long_text(s: &Str, text: &Rc<Text>) -> Rc<Wide> {
+    let known = &mut engine().borrow_mut().wide;
+    let found = known.iter().position(|w| matches!(&w.text, Str::Long(old) if Rc::ptr_eq(old, text)));
+    let wide = match found {
+        Some(i) => known.remove(i),
+        None => Rc::new(Wide::new(s)),
+    };
+    if known.len() == 4 {
+        known.remove(0);
+    }
+    known.push(wide.clone());
+    wide
 }
 
 fn not_text(v: &V) -> Exc {
@@ -908,7 +918,9 @@ fn ascii_part(text: &Str, from: usize, to: usize) -> Str {
     out.fill(0);
     match bytes.get(from..to) {
         Some(part) => {
-            out[..part.len()].copy_from_slice(part);
+            for (to, b) in out.iter_mut().zip(part.iter()) {
+                *to = *b;
+            }
             Str::Short(part.len() as u8, out)
         }
         None => Str::Short(0, out),
@@ -918,19 +930,13 @@ fn ascii_part(text: &Str, from: usize, to: usize) -> Str {
 // Cuts pieces out of a text.
 struct Cutter<'a> {
     subject: &'a Subject,
-    text: &'a str,
     // The last place that was looked up in a text that isn't ASCII: its character and its byte
     near: Cell<(usize, usize)>,
 }
 
 impl<'a> Cutter<'a> {
     fn new(subject: &'a Subject) -> Cutter<'a> {
-        let text = match subject {
-            Subject::Ascii(s) => s.as_str(),
-            Subject::Wide(w) => w.text.as_str(),
-            Subject::Bytes(_) => "",
-        };
-        Cutter { subject, text, near: Cell::new((0, 0)) }
+        Cutter { subject, near: Cell::new((0, 0)) }
     }
 
     fn byte_at(&self, w: &Wide, at: usize) -> usize {
@@ -945,8 +951,8 @@ impl<'a> Cutter<'a> {
 
     fn part(&self, from: usize, to: usize) -> &'a [u8] {
         let found = match self.subject {
-            Subject::Ascii(_) => self.text.as_bytes().get(from..to),
-            Subject::Wide(w) => self.text.as_bytes().get(self.byte_at(w, from)..self.byte_at(w, to)),
+            Subject::Ascii(s) => s.as_bytes().get(from..to),
+            Subject::Wide(w) => w.text.as_bytes().get(self.byte_at(w, from)..self.byte_at(w, to)),
             Subject::Bytes(b) => b.get(from..to),
         };
         match found {
@@ -958,7 +964,7 @@ impl<'a> Cutter<'a> {
     fn cut(&self, from: usize, to: usize) -> V {
         let found = match self.subject {
             Subject::Ascii(s) => return V::Str(ascii_part(s, from, to)),
-            Subject::Wide(w) => self.text.get(self.byte_at(w, from)..self.byte_at(w, to)),
+            Subject::Wide(w) => w.text.as_str().get(self.byte_at(w, from)..self.byte_at(w, to)),
             Subject::Bytes(_) => return V::Bytes(Rc::new(self.part(from, to).to_vec())),
         };
         V::Str(Str::new(match found {
@@ -1004,9 +1010,11 @@ fn window<T>(units: &[T], from: i64, to: i64) -> Option<(usize, &[T])> {
 // What a match knows. A Python object of the class Match holds it.
 struct Found {
     pattern: Rc<Pattern>,
+    subject: Subject,
+    // The text if it isn't simply a str or bytes, and otherwise None
+    odd: V,
     from: usize,
     to: usize,
-    text: V,
     start: usize,
     end: usize,
     // The groups that matched, with their spans, if there are only two
@@ -1024,31 +1032,47 @@ const ASK_END: u32 = u32::MAX - 3;
 const ASK_SPAN: u32 = u32::MAX - 4;
 const ASK_EXPAND: u32 = u32::MAX - 5;
 const ASK_PART: u32 = u32::MAX - 6;
+const ASK_AFTER: u32 = u32::MAX - 7;
 
 // Makes the values of matches in one text.
 struct Finder<'a> {
     pattern: &'a Rc<Pattern>,
-    groups: usize,
+    subject: &'a Subject,
+    odd: V,
     from: usize,
     to: usize,
-    text: &'a V,
 }
 
 impl<'a> Finder<'a> {
-    fn new(pattern: &'a Rc<Pattern>, text: &'a V, size: usize, from: i64, to: i64) -> Finder<'a> {
-        let place = |i: i64| i.clamp(0, size as i64) as usize;
-        Finder { pattern, groups: pattern.program.groups as usize, from: place(from), to: place(to), text }
+    fn new(pattern: &'a Rc<Pattern>, subject: &'a Subject, text: &V, from: i64, to: i64) -> Finder<'a> {
+        let size = with_units!(subject, units, units.len()) as i64;
+        let odd = if let V::Str(_) | V::Bytes(_) = text { V::None } else { text.clone() };
+        Finder { pattern, subject, odd, from: from.clamp(0, size) as usize, to: to.clamp(0, size) as usize }
+    }
+
+    // The next matches from a place on, up to `most` of them. An empty one at `barred` doesn't count.
+    fn scan(&self, at: usize, barred: usize, most: i64) -> V {
+        let mut out = Vec::new();
+        let m = &mut engine().borrow_mut().matcher;
+        with_units!(self.subject, units, if at <= self.to {
+            each_match(m, &self.pattern.program, &units[..self.to], at, barred, |m| {
+                out.push(self.make(m));
+                (out.len() as i64) < most
+            });
+        });
+        V::List(List::of(out))
     }
 
     fn make(&self, m: &Matcher) -> V {
-        let spans = match m.registers.get(..self.groups * 2) {
+        let groups = self.pattern.program.groups as usize;
+        let spans = match m.registers.get(..groups * 2) {
             Some(spans) => spans,
             None => &[],
         };
         let mut few = [(UNSET, 0, 0); 2];
         let mut more = Vec::new();
         let mut count = 0;
-        for group in 0..self.groups {
+        for group in 0..groups {
             if let Some((from, to)) = span_at(spans, group * 2) {
                 if count == 2 {
                     more = spans.to_vec();
@@ -1058,12 +1082,14 @@ impl<'a> Finder<'a> {
                 count += 1;
             }
         }
-        let last = match m.registers.get(self.groups * 2) {
+        let last = match m.registers.get(groups * 2) {
             Some(last) if *last != UNSET => V::Int(*last as i64),
             _ => V::None,
         };
-        let pattern = self.pattern.clone();
-        V::Obj(Rc::new(Found { pattern, from: self.from, to: self.to, text: self.text.clone(), start: m.start, end: m.end, few, more, last }))
+        V::Obj(Rc::new(Found {
+            pattern: self.pattern.clone(), subject: self.subject.clone(), odd: self.odd.clone(), from: self.from, to: self.to,
+            start: m.start, end: m.end, few, more, last,
+        }))
     }
 }
 
@@ -1114,7 +1140,7 @@ pub fn regex_run(which: i64, how: i64, text: &V, from: i64, to: i64) -> R<V> {
     let m = &mut engine().borrow_mut().matcher;
     Ok(with_units!(&subject, units, match window(units, from, to) {
         Some((at, part)) if m.find(p, part, at, how, NONE_BARRED) => {
-            Finder::new(&pattern, text, units.len(), from, to).make(m)
+            Finder::new(&pattern, &subject, text, from, to).make(m)
         }
         _ => V::None,
     }))
@@ -1168,22 +1194,12 @@ pub fn regex_split(which: i64, text: &V, most: i64) -> R<V> {
     Ok(V::List(List::of(out)))
 }
 
-// The next matches from `at` on, up to `most` of them. An empty one at `barred` doesn't count.
-pub fn regex_scan(which: i64, text: &V, from: i64, to: i64, at: i64, barred: i64, most: i64) -> R<V> {
+// The first matches, up to `most` of them
+pub fn regex_scan(which: i64, text: &V, from: i64, to: i64, most: i64) -> R<V> {
     let pattern = pattern_of(which)?;
-    let p = &pattern.program;
-    let subject = subject_for(p, text)?;
-    let barred = if barred < 0 { NONE_BARRED } else { barred as usize };
-    let mut out = Vec::new();
-    let m = &mut engine().borrow_mut().matcher;
-    with_units!(&subject, units, if let Some((at, part)) = window(units, at, to) {
-        let finder = Finder::new(&pattern, text, units.len(), from, to);
-        each_match(m, p, part, at, barred, |m| {
-            out.push(finder.make(m));
-            (out.len() as i64) < most
-        });
-    });
-    Ok(V::List(List::of(out)))
+    let subject = subject_for(&pattern.program, text)?;
+    let finder = Finder::new(&pattern, &subject, text, from, to);
+    Ok(finder.scan(finder.from, NONE_BARRED, most))
 }
 
 // The matches to replace, and the text around them
@@ -1197,7 +1213,7 @@ pub fn regex_pieces(which: i64, text: &V, most: i64) -> R<V> {
     let m = &mut engine().borrow_mut().matcher;
     let size = with_units!(&subject, units, {
         if most >= 0 {
-            let finder = Finder::new(&pattern, text, units.len(), 0, i64::MAX);
+            let finder = Finder::new(&pattern, &subject, text, 0, i64::MAX);
             each_match(m, p, units, 0, NONE_BARRED, |m| {
                 around.push(cutter.cut(last, m.start));
                 found.push(finder.make(m));
@@ -1317,35 +1333,14 @@ impl Found {
     }
 
     fn group(&self, key: &V) -> R<V> {
-        let (from, to) = match self.span(self.index(key)?) {
-            Some(span) => span,
-            None => return Ok(V::None),
-        };
-        if let Some(s) = self.ascii() {
-            return Ok(V::Str(ascii_part(s, from, to)));
-        }
-        let subject = subject(&self.text)?;
-        Ok(Cutter::new(&subject).cut(from, to))
+        let span = self.span(self.index(key)?);
+        Ok(Cutter::new(&self.subject).cut_group(span, &V::None))
     }
 
-    fn ascii(&self) -> Option<&Str> {
-        match &self.text {
-            V::Str(s) if s.is_ascii() => Some(s),
-            _ => None,
-        }
-    }
-
-    fn groups(&self, default: &V) -> R<V> {
+    fn groups(&self, default: &V) -> V {
+        let cutter = Cutter::new(&self.subject);
         let count = self.pattern.program.groups as usize;
-        if let Some(s) = self.ascii() {
-            return Ok(tuple((1..=count).map(|i| match self.span(i) {
-                Some((from, to)) => V::Str(ascii_part(s, from, to)),
-                None => default.clone(),
-            }).collect()));
-        }
-        let subject = subject(&self.text)?;
-        let cutter = Cutter::new(&subject);
-        Ok(tuple((1..=count).map(|i| cutter.cut_group(self.span(i), default)).collect()))
+        tuple((1..=count).map(|i| cutter.cut_group(self.span(i), default)).collect())
     }
 
     fn places(&self, key: &V) -> R<(V, V)> {
@@ -1358,8 +1353,7 @@ impl Found {
     // Fills in a replacement.
     fn expand(&self, new: &V) -> R<V> {
         let template = template(&self.pattern, new)?;
-        let subject = subject(&self.text)?;
-        let cutter = Cutter::new(&subject);
+        let cutter = Cutter::new(&self.subject);
         let mut out: Vec<u8> = Vec::new();
         for (i, text) in template.texts.iter().enumerate() {
             out.extend_from_slice(text);
@@ -1372,11 +1366,24 @@ impl Found {
         Ok(cutter.finish(out))
     }
 
+    // The matches after it, up to a number of them
+    fn after(&self, most: &V) -> V {
+        let (odd, from, to) = (self.odd.clone(), self.from, self.to);
+        let finder = Finder { pattern: &self.pattern, subject: &self.subject, odd, from, to };
+        let most = if let V::Int(most) = most { *most } else { 1 };
+        finder.scan(self.end, if self.start == self.end { self.end } else { NONE_BARRED }, most)
+    }
+
     fn part(&self, which: &V) -> R<V> {
         Ok(match which {
             V::Int(0) => V::Int(self.from as i64),
             V::Int(1) => V::Int(self.to as i64),
-            V::Int(2) => self.text.clone(),
+            V::Int(2) => match (&self.odd, &self.subject) {
+                (V::None, Subject::Ascii(s)) => V::Str(s.clone()),
+                (V::None, Subject::Wide(w)) => V::Str(w.text.clone()),
+                (V::None, Subject::Bytes(b)) => V::Bytes(b.clone()),
+                (odd, _) => odd.clone(),
+            },
             V::Int(3) => self.last.clone(),
             _ => match &self.last {
                 V::Int(last) => match self.pattern.program.names.iter().find(|(_, group)| *group as i64 == *last) {
@@ -1409,7 +1416,7 @@ impl Object for Found {
         };
         Ok(Some(match name {
             ASK_GROUP => self.group(arg)?,
-            ASK_GROUPS => self.groups(arg)?,
+            ASK_GROUPS => self.groups(arg),
             ASK_START => self.places(arg)?.0,
             ASK_END => self.places(arg)?.1,
             ASK_SPAN => {
@@ -1418,6 +1425,7 @@ impl Object for Found {
             }
             ASK_EXPAND => self.expand(arg)?,
             ASK_PART => self.part(arg)?,
+            ASK_AFTER => self.after(arg),
             _ => return Ok(None),
         }))
     }
@@ -1462,6 +1470,10 @@ pub fn regex_expand(found: &V, new: &V) -> R<V> {
     ask(found, ASK_EXPAND, new)
 }
 
+pub fn regex_after(found: &V, most: i64) -> R<V> {
+    ask(found, ASK_AFTER, &V::Int(most))
+}
+
 // With 0 pos, with 1 endpos, with 2 the text, with 3 the number of the last group and with 4 its name
 pub fn regex_part(found: &V, which: i64) -> R<V> {
     ask(found, ASK_PART, &V::Int(which))
@@ -1469,10 +1481,10 @@ pub fn regex_part(found: &V, which: i64) -> R<V> {
 
 pub fn regex_escape(text: &V) -> R<V> {
     let subject = subject(text)?;
-    let cutter = Cutter::new(&subject);
     let bytes = match &subject {
+        Subject::Ascii(s) => s.as_bytes(),
+        Subject::Wide(w) => w.text.as_bytes(),
         Subject::Bytes(b) => b.as_slice(),
-        _ => cutter.text.as_bytes(),
     };
     let mut out = Vec::with_capacity(bytes.len() * 2);
     for b in bytes.iter() {
@@ -1481,5 +1493,5 @@ pub fn regex_escape(text: &V) -> R<V> {
         }
         out.push(*b);
     }
-    Ok(cutter.finish(out))
+    Ok(Cutter::new(&subject).finish(out))
 }

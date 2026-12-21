@@ -500,8 +500,8 @@ pub fn bytes_of(v: &V) -> R<Vec<u8>> {
     match v {
         V::Bytes(b) => Ok((**b).clone()),
         V::ByteArray(b) => Ok(b.borrow().clone()),
-        V::Inst(_) => match plain(v) {
-            V::Inst(_) => match call_special(v, n::__bytes__, &[])? {
+        V::Inst(_) | V::Obj(_) => match plain(v) {
+            V::Inst(_) | V::Obj(_) => match call_special(v, n::__bytes__, &[])? {
                 Some(out) => bytes_of(&out),
                 None => Err(type_error(&format!("a bytes-like object is required, not '{}'", type_name(v)))),
             },
@@ -1199,7 +1199,7 @@ pub fn slice_part(v: &V) -> R<Option<i64>> {
     }
 }
 
-fn slice_parts(s: &(V, V, V)) -> R<(Option<i64>, Option<i64>, i64)> {
+pub fn slice_parts(s: &(V, V, V)) -> R<(Option<i64>, Option<i64>, i64)> {
     let step = match slice_part(&s.2)? {
         Some(i) => i,
         None => 1,
@@ -1220,6 +1220,10 @@ pub fn getitem(v: &V, key: &V) -> R<V> {
             None => Err(index_error("tuple index out of range")),
         },
         (V::Dict(d), _) => d.get(key),
+        (V::Obj(o), V::Int(i)) => match o.as_array() {
+            Some(a) => a.get_item(*i),
+            None => getitem_slow(v, key),
+        },
         _ => getitem_slow(v, key),
     }
 }
@@ -1356,6 +1360,10 @@ pub fn setitem(v: &V, key: &V, x: &V) -> R<()> {
     match (v, key) {
         (V::List(l), V::Int(i)) => l.set(*i, x.clone()),
         (V::Dict(d), _) => d.set(key.clone(), x.clone()),
+        (V::Obj(o), V::Int(i)) => match o.as_array() {
+            Some(a) => a.set_item(*i, x),
+            None => setitem_slow(v, key, x),
+        },
         _ => setitem_slow(v, key, x),
     }
 }

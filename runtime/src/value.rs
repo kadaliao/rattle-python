@@ -121,6 +121,9 @@ pub trait Object: 'static {
     fn blank(&self) -> Option<V> {
         None
     }
+    fn as_array(&self) -> Option<&Array> {
+        None
+    }
 }
 
 pub trait Typed: Object + Sized {

@@ -5,7 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 // `entries` has the pairs in the order they came in, and `slots` finds them by hash: 0 is a free
-// slot, 1 one whose pair is gone, and n + 2 the entry n.
+// slot, 1 one whose pair is gone, and n + 2 the entry n. A dict of a few pairs has no slots.
 pub struct Table<K, W> {
     slots: Vec<u32>,
     entries: Vec<Entry<K, W>>,
@@ -19,6 +19,8 @@ pub struct More<W> {
     // The default_factory, or NotImplemented for an OrderedDict
     factory: V,
 }
+
+const FEW: usize = 8;
 
 struct Entry<K, W> {
     hash: u64,
@@ -39,11 +41,22 @@ impl<K: Value, W: Value> Table<K, W> {
         Table { slots: Vec::new(), entries: Vec::new(), len: 0, more: None }
     }
 
-    // The slot and the entry of a key
+    // The slot, if there are any, and the entry of a key
     #[inline]
     fn find(&self, key: &K, hash: u64) -> R<Option<(usize, usize)>> {
         let n = self.slots.len();
         if n == 0 {
+            let mut i = 0;
+            for entry in self.entries.iter() {
+                if entry.hash == hash {
+                    if let Some((k, _)) = &entry.pair {
+                        if k.equal(key)? {
+                            return Ok(Some((0, i)));
+                        }
+                    }
+                }
+                i += 1;
+            }
             return Ok(None);
         }
         let mut at = hash as usize & (n - 1);
@@ -69,19 +82,14 @@ impl<K: Value, W: Value> Table<K, W> {
     // Makes room for one more entry, and drops the ones that are gone.
     #[inline]
     fn grow(&mut self) {
-        if (self.entries.len() + 1) * 2 > self.slots.len() {
+        let count = self.entries.len();
+        if count >= FEW && (count + 1) * 2 > self.slots.len() {
             self.rebuild();
         }
     }
 
     #[inline(never)]
     fn rebuild(&mut self) {
-        let mut n = 8;
-        while n < (self.len + 1) * 4 {
-            n *= 2;
-        }
-        let mut slots: Vec<u32> = Vec::new();
-        slots.resize(n, 0);
         if self.len < self.entries.len() {
             let mut entries = Vec::with_capacity(self.len + 1);
             let old = std::mem::replace(&mut self.entries, Vec::new());
@@ -92,6 +100,16 @@ impl<K: Value, W: Value> Table<K, W> {
             }
             self.entries = entries;
         }
+        let mut slots: Vec<u32> = Vec::new();
+        if self.len < FEW {
+            self.slots = slots;
+            return;
+        }
+        let mut n = 32;
+        while n < (self.len + 1) * 4 {
+            n *= 2;
+        }
+        slots.resize(n, 0);
         let mut i = 0;
         while i < self.entries.len() {
             let mut at = self.entries[i].hash as usize & (n - 1);
@@ -109,11 +127,13 @@ impl<K: Value, W: Value> Table<K, W> {
     fn add(&mut self, key: K, hash: u64, v: W) {
         self.grow();
         let n = self.slots.len();
-        let mut at = hash as usize & (n - 1);
-        while self.slots[at] > 1 {
-            at = (at + 1) & (n - 1);
+        if n > 0 {
+            let mut at = hash as usize & (n - 1);
+            while self.slots[at] > 1 {
+                at = (at + 1) & (n - 1);
+            }
+            self.slots[at] = self.entries.len() as u32 + 2;
         }
-        self.slots[at] = self.entries.len() as u32 + 2;
         self.entries.push(Entry { hash, pair: Some((key, v)) });
         self.len += 1;
     }
@@ -139,7 +159,9 @@ impl<K: Value, W: Value> Table<K, W> {
     }
 
     fn take_at(&mut self, at: usize, i: usize) -> Option<(K, W)> {
-        self.slots[at] = 1;
+        if at < self.slots.len() {
+            self.slots[at] = 1;
+        }
         self.len -= 1;
         self.entries[i].pair.take()
     }
@@ -162,6 +184,56 @@ impl<K: Value, W: Value> Dict<K, W> {
             table.set(k, v)?;
         }
         Ok(Dict(Rc::new(RefCell::new(table))))
+    }
+
+    // Makes a dict of the last pairs of a list, which loses them.
+    pub fn of_last(pairs: &mut Vec<(K, W)>, from: usize) -> R<Dict<K, W>> {
+        let mut table = Table::new();
+        let count = pairs.len() - from;
+        table.entries.reserve_exact(count);
+        if count > FEW {
+            let mut n = 32;
+            while n < (count + 1) * 2 {
+                n *= 2;
+            }
+            table.slots.resize(n, 0);
+        }
+        for (k, v) in pairs.drain(from..) {
+            let hash = k.slot_hash()?;
+            if table.slots.is_empty() {
+                if table.entries.iter().all(|e| e.hash != hash) {
+                    table.entries.push(Entry { hash, pair: Some((k, v)) });
+                    table.len += 1;
+                    continue;
+                }
+            } else {
+                // Most keys find a free slot at once, or after slots of other hashes.
+                let mask = table.slots.len() - 1;
+                let mut at = hash as usize & mask;
+                while table.slots[at] > 1 && table.entries[table.slots[at] as usize - 2].hash != hash {
+                    at = (at + 1) & mask;
+                }
+                if table.slots[at] == 0 {
+                    table.slots[at] = table.entries.len() as u32 + 2;
+                    table.entries.push(Entry { hash, pair: Some((k, v)) });
+                    table.len += 1;
+                    continue;
+                }
+            }
+            table.set(k, v)?;
+        }
+        Ok(Dict(Rc::new(RefCell::new(table))))
+    }
+
+    // Shows all pairs to a function that doesn't change the dict.
+    pub fn each<F: FnMut(&K, &W) -> R<()>>(&self, mut f: F) -> R<()> {
+        let table = self.0.borrow();
+        for entry in table.entries.iter() {
+            if let Some((k, v)) = &entry.pair {
+                f(k, v)?;
+            }
+        }
+        Ok(())
     }
 
     pub fn address(&self) -> usize {
@@ -314,9 +386,12 @@ impl<K: Value, W: Value> Dict<K, W> {
             return Err(raise(k::KEY_ERROR, "popitem(): dictionary is empty"));
         }
         let n = table.slots.len();
-        let mut at = table.entries[i].hash as usize & (n - 1);
-        while table.slots[at] as usize != i + 2 {
-            at = (at + 1) & (n - 1);
+        let mut at = 0;
+        if n > 0 {
+            at = table.entries[i].hash as usize & (n - 1);
+            while table.slots[at] as usize != i + 2 {
+                at = (at + 1) & (n - 1);
+            }
         }
         let taken = table.take_at(at, i);
         if last {
@@ -377,9 +452,7 @@ impl<K: Value, W: Value> Dict<K, W> {
             }
         }
         out.len = out.entries.len();
-        if out.len > 0 {
-            out.rebuild();
-        }
+        out.rebuild();
         Dict(Rc::new(RefCell::new(out)))
     }
 

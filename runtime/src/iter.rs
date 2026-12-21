@@ -823,6 +823,9 @@ impl Each {
 }
 
 fn step_object(v: &V) -> R<Option<V>> {
+    if let V::File(f) = v {
+        return f.next_line();
+    }
     match call_special(v, n::__next__, &[]) {
         Ok(Some(x)) => Ok(Some(x)),
         Ok(None) => Err(type_error(&format!("'{}' object is not an iterator", type_name(v)))),

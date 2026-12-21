@@ -1,6 +1,6 @@
 // Written by scripts/library.py: the modules that come with the compiler.
 
-pub const LIBRARY: [(&str, &str); 46] = [
+pub const LIBRARY: [(&str, &str); 55] = [
     ("__future__", include_str!("../lib/__future__.py")),
     ("_collections_abc", include_str!("../lib/cpython/_collections_abc.py")),
     ("_groups", include_str!("../lib/_groups.py")),
@@ -8,8 +8,11 @@ pub const LIBRARY: [(&str, &str); 46] = [
     ("_thread", include_str!("../lib/_thread.py")),
     ("_weakrefset", include_str!("../lib/_weakrefset.py")),
     ("abc", include_str!("../lib/abc.py")),
+    ("array", include_str!("../lib/array.py")),
     ("asyncio", include_str!("../lib/asyncio.py")),
     ("atexit", include_str!("../lib/atexit.py")),
+    ("base64", include_str!("../lib/base64.py")),
+    ("binascii", include_str!("../lib/binascii.py")),
     ("bisect", include_str!("../lib/bisect.py")),
     ("builtins", include_str!("../lib/builtins.py")),
     ("collections", include_str!("../lib/collections.py")),
@@ -22,10 +25,14 @@ pub const LIBRARY: [(&str, &str); 46] = [
     ("enum", include_str!("../lib/cpython/enum.py")),
     ("functools", include_str!("../lib/functools.py")),
     ("gc", include_str!("../lib/gc.py")),
+    ("hashlib", include_str!("../lib/hashlib.py")),
     ("heapq", include_str!("../lib/heapq.py")),
     ("inspect", include_str!("../lib/inspect.py")),
     ("io", include_str!("../lib/io.py")),
     ("itertools", include_str!("../lib/itertools.py")),
+    ("json", include_str!("../lib/json.py")),
+    ("json.decoder", include_str!("../lib/json.decoder.py")),
+    ("json.encoder", include_str!("../lib/json.encoder.py")),
     ("keyword", include_str!("../lib/cpython/keyword.py")),
     ("math", include_str!("../lib/math.py")),
     ("operator", include_str!("../lib/operator.py")),
@@ -38,6 +45,7 @@ pub const LIBRARY: [(&str, &str); 46] = [
     ("re", include_str!("../lib/re.py")),
     ("reprlib", include_str!("../lib/cpython/reprlib.py")),
     ("string", include_str!("../lib/cpython/string.py")),
+    ("struct", include_str!("../lib/struct.py")),
     ("sys", include_str!("../lib/sys.py")),
     ("textwrap", include_str!("../lib/cpython/textwrap.py")),
     ("threading", include_str!("../lib/threading.py")),
@@ -47,4 +55,5 @@ pub const LIBRARY: [(&str, &str); 46] = [
     ("typing", include_str!("../lib/typing.py")),
     ("warnings", include_str!("../lib/warnings.py")),
     ("weakref", include_str!("../lib/weakref.py")),
+    ("zlib", include_str!("../lib/zlib.py")),
 ];

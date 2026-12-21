@@ -1040,7 +1040,7 @@ pub const BUILTIN_CLASSES: [&str; 92] = [
 pub fn builtin_class_id(name: &str) -> Option<usize> {
     match name {
         "IOError" | "EnvironmentError" => return Some(48),
-        "memoryview" => return Some(97),
+        "memoryview" => return Some(103),
         "function" | "method" | "generator" | "NoneType" | "NotImplementedType" | "ellipsis" | "module" | "dict_keys" | "dict_values"
         | "dict_items" => return None,
         _ => {}

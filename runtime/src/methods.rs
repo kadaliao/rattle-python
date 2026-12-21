@@ -110,7 +110,7 @@ fn more_names(id: u32) -> [&'static [u32]; 2] {
         k::COROUTINE => [COROUTINE_NAMES, NONE_NAMES],
         k::ASYNC_GENERATOR => [ASYNC_NAMES, NONE_NAMES],
         k::BASE_EXCEPTION => [EXCEPTION_NAMES, NONE_NAMES],
-        k::FILE => [FILE_NAMES, NONE_NAMES],
+        id if id >= k::IO_BASE && id <= k::BINARY_FILE => [FILE_NAMES, NONE_NAMES],
         k::PROPERTY => [PROPERTY_NAMES, NONE_NAMES],
         k::TYPE => [TYPE_NAMES, NONE_NAMES],
         k::SLICE => [&[n::index], NONE_NAMES],
@@ -1365,11 +1365,15 @@ fn bytes_method(me: &V, name: u32, args: &[V], kw: &[Kw]) -> R<Option<V>> {
             return Ok(Some(V::Str(decode(&bytes, encoding.as_str(), errors.as_str())?)));
         }
         n::hex => {
-            let mut out = String::new();
-            for b in bytes.iter() {
-                out.push_str(&format!("{:02x}", *b));
-            }
-            return Ok(Some(V::Str(Str::from(out))));
+            let or_named = |i: usize, name: &str| match args.get(i) {
+                Some(v) => Some(v.clone()),
+                None => keyword(kw, name),
+            };
+            let every = match or_named(1, "bytes_per_sep") {
+                Some(v) => to_index(&v)?,
+                None => 1,
+            };
+            return Ok(Some(hex_text(&bytes, &or_named(0, "sep").unwrap_or(V::None), every)?));
         }
         n::find | n::index | n::rfind | n::rindex | n::count => {
             let want = match at(args, 0)? {

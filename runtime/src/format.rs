@@ -54,6 +54,13 @@ pub fn float_text(x: f64) -> String {
         return if x > 0.0 { "inf".to_string() } else { "-inf".to_string() };
     }
     let size = x.abs();
+    if size >= 1e-4 && size < 1e16 {
+        let mut out = Vec::new();
+        push_float(&mut out, x);
+        if let Ok(text) = String::from_utf8(out) {
+            return text;
+        }
+    }
     if size != 0.0 && (size >= 1e16 || size < 1e-4) {
         return with_exponent(&shortest_digits(x));
     }
