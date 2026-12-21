@@ -1,4 +1,5 @@
 import builtins
+from _rt import make_union
 import collections
 import collections.abc
 import functools
@@ -40,10 +41,10 @@ class _Form:
         return issubclass(cls, self.__origin__)
 
     def __or__(self, other):
-        return Union[self, other]
+        return make_union((self, _checked(other)))
 
     def __ror__(self, other):
-        return Union[other, self]
+        return make_union((_checked(other), self))
 
     def __repr__(self):
         return f"typing.{self._name}"
@@ -76,8 +77,6 @@ class _Alias:
         return self.__subclasscheck__(type(obj))
 
     def __subclasscheck__(self, cls):
-        if self._name in ("Union", "Optional"):
-            return any(issubclass(cls, a) for a in self.__args__)
         raise TypeError("Subscripted generics cannot be used with class and instance checks")
 
     def __getattr__(self, name):
@@ -88,24 +87,18 @@ class _Alias:
     def __eq__(self, other):
         if not isinstance(other, _Alias):
             return NotImplemented
-        if self._name == "Union" and other._name == "Union":
-            return set(self.__args__) == set(other.__args__)
         return self.__origin__ == other.__origin__ and self.__args__ == other.__args__
 
     def __hash__(self):
-        if self._name == "Union":
-            return hash(frozenset(self.__args__))
         return hash((self.__origin__, self.__args__))
 
     def __or__(self, other):
-        return Union[self, other]
+        return make_union((self, _checked(other)))
 
     def __ror__(self, other):
-        return Union[other, self]
+        return make_union((_checked(other), self))
 
     def __repr__(self):
-        if self._name == "Union" and len(self.__args__) == 2 and self.__args__[1] is type(None):
-            return f"typing.Optional[{_shown(self.__args__[0])}]"
         module = "typing." if isinstance(self._form, _Form) else ""
         name = self._name if module else _shown(self.__origin__)
         args = self.__args__
@@ -118,6 +111,8 @@ class _Alias:
 def _shown(t):
     if t is Ellipsis:
         return "..."
+    if t is type(None):
+        return "None"
     if isinstance(t, type):
         return t.__qualname__ if t.__module__ == "builtins" else f"{t.__module__}.{t.__qualname__}"
     return repr(t)
@@ -139,6 +134,8 @@ def _substitute(a, given):
         return given.get(a, a)
     if isinstance(a, _Alias) and a.__parameters__:
         return _Alias(a._form, tuple(_substitute(x, given) for x in a.__args__))
+    if not isinstance(a, type) and getattr(a, "__parameters__", None):
+        return a[tuple(given.get(p, p) for p in a.__parameters__)]
     return a
 
 def _checked(a):
@@ -153,15 +150,7 @@ def _make(form, args):
         args = (args,)
     name = form._name
     if name == "Optional":
-        return Union[args[0], None]
-    if name == "Union":
-        flat = []
-        for a in args:
-            a = _checked(a)
-            for x in a.__args__ if isinstance(a, _Alias) and a._name == "Union" else (a,):
-                if x not in flat:
-                    flat.append(x)
-        return flat[0] if len(flat) == 1 else _Alias(form, tuple(flat))
+        return make_union((_checked(args[0]), None))
     if name == "Literal":
         return _Alias(form, args)
     if name == "Callable" and len(args) == 2:
@@ -198,10 +187,10 @@ class TypeVar:
         self.__default__ = default
 
     def __or__(self, other):
-        return Union[self, other]
+        return make_union((self, _checked(other)))
 
     def __ror__(self, other):
-        return Union[other, self]
+        return make_union((_checked(other), self))
 
     def __repr__(self):
         return ("+" if self.__covariant__ else "-" if self.__contravariant__ else "~") + self.__name__
@@ -246,10 +235,10 @@ class NewType:
         return x
 
     def __or__(self, other):
-        return Union[self, other]
+        return make_union((self, _checked(other)))
 
     def __ror__(self, other):
-        return Union[other, self]
+        return make_union((_checked(other), self))
 
     def __repr__(self):
         return f"{self.__name__}"
@@ -265,7 +254,7 @@ class Generic:
 _generic = _Form("Generic", Generic)
 
 Any = _Form("Any")
-Union = _Form("Union")
+Union = type(int | str)
 Optional = _Form("Optional")
 Literal = _Form("Literal")
 ClassVar = _Form("ClassVar")
@@ -489,24 +478,41 @@ class _TypedDictMeta(type):
     def __new__(cls, name, bases, ns, total=True, **kwargs):
         out = super().__new__(cls, name, (dict,), ns)
         annotations = {}
+        required = set()
+        optional = set()
         for b in bases:
             annotations.update(getattr(b, "__annotations__", {}))
-        annotations.update(ns.get("__annotations__", {}))
+            required |= getattr(b, "__required_keys__", frozenset())
+            optional |= getattr(b, "__optional_keys__", frozenset())
+        for key, hint in ns.get("__annotations__", {}).items():
+            annotations[key] = hint
+            needed = total
+            if isinstance(hint, _Alias):
+                needed = hint._name == "Required" or total and hint._name != "NotRequired"
+            elif isinstance(hint, str):
+                needed = hint.startswith("Required[") or total and not hint.startswith("NotRequired[")
+            (required if needed else optional).add(key)
+            (optional if needed else required).discard(key)
         out.__annotations__ = annotations
         out.__total__ = total
-        out.__required_keys__ = frozenset(annotations) if total else frozenset()
-        out.__optional_keys__ = frozenset() if total else frozenset(annotations)
+        out.__orig_bases__ = ns.get("__orig_bases__", bases)
+        out.__required_keys__ = frozenset(required)
+        out.__optional_keys__ = frozenset(optional)
         return out
 
     def __call__(cls, *args, **kwargs):
+        if cls is TypedDict:
+            return _typed_dict(*args, **kwargs)
         return dict(*args, **kwargs)
 
     def __instancecheck__(cls, obj):
         raise TypeError("TypedDict does not support instance and class checks")
 
 class TypedDict(metaclass=_TypedDictMeta):
-    def __new__(cls, typename, fields=(), **kwargs):
-        return None
+    pass
+
+def _typed_dict(typename, fields={}, /, *, total=True):
+    return _TypedDictMeta(typename, (), {"__annotations__": dict(fields), "__module__": "__main__"}, total=total)
 
 def cast(typ, val):
     return val

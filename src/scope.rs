@@ -664,6 +664,11 @@ impl Gen {
     fn scan_expr(&mut self, e: &Expr) -> C<()> {
         self.line = e.line;
         match &e.k {
+            Ex::Str(s) => {
+                if crate::modules::is_module_path(s) && !self.modules[self.units[self.scan.unit].module].library && !self.late_names.contains(s) {
+                    self.late_names.push(s.to_string());
+                }
+            }
             Ex::Name(n) => {
                 if n.is("super") || n.is("__class__") {
                     if let Some(c) = self.class_around(self.scan.unit) {
@@ -686,6 +691,8 @@ impl Gen {
                     for p in crate::modules::prefixes(&path) {
                         self.load(&p)?;
                     }
+                } else if !self.modules[self.units[self.scan.unit].module].library {
+                    self.note_late(f, args);
                 }
                 let folds = self.folds(f, args);
                 for a in args.iter() {

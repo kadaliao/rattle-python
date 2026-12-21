@@ -425,17 +425,8 @@ pub fn binary_builtin(op: Op, a: &V, b: &V) -> R<Option<V>> {
             Some(V::Bytes(Rc::new(out.as_str().chars().map(|c| c as u32 as u8).collect())))
         }
         (Op::Or, V::Dict(x), V::Dict(y)) => Some(V::Dict(x.merged(y)?)),
-        (Op::Or, V::Class(_) | V::None | V::Tuple(_), V::Class(_) | V::None | V::Tuple(_)) if !matches!((a, b), (V::None, V::None)) => {
-            // `int | str`, as isinstance() takes it
-            let mut out = Vec::new();
-            for v in [a, b] {
-                match v {
-                    V::Tuple(items) => out.extend_from_slice(items),
-                    V::None => out.push(V::Class(builtin_class(k::NONE))),
-                    other => out.push(other.clone()),
-                }
-            }
-            Some(tuple(out))
+        (Op::Or, V::Class(_) | V::None, V::Class(_) | V::None) if !matches!((a, b), (V::None, V::None)) => {
+            Some(make_union(&tuple(vec![a.clone(), b.clone()]))?)
         }
         (Op::And | Op::Or | Op::Sub | Op::Xor, _, _) => match (set_of(a), set_of(b)) {
             (Some(x), Some(y)) => {
@@ -497,6 +488,14 @@ fn times(v: &V, count: i64) -> R<V> {
             like_bytes(v, out)
         }
     })
+}
+
+// The bytes of a value that may be shared, so that a bytes object is not copied
+pub fn held_bytes(v: &V) -> R<Rc<Vec<u8>>> {
+    match v {
+        V::Bytes(b) => Ok(b.clone()),
+        _ => Ok(Rc::new(bytes_of(v)?)),
+    }
 }
 
 pub fn bytes_of(v: &V) -> R<Vec<u8>> {
@@ -941,7 +940,7 @@ fn equal_builtin(a: &V, b: &V) -> R<bool> {
         (V::Dict(x), V::Dict(y)) => x.equal(y),
         (V::Set(x) | V::Frozen(x), V::Set(y) | V::Frozen(y)) => x.equal(y),
         (V::Range(x), V::Range(y)) => (**x).equal(y),
-        (V::Bytes(_) | V::ByteArray(_), V::Bytes(_) | V::ByteArray(_)) => Ok(bytes_of(a)? == bytes_of(b)?),
+        (V::Bytes(_) | V::ByteArray(_), V::Bytes(_) | V::ByteArray(_)) => with_bytes(a, |a| with_bytes(b, |b| Ok(a == b))),
         (V::Complex(_), _) | (_, V::Complex(_)) => match (complex_of(a)?, complex_of(b)?) {
             (Some(x), Some(y)) => Ok(x.0 == y.0 && x.1 == y.1),
             _ => Ok(false),
@@ -1080,7 +1079,7 @@ fn compare_builtin(op: &str, a: &V, b: &V) -> R<bool> {
         }
         (V::Deque(x), V::Deque(y)) => compare_items(op, &x.list(), &y.list()),
         (V::Bytes(_) | V::ByteArray(_), V::Bytes(_) | V::ByteArray(_)) => {
-            Ok(holds(op, bytes_order(&bytes_of(a)?, &bytes_of(b)?) as f64))
+            Ok(holds(op, with_bytes(a, |a| with_bytes(b, |b| Ok(bytes_order(a, b))))? as f64))
         }
         _ => match (set_of(a), set_of(b)) {
             (Some(x), Some(y)) => match op {
@@ -1330,21 +1329,24 @@ fn getitem_slow(v: &V, key: &V) -> R<V> {
             },
         },
         V::Bytes(_) | V::ByteArray(_) => {
-            let bytes = bytes_of(v)?;
             match key {
                 V::Slice(s) => {
                     let (a, b, step) = slice_parts(s)?;
-                    let mut out = Vec::new();
-                    for i in slice_places(bytes.len(), a, b, step)? {
-                        out.push(bytes[i]);
-                    }
+                    let out = with_bytes(v, |bytes| {
+                        if step == 1 {
+                            let len = bytes.len() as i64;
+                            let (a, b) = (clamp(a, 0, len) as usize, clamp(b, len, len) as usize);
+                            return Ok(if a < b { bytes[a..b].to_vec() } else { Vec::new() });
+                        }
+                        Ok(slice_places(bytes.len(), a, b, step)?.iter().map(|i| bytes[*i]).collect())
+                    })?;
                     Ok(like_bytes(v, out))
                 }
                 _ => match index_of(key)? {
-                    Some(i) => match bytes.get(place(i, bytes.len())) {
+                    Some(i) => with_bytes(v, |bytes| match bytes.get(place(i, bytes.len())) {
                         Some(b) => Ok(V::Int(*b as i64)),
                         None => Err(index_error("index out of range")),
-                    },
+                    }),
                     None => Err(bad_index(v, key)),
                 },
             }
@@ -1384,8 +1386,12 @@ fn getitem_slow(v: &V, key: &V) -> R<V> {
                     return call(f, &[v.clone(), key.clone()], &[]);
                 }
             }
-            if !c.is_program() {
-                return Ok(v.clone());
+            if c.id() == k::UNION {
+                return make_union(key);
+            }
+            if !c.is_program() && matches!(c.id(), k::LIST | k::TUPLE | k::DICT | k::SET | k::FROZENSET | k::TYPE | k::DEQUE | k::DEFAULTDICT
+                | k::ORDERED_DICT | k::GENERATOR | k::COROUTINE | k::ASYNC_GENERATOR | k::MEMORYVIEW | k::SLICE | k::BASE_EXCEPTION_GROUP) {
+                return Ok(generic_alias(v, key));
             }
             Err(type_error(&format!("type '{}' is not subscriptable", c.name().as_str())))
         }
@@ -1567,10 +1573,15 @@ pub fn contains(v: &V, x: &V) -> R<bool> {
             _ => Err(type_error(&format!("'in <string>' requires string as left operand, not {}", type_name(x)))),
         },
         V::Bytes(_) | V::ByteArray(_) => {
-            let bytes = bytes_of(v)?;
             match x {
-                V::Int(_) | V::Bool(_) => Ok(bytes.contains(&byte_of(x)?)),
-                _ => Ok(find_bytes(&bytes, &bytes_of(x)?, 0).is_some()),
+                V::Int(_) | V::Bool(_) => {
+                    let b = byte_of(x)?;
+                    with_bytes(v, |bytes| Ok(bytes.contains(&b)))
+                }
+                _ => {
+                    let part = held_bytes(x)?;
+                    with_bytes(v, |bytes| Ok(find_bytes(bytes, &part, 0).is_some()))
+                }
             }
         }
         V::Range(r) => match x {

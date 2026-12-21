@@ -10,13 +10,24 @@ import sys
 
 ROOT = pathlib.Path(__file__).parent.parent
 
-# The modules that are taken over, with the text that is replaced in each.
+# The modules that are taken over, with the text that is replaced in each. Two texts are where it begins and what
+# comes after it.
 TAKEN = {
     "_collections_abc": [
         ("GenericAlias = type(list[int])\nEllipsisType = type(...)\ndef _f(): pass\nFunctionType = type(_f)\ndel _f\n",
          "GenericAlias = type(list[int])\nEllipsisType = type(...)\nFunctionType = type(lambda: None)\n"),
         ("longrange_iterator = type(iter(range(1 << 1000)))", "longrange_iterator = type(iter(range(0)))"),
         ("return type(sys._getframe().f_locals)", "return dict"),
+        (("class _CallableGenericAlias(GenericAlias):\n", "def _is_param_expr(obj):\n"),
+         "def _CallableGenericAlias(origin, args):\n"
+         "    if not (isinstance(args, tuple) and len(args) == 2):\n"
+         "        raise TypeError(\"Callable must be used as Callable[[arg, ...], result].\")\n"
+         "    t_args, t_result = args\n"
+         "    if isinstance(t_args, (tuple, list)):\n"
+         "        args = (*t_args, t_result)\n"
+         "    elif not _is_param_expr(t_args):\n"
+         "        raise TypeError(f\"Expected a list of types, an ellipsis, ParamSpec, or Concatenate. Got {t_args}\")\n"
+         "    return GenericAlias(origin, args)\n\n"),
     ],
     "contextlib": [],
     "enum": [],
@@ -148,8 +159,13 @@ def take(folder):
             source = folder / path / "__init__.py"
         text = source.read_text()
         for old, new in changes:
-            assert old in text, f"{name}: no {old!r}"
-            text = text.replace(old, new)
+            start, end = old if isinstance(old, tuple) else (old, None)
+            assert start in text, f"{name}: no {start!r}"
+            if end is None:
+                text = text.replace(start, new)
+            else:
+                at = text.index(start)
+                text = text[:at] + new + text[text.index(end, at):]
         if changes:
             text = "# Taken from CPython 3.13 with changes: see scripts/library.py.\n" + text
         (out / f"{name}.py").write_text(text)

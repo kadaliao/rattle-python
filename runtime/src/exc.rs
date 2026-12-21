@@ -22,7 +22,7 @@ impl Clone for Exc {
 }
 
 // The builtin classes, with the base of each. A class's place here is its number.
-pub const BUILTIN_CLASSES: [(&str, u32); 108] = [
+pub const BUILTIN_CLASSES: [(&str, u32); 110] = [
     ("object", 0), ("type", 0), ("int", 0), ("bool", 2), ("float", 0), ("complex", 0), ("str", 0), ("bytes", 0),
     ("bytearray", 0), ("list", 0), ("tuple", 0), ("dict", 0), ("set", 0), ("frozenset", 0), ("range", 0), ("slice", 0),
     ("function", 0), ("method", 0), ("generator", 0), ("NoneType", 0), ("NotImplementedType", 0), ("ellipsis", 0),
@@ -45,6 +45,7 @@ pub const BUILTIN_CLASSES: [(&str, u32); 108] = [
     ("BytesIO", 95), ("BufferedReader", 95),
     ("deque", 0), ("defaultdict", 11), ("OrderedDict", 11), ("memoryview", 0),
     ("coroutine", 0), ("async_generator", 0), ("code", 0), ("builtin_function_or_method", 0),
+    ("GenericAlias", 0), ("Union", 0),
 ];
 
 // The numbers of the classes that the runtime itself names.
@@ -112,6 +113,7 @@ pub mod k {
     pub const UNICODE_DECODE_ERROR: u32 = 68;
     pub const UNICODE_ENCODE_ERROR: u32 = 69;
     pub const ZERO_DIVISION_ERROR: u32 = 70;
+    pub const BASE_EXCEPTION_GROUP: u32 = 90;
     pub const ITERATOR: u32 = 92;
     pub const IO_BASE: u32 = 93;
     pub const FILE: u32 = 96;
@@ -126,6 +128,8 @@ pub mod k {
     pub const ASYNC_GENERATOR: u32 = 105;
     pub const CODE: u32 = 106;
     pub const BUILTIN_FUNCTION: u32 = 107;
+    pub const GENERIC_ALIAS: u32 = 108;
+    pub const UNION: u32 = 109;
 }
 
 // Whether a builtin class is, or comes from, another.

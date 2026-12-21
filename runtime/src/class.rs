@@ -21,6 +21,57 @@ thread_local! {
     // The classes of the program by module and name, and the modules that the program can see as values
     static CLASSES: Cell<Option<&'static Dict<V, V>>> = const { Cell::new(None) };
     static MODULES: Cell<Option<&'static V>> = const { Cell::new(None) };
+    // Starts the modules that the program may import by name
+    static IMPORTER: Cell<Option<fn(&str) -> R<Option<V>>>> = const { Cell::new(None) };
+}
+
+pub fn set_importer(f: fn(&str) -> R<Option<V>>) {
+    IMPORTER.with(|slot| slot.set(Some(f)));
+}
+
+// importlib.import_module(name)
+pub fn import_by_name(name: &V) -> R<V> {
+    if let V::Dict(all) = sys_modules() {
+        if let Some(m) = all.find(name)? {
+            return Ok(m);
+        }
+    }
+    let text = str_of(name)?;
+    if let Some(f) = IMPORTER.with(|slot| slot.get()) {
+        if let Some(m) = f(text.as_str())? {
+            return Ok(m);
+        }
+    }
+    let e = raise(k::MODULE_NOT_FOUND_ERROR, &format!("No module named {}", repr(name)?.as_str()));
+    if let V::Inst(i) = e.value() {
+        i.set(n::name, name.clone());
+    }
+    Err(e)
+}
+
+// `globals()[name] = x`
+pub fn set_global(module: &V, name: &V, x: &V) -> R<()> {
+    match name {
+        V::Str(s) => setattr(module, intern_str(s), x),
+        _ => Err(type_error("the names of globals are strings")),
+    }
+}
+
+pub fn update_globals(module: &V, all: &V) -> R<()> {
+    for k in collect(all)?.iter() {
+        set_global(module, k, &getitem(all, k)?)?;
+    }
+    Ok(())
+}
+
+// A name that only globals()[name] = x may have set
+pub fn late_global(module: &V, name: &str) -> R<V> {
+    if let V::Module(m) = module {
+        if let Some(v) = m.get(intern(name)) {
+            return Ok(v);
+        }
+    }
+    Err(undefined(name))
 }
 
 fn all_classes() -> &'static Dict<V, V> {
@@ -336,6 +387,8 @@ impl Class {
             Some(V::Str(s)) => s,
             _ => Str::new(match self.id() {
                 k::DEQUE..=k::ORDERED_DICT => "collections",
+                k::GENERIC_ALIAS => "types",
+                k::UNION => "typing",
                 _ => if self.is_program() { "__main__" } else { "builtins" },
             }),
         }
@@ -1814,7 +1867,10 @@ fn class_attr(c: &Class, name: u32) -> R<V> {
             }
             if name == n::__class_getitem__ && !c.is_program() {
                 let c = c.clone();
-                return Ok(native("__class_getitem__", Rc::new(move |_args: &[V], _kw: &[Kw]| Ok(V::Class(c.clone())))));
+                return Ok(native("__class_getitem__", Rc::new(move |args: &[V], _kw: &[Kw]| match args.first() {
+                    Some(key) => getitem(&V::Class(c.clone()), key),
+                    None => Err(type_error("__class_getitem__() takes exactly one argument (0 given)")),
+                })));
             }
             Err(missing(&V::Class(c.clone()), name))
         }

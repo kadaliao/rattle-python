@@ -1,6 +1,6 @@
 // Written by scripts/library.py: the modules that come with the compiler.
 
-pub const LIBRARY: [(&str, &str); 132] = [
+pub const LIBRARY: [(&str, &str); 133] = [
     ("__future__", include_str!("../lib/__future__.py")),
     ("_collections_abc", include_str!("../lib/cpython/_collections_abc.py")),
     ("_compat_pickle", include_str!("../lib/cpython/_compat_pickle.py")),
@@ -63,6 +63,7 @@ pub const LIBRARY: [(&str, &str); 132] = [
     ("http", include_str!("../lib/cpython/http.py")),
     ("http.cookies", include_str!("../lib/cpython/http.cookies.py")),
     ("importlib", include_str!("../lib/importlib.py")),
+    ("importlib.metadata", include_str!("../lib/importlib.metadata.py")),
     ("inspect", include_str!("../lib/inspect.py")),
     ("io", include_str!("../lib/io.py")),
     ("ipaddress", include_str!("../lib/cpython/ipaddress.py")),

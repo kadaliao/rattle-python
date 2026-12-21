@@ -181,6 +181,8 @@ pub struct Module {
     pub as_value: bool,
     // Whether it looks at the annotations of functions and classes, which are texts otherwise
     pub hints: bool,
+    // Whether the program sets names in the dict that globals() gives
+    pub open: bool,
 }
 
 pub fn is_copy(t: &Ty) -> bool {

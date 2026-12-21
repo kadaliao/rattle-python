@@ -146,6 +146,10 @@ impl Gen {
                 if let Some((_, part)) = self.modules[module].parts.iter().find(|(p, _)| *p == n) {
                     return Ok(quiet("()".to_string(), Ty::Module(*part)));
                 }
+                if self.modules[module].open && !crate::calls::is_builtin(&text) && builtin_class_id(&text).is_none() {
+                    let object = self.module_value(module)?;
+                    return Ok(own(self.q(&format!("late_global(&{}, {})", object, quote(&text))), Ty::Dyn));
+                }
                 self.builtin_name(&text)?
             }
         })
@@ -161,6 +165,21 @@ impl Gen {
             return Ok(quiet(code, Ty::Dyn));
         }
         Ok(self.throw(&format!("undefined({})", quote(text))))
+    }
+
+    // `globals()`
+    pub fn is_globals(&self, e: &Expr) -> bool {
+        matches!(&e.k, Ex::Call(f, args) if args.is_empty() && crate::scope::is_name(f, "globals")) && self.lookup(sym("globals")).is_none()
+    }
+
+    // The module at hand, whose names the program sets by name
+    pub fn open_module(&mut self) -> C<String> {
+        let m = self.units[self.fun.unit].module;
+        if !self.modules[m].open {
+            self.modules[m].open = true;
+            self.change("names set in globals()");
+        }
+        self.module_value(m)
     }
 
     fn is_body_name(&self, v: usize) -> bool {
@@ -1438,6 +1457,15 @@ impl Gen {
     }
 
     pub fn set_item(&mut self, obj: &Expr, i: &Expr, val: Val) -> C<()> {
+        if self.is_globals(obj) {
+            let object = self.open_module()?;
+            let key = self.expr(i)?;
+            let key = self.dynamic_ref(&key)?;
+            let v = self.dynamic_ref(&val)?;
+            let code = self.q(&format!("set_global(&{}, {}, {})", object, key, v));
+            self.line(&format!("{};", code));
+            return Ok(());
+        }
         if let Ex::Slice(a, b, c) = &i.k {
             let v = self.expr(obj)?;
             if let Ty::List(s) = &v.ty {

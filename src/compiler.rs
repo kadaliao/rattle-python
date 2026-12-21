@@ -156,6 +156,12 @@ pub struct Gen {
     pub asks_handled: bool,
     // The modules that weren't found
     pub missing: Vec<String>,
+    // Whether the program imports modules by names that it makes while it runs, how such names begin, the names of
+    // modules that it has as text or that the user asked for, and the modules that may be started by name
+    pub late: bool,
+    pub late_starts: Vec<String>,
+    pub late_names: Vec<String>,
+    pub late_modules: Vec<usize>,
 }
 
 pub fn fresh_fun(unit: usize) -> Fun {
@@ -304,6 +310,10 @@ impl Gen {
             trace: false,
             asks_handled: false,
             missing: Vec::new(),
+            late: false,
+            late_starts: Vec::new(),
+            late_names: Vec::new(),
+            late_modules: Vec::new(),
         }
     }
 
@@ -1533,6 +1543,11 @@ impl Gen {
     pub fn compile(&mut self, main: usize) -> C<String> {
         let unit = self.modules[main].unit;
         self.reach(unit);
+        for m in self.late_modules.clone() {
+            self.modules[m].used = true;
+            self.modules[m].as_value = true;
+            self.reach(self.modules[m].unit);
+        }
         // These look for the tests in the program itself.
         if self.modules.iter().any(|m| m.library && matches!(m.name.as_str(), "unittest.main" | "doctest")) {
             self.modules[main].as_value = true;
@@ -1546,8 +1561,9 @@ impl Gen {
                 self.dynamic_names.push(all_dataclasses());
                 return Err(crate::classes::RESTART.to_string());
             }
-            self.settle_needs();
+            self.settle_needs(rounds > 60);
             rounds += 1;
+            if std::env::var("WHY").is_ok() { eprintln!("round {} {}", rounds, self.why); }
             if !self.changed {
                 if self.settled {
                     break (functions, classes);
@@ -1563,9 +1579,18 @@ impl Gen {
         self.write_program(unit, functions, classes)
     }
 
-    fn settle_needs(&mut self) {
+    // Once `keep` is set, a function goes on to get a variable that it needed before, so that this ends.
+    fn settle_needs(&mut self, keep: bool) {
         for u in 0..self.units.len() {
-            let needs = std::mem::replace(&mut self.units[u].needs, Vec::new());
+            let mut needs = std::mem::replace(&mut self.units[u].needs, Vec::new());
+            if keep {
+                for v in self.units[u].given.iter() {
+                    if !needs.contains(v) {
+                        needs.push(*v);
+                    }
+                }
+            }
+            needs.sort();
             if needs != self.units[u].given {
                 self.units[u].given = needs;
                 self.change("captured variables");
@@ -1704,9 +1729,27 @@ impl Gen {
             out.push('\n');
         }
         let call = if self.units[main].uses_g { "g" } else { "" };
+        let mut first = String::new();
+        if !self.late_modules.is_empty() {
+            let mut arms = String::new();
+            for m in self.late_modules.clone() {
+                let mut starts = String::new();
+                for p in crate::modules::prefixes(&self.modules[m].name.clone()) {
+                    if let Some(m) = self.module_named(&p) {
+                        starts.push_str(&format!("if !g.started_{}.get() {{ start_{}(g)?; }} ", m, m));
+                    }
+                }
+                arms.push_str(&format!("{} => {{ {}value_of_{}(g)? }}\n", quote(&self.modules[m].name), starts, m));
+            }
+            out.push_str(&format!("fn import_late(name: &str) -> R<Option<V>> {{\nlet g = globals();\nOk(Some(match name {{\n{}_ => return Ok(None),\n}}))\n}}\n\n", arms));
+            first.push_str("set_importer(import_late);\n");
+        }
+        if self.modules[0].as_value {
+            first.push_str("note_module(&value_of_0(g)?)?;\n");
+        }
         out.push_str(&format!(
             "fn program() -> R<()> {{\nlet g = make_globals();\n{}f_{}({})?;\nOk(())\n}}\n\nfn main() {{\nstart(&NAMES, program);\n}}\n",
-            if self.modules[0].as_value { "note_module(&value_of_0(g)?)?;\n" } else { "" }, self.unit_name(main), call));
+            first, self.unit_name(main), call));
         Ok(indent(&out))
     }
 }

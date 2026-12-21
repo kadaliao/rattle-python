@@ -28,7 +28,7 @@ use std::thread;
 // Expressions may be nested deeply, and the compiler calls itself for each level.
 const STACK_BYTES: usize = 512 * 1024 * 1024;
 
-const USAGE: &str = "usage: rattle-python [--big-ints] [--trace] [--path DIR] FILE.py";
+const USAGE: &str = "usage: rattle-python [--big-ints] [--trace] [--path DIR] [--include MODULE] FILE.py";
 
 fn main() {
     let args: Vec<String> = env::args().collect();
@@ -54,6 +54,7 @@ fn run(args: Vec<String>) -> i32 {
     let mut search = Vec::new();
     let mut big_ints = false;
     let mut trace = false;
+    let mut include = Vec::new();
     let mut file = None;
     let mut i = 1;
     while i < args.len() {
@@ -63,6 +64,10 @@ fn run(args: Vec<String>) -> i32 {
             "--path" if i + 1 < args.len() => {
                 i += 1;
                 search.push(args[i].clone());
+            }
+            "--include" if i + 1 < args.len() => {
+                i += 1;
+                include.push(args[i].clone());
             }
             _ if file.is_none() && !args[i].starts_with("-") => file = Some(args[i].clone()),
             _ => {
@@ -94,10 +99,13 @@ fn run(args: Vec<String>) -> i32 {
         g.trace = trace;
         g.dynamic_names = dynamic.clone();
         let done = match g.add_module("__main__", &src, &file, false, false) {
-            Ok(m) => {
-                g.find_shared();
-                g.compile(m)
-            }
+            Ok(m) => match g.load_late(&include) {
+                Ok(()) => {
+                    g.find_shared();
+                    g.compile(m)
+                }
+                Err(e) => Err(e),
+            },
             Err(e) => Err(e),
         };
         match done {

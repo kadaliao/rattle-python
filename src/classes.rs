@@ -854,6 +854,7 @@ impl Gen {
                 }
                 return Ok(());
             }
+            Ex::Star(x) => return self.tests(x, out),
             Ex::Bin(a, "|", b) => {
                 self.tests(a, out)?;
                 return self.tests(b, out);

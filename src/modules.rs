@@ -132,6 +132,8 @@ pub const NATIVES: &[(&str, &str, &str, &str)] = &[
     ("os_rename", "os_rename", "vv", "n"),
     ("os_symlink", "os_symlink", "vv", "n"),
     ("find_class", "find_class", "vv", "v"),
+    ("make_union", "make_union", "v", "v"),
+    ("import_by_name", "import_by_name", "v", "v"),
     ("open_files", "open_files", "", "V"),
     ("sys_modules", "sys_modules", "", "V"),
     ("os_link", "os_link", "vv", "n"),
@@ -242,7 +244,7 @@ fn texts_of(e: &Expr) -> Option<Vec<Sym>> {
 }
 
 impl Gen {
-    fn module_named(&self, name: &str) -> Option<usize> {
+    pub fn module_named(&self, name: &str) -> Option<usize> {
         self.modules.iter().position(|m| m.name.as_str() == name)
     }
 
@@ -336,7 +338,10 @@ impl Gen {
             used: false,
             library,
             as_value: false,
-            hints: !library && ["singledispatch", "__annotations__", "get_type_hints", "inspect"].iter().any(|t| src.contains(*t)),
+            open: false,
+            // `from __future__ import annotations` keeps them as text.
+            hints: !library && !body.iter().any(|s| matches!(&s.k, St::From(0, path, names)
+                if path.as_str() == "__future__" && names.iter().any(|(n, _)| n.is("annotations")))) && ["singledispatch", "__annotations__", "get_type_hints", "inspect"].iter().any(|t| src.contains(*t)),
         });
         let def = Rc::new(empty_def(sym("<module>"), Vec::new()));
         self.new_unit(UnitKind::Module, def, None, m);
@@ -371,7 +376,17 @@ impl Gen {
                         s.k = St::Import(vec![(full, Some(sym("%star")))]);
                     }
                 }
-                St::If(_, a, b) | St::While(_, a, b) => {
+                St::If(test, a, b) => {
+                    // What never runs gives the module no names.
+                    match self.static_test(test) {
+                        Some(true) => b.clear(),
+                        Some(false) => a.clear(),
+                        None => {}
+                    }
+                    self.spread_stars(m, a)?;
+                    self.spread_stars(m, b)?;
+                }
+                St::While(_, a, b) => {
                     self.spread_stars(m, a)?;
                     self.spread_stars(m, b)?;
                 }
@@ -619,7 +634,8 @@ impl Gen {
             }
             return Ok(self.read_var(v));
         }
-        if let Some((_, sub)) = self.modules[m].parts.iter().find(|(p, _)| *p == name) {
+        // A module that is imported by name may not have run yet.
+        if let Some((_, sub)) = self.modules[m].parts.iter().find(|(p, s)| *p == name && !self.late_modules.contains(s)) {
             return Ok(quiet("()".to_string(), Ty::Module(*sub)));
         }
         let text = name.text();
@@ -642,7 +658,7 @@ impl Gen {
                 return Ok(own(code, Ty::Dyn));
             }
             _ => {
-                if self.any_set || self.module_sets.contains(&name) || self.dyn_sets.iter().any(|(n, _)| *n == name)
+                if self.any_set || self.module_sets.contains(&name) || self.modules[m].parts.iter().any(|(p, _)| *p == name) || self.dyn_sets.iter().any(|(n, _)| *n == name)
                     || self.units[unit].names.contains_key(&sym("__getattr__"))
                 {
                     if !self.dyn_gets.contains(&name) {
@@ -698,6 +714,11 @@ impl Gen {
 
     // The names of a module with their values, as a dict that doesn't change along with them
     fn names_of(&mut self, m: usize) -> C<String> {
+        if self.modules[m].open {
+            self.note_any_attr();
+            let object = self.module_value(m)?;
+            return Ok(self.q(&format!("getattr(&{}, n::__dict__)", object)));
+        }
         let unit = self.modules[m].unit;
         let mut all: Vec<(Sym, usize)> = self.units[unit].names.iter().map(|(n, v)| (*n, *v)).collect();
         all.sort_by_key(|x| x.1);
@@ -723,6 +744,107 @@ impl Gen {
             },
             _ => None,
         }
+    }
+
+    // `import_module(name)` with a name that only the running program knows. How it begins may be known.
+    pub fn note_late(&mut self, f: &Expr, args: &Vec<Arg>) {
+        match dotted(f) {
+            Some(p) if matches!(p.as_str(), "__import__" | "import_module" | "importlib.import_module") => {}
+            _ => return,
+        }
+        self.late = true;
+        let m = self.units[self.scan.unit].module;
+        let name = self.modules[m].name.clone();
+        let package = if self.modules[m].package { name.clone() } else {
+            match parent_of(&name) {
+                Some(p) => p.to_string(),
+                None => String::new(),
+            }
+        };
+        let mut start = String::new();
+        // Gives whether all of it is known
+        let mut add = |e: &Expr| match &e.k {
+            Ex::Str(s) => {
+                start.push_str(s);
+                true
+            }
+            Ex::Name(n) if n.is("__name__") => {
+                start.push_str(&name);
+                true
+            }
+            Ex::Name(n) if n.is("__package__") => {
+                start.push_str(&package);
+                true
+            }
+            _ => false,
+        };
+        let mut e = match args.first() {
+            Some(a) => &a.value,
+            None => return,
+        };
+        let mut rest = Vec::new();
+        while let Ex::Bin(a, "+", b) = &e.k {
+            rest.push(&**b);
+            e = a;
+        }
+        let whole = match &e.k {
+            Ex::FStr(parts) => parts.iter().all(|p| match p {
+                FPart::Lit(s) => add(&Expr { line: 0, id: 0, k: Ex::Str(Rc::new(s.clone())) }),
+                FPart::Value(x, _, _) => add(x),
+            }),
+            _ => add(e),
+        };
+        if whole {
+            for x in rest.iter().rev() {
+                if !add(x) {
+                    break;
+                }
+            }
+        }
+        if start.starts_with('.') {
+            start = format!("{}{}", package, start);
+        }
+        if start.contains('.') && !self.late_starts.contains(&start) {
+            self.late_starts.push(start);
+        }
+    }
+
+    // Loads the modules that the program may import by name: those that it has as text, and those that the user names.
+    pub fn load_late(&mut self, asked: &Vec<String>) -> C<()> {
+        let mut found = Vec::new();
+        for name in asked.iter() {
+            match self.load(name)? {
+                Some(m) => found.push(m),
+                None => return Err(format!("rattle-python: there is no module '{}'", name)),
+            }
+        }
+        if self.late {
+            let mut i = 0;
+            // Loading one may bring more names.
+            while i < self.late_names.len() {
+                let name = self.late_names[i].clone();
+                i += 1;
+                match self.module_named(crate::scope::first_part(&name)) {
+                    Some(m) if !self.modules[m].library && self.modules[m].package => {}
+                    _ => continue,
+                }
+                if self.module_named(&name).is_some() || self.find_source(&name).is_some() {
+                    if let Some(m) = self.load(&name)? {
+                        found.push(m);
+                    }
+                }
+            }
+        }
+        for m in 1..self.modules.len() {
+            let name = self.modules[m].name.as_str();
+            if self.late_starts.iter().any(|s| name.starts_with(s.as_str())) {
+                found.push(m);
+            }
+        }
+        found.sort();
+        found.dedup();
+        self.late_modules = found;
+        Ok(())
     }
 
     pub fn import_value(&mut self, path: &str, last: bool) -> C<Val> {
@@ -751,6 +873,7 @@ impl Gen {
         let name = self.modules[m].name.as_str();
         match name {
             "_pydatetime" | "_pydecimal" if self.modules[m].library => name[3..].to_string(),
+            "_collections_abc" if self.modules[m].library => "collections.abc".to_string(),
             _ => name.to_string(),
         }
     }
@@ -801,13 +924,13 @@ impl Gen {
             let mut reads = String::new();
             let mut writes = String::new();
             for (n, v) in all {
-                if self.any_attr || self.dyn_gets.contains(&n) || self.dyn_calls.iter().any(|(c, _)| *c == n) {
+                if self.any_attr || self.modules[m].open || self.dyn_gets.contains(&n) || self.dyn_calls.iter().any(|(c, _)| *c == n) {
                     let code = self.if_set(v)?;
                     let id = self.name_id(n);
                     reads.push_str(&format!("{} => {},\n", id, code));
                     ids.push(id);
                 }
-                if !(self.any_set || self.dyn_sets.iter().any(|(m, _)| *m == n)) || matches!(self.vars[v].ty, Ty::Module(_) | Ty::Native(_)) {
+                if !(self.any_set || self.modules[m].open || self.dyn_sets.iter().any(|(m, _)| *m == n)) || matches!(self.vars[v].ty, Ty::Module(_) | Ty::Native(_)) {
                     continue;
                 }
                 if self.vars[v].sets < 2 || self.vars[v].sure || self.vars[v].literal.is_some() {
@@ -827,7 +950,7 @@ impl Gen {
                 if self.modules[sub].used && (self.any_attr || self.dyn_gets.contains(&n)) && !self.units[unit].names.contains_key(&n) {
                     let code = self.module_value(sub)?;
                     let id = self.name_id(n);
-                    reads.push_str(&format!("{} => Some({}),\n", id, code));
+                    reads.push_str(&format!("{} => if g.started_{}.get() {{ Some({}) }} else {{ None }},\n", id, sub, code));
                     ids.push(id);
                 }
             }
@@ -967,3 +1090,9 @@ pub fn empty_def(name: Sym, body: Vec<Stmt>) -> Def {
     Def { name, line: 0, id: 0, params: Vec::new(), returns: None, decorators: Vec::new(), body, is_async: false }
 }
 
+// Whether a text looks like the name of a module in a package
+pub fn is_module_path(s: &str) -> bool {
+    s.contains('.') && s.len() < 200 && s.split('.').all(|p| {
+        !p.is_empty() && !p.starts_with(|c: char| c.is_ascii_digit()) && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    })
+}

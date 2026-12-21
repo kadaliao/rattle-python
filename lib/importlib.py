@@ -1,11 +1,17 @@
 # All modules of a compiled program are known when it is made. These functions give only those.
 
 import sys
+from _rt import import_by_name
 
 def import_module(name, package=None):
-    if name in sys.modules:
-        return sys.modules[name]
-    raise ModuleNotFoundError(f"No module named {name!r}", name=name)
+    if name.startswith("."):
+        if not package:
+            raise TypeError(f"the 'package' argument is required to perform a relative import for {name!r}")
+        level = len(name) - len(name.lstrip("."))
+        for _ in range(level - 1):
+            package = package.rpartition(".")[0]
+        name = package + "." + name[level:] if name[level:] else package
+    return import_by_name(name)
 
 def reload(module):
     return module

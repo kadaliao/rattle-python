@@ -451,6 +451,20 @@ impl Gen {
                 }
             }
             Ex::Attr(obj, name) => {
+                if name.is("update") && self.is_globals(obj) {
+                    let object = self.open_module()?;
+                    let mut code = String::new();
+                    for a in args.iter() {
+                        let v = self.expr(&a.value)?;
+                        let v = self.dynamic_ref(&v)?;
+                        code.push_str(&match a.kind {
+                            ArgKind::Kw(n) => self.q(&format!("set_global(&{}, &V::Str(Str::new({})), {})", object, quote(&n.text()), v)),
+                            _ => self.q(&format!("update_globals(&{}, {})", object, v)),
+                        });
+                        code.push_str("; ");
+                    }
+                    return Ok(quiet(format!("({{ {}V::None }})", code), Ty::Dyn));
+                }
                 if let Ex::Call(s, sargs) = &obj.k {
                     if crate::scope::is_name(s, "super") && self.lookup(sym("super")).is_none() {
                         if let Some(out) = self.super_call(sargs, *name, args)? {
@@ -864,6 +878,10 @@ impl Gen {
             return Ok(v);
         }
         let library = self.modules[self.units[self.fun.unit].module].library;
+        if name.is("__class__") && !library && !self.any_class {
+            self.any_class = true;
+            self.change("a call of the class of a dynamic value");
+        }
         if std::mem::replace(&mut self.above, false) || library && name.is("__init__") {
         } else if args.odd || !args.kw.is_empty() {
             self.note_call(name, None);

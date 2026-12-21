@@ -1,12 +1,50 @@
 // Strings. A short string is kept in place, and a longer one is shared.
 
 use crate::*;
+use std::cell::RefCell;
 use std::fmt;
 use std::rc::Rc;
 
 pub struct Text {
     chars: String,
     ascii: bool,
+    // Made when somebody asks for a place in a text that is not ASCII
+    marks: RefCell<Option<Box<Marks>>>,
+}
+
+struct Marks {
+    // How many characters the text has, and where every 64th of them starts
+    len: usize,
+    places: Vec<usize>,
+}
+
+const MARK: usize = 64;
+
+impl Text {
+    fn new(chars: String, ascii: bool) -> Text {
+        Text { chars, ascii, marks: RefCell::new(None) }
+    }
+
+    fn with_marks<T>(&self, f: impl FnOnce(&Marks) -> T) -> T {
+        if let Some(marks) = &*self.marks.borrow() {
+            return f(marks);
+        }
+        let mut places = Vec::with_capacity(self.chars.len() / MARK + 1);
+        let mut len = 0;
+        for (at, _) in self.chars.char_indices() {
+            if len % MARK == 0 {
+                places.push(at);
+            }
+            len += 1;
+        }
+        if places.is_empty() {
+            places.push(0);
+        }
+        let marks = Box::new(Marks { len, places });
+        let out = f(&marks);
+        *self.marks.borrow_mut() = Some(marks);
+        out
+    }
 }
 
 #[derive(Clone)]
@@ -113,7 +151,7 @@ impl Str {
     pub fn new(s: &str) -> Str {
         match Str::short(s.as_bytes()) {
             Some(short) => short,
-            None => Str::Long(Rc::new(Text { chars: s.to_string(), ascii: s.is_ascii() })),
+            None => Str::Long(Rc::new(Text::new(s.to_string(), s.is_ascii()))),
         }
     }
 
@@ -122,7 +160,7 @@ impl Str {
             Some(short) => short,
             None => {
                 let ascii = chars.is_ascii();
-                Str::Long(Rc::new(Text { chars, ascii }))
+                Str::Long(Rc::new(Text::new(chars, ascii)))
             }
         }
     }
@@ -212,7 +250,13 @@ impl Str {
     }
 
     pub fn len(&self) -> i64 {
-        if self.is_ascii() { self.as_bytes().len() as i64 } else { self.as_str().chars().count() as i64 }
+        if self.is_ascii() {
+            return self.as_bytes().len() as i64;
+        }
+        match self {
+            Str::Long(text) => text.with_marks(|m| m.len as i64),
+            _ => self.as_str().chars().count() as i64,
+        }
     }
 
     pub fn get(&self, i: i64) -> R<Str> {
@@ -223,10 +267,12 @@ impl Str {
                 None => Err(raise(k::INDEX_ERROR, "string index out of range")),
             };
         }
-        let found = if i < 0 {
-            self.as_str().chars().rev().nth((-(i + 1)) as usize)
-        } else {
-            self.as_str().chars().nth(i as usize)
+        let i = if i < 0 { i + self.len() } else { i };
+        let found = if i < 0 { None } else {
+            match self.as_str().get(self.byte_at(i)..self.as_bytes().len()) {
+                Some(rest) => rest.chars().next(),
+                None => None,
+            }
         };
         match found {
             Some(c) => Ok(Str::of_char(c)),
@@ -235,14 +281,15 @@ impl Str {
     }
 
     pub fn slice(&self, from: Option<i64>, to: Option<i64>, step: i64) -> R<Str> {
-        if self.is_ascii() && step == 1 {
-            let len = self.as_bytes().len() as i64;
+        if step == 1 {
+            let len = self.len();
             let a = clamp(from, 0, len);
             let b = clamp(to, len, len);
             if a >= b {
                 return Ok(Str::new(""));
             }
-            return Ok(match self.as_str().get(a as usize..b as usize) {
+            let (a, b) = if self.is_ascii() { (a as usize, b as usize) } else { (self.byte_at(a), self.byte_at(b)) };
+            return Ok(match self.as_str().get(a..b) {
                 Some(part) => Str::new(part),
                 None => Str::new(""),
             });
@@ -275,7 +322,7 @@ impl Str {
         out.push_str(self.as_str());
         out.push_str(other);
         let ascii = self.is_ascii() && other.is_ascii();
-        Str::Long(Rc::new(Text { chars: out, ascii }))
+        Str::Long(Rc::new(Text::new(out, ascii)))
     }
 
     // `+=`, which writes in place when nothing else has the string
@@ -284,6 +331,7 @@ impl Str {
             if let Some(text) = Rc::get_mut(text) {
                 text.chars.push_str(other);
                 text.ascii = text.ascii && other.is_ascii();
+                *text.marks.borrow_mut() = None;
                 return;
             }
         }
@@ -384,9 +432,27 @@ impl Str {
         }
     }
 
+    // Where a character starts, or the end for one past the last
     fn byte_at(&self, at: i64) -> usize {
+        let mut at = at as usize;
         let mut n = 0;
-        for c in self.as_str().chars().take(at as usize) {
+        if let Str::Long(text) = self {
+            n = text.with_marks(|m| match m.places.get(at / MARK) {
+                Some(place) if at < m.len => {
+                    at %= MARK;
+                    *place
+                }
+                _ => {
+                    at = 0;
+                    text.chars.len()
+                }
+            });
+        }
+        let rest = match self.as_str().get(n..self.as_bytes().len()) {
+            Some(rest) => rest,
+            None => "",
+        };
+        for c in rest.chars().take(at) {
             n += c.len_utf8();
         }
         n
@@ -397,8 +463,15 @@ impl Str {
         if self.is_ascii() {
             return at as i64;
         }
-        match self.as_str().get(0..at) {
-            Some(before) => before.chars().count() as i64,
+        let (known, from) = match self {
+            Str::Long(text) => text.with_marks(|m| {
+                let i = m.places.partition_point(|p| *p <= at).max(1) - 1;
+                (i * MARK, m.places[i])
+            }),
+            _ => (0, 0),
+        };
+        match self.as_str().get(from..at) {
+            Some(before) => (known + before.chars().count()) as i64,
             None => 0,
         }
     }

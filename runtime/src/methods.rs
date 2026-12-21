@@ -1349,7 +1349,8 @@ fn bytes_method(me: &V, name: u32, args: &[V], kw: &[Kw]) -> R<Option<V>> {
             _ => {}
         }
     }
-    let bytes = bytes_of(me)?;
+    let held = held_bytes(me)?;
+    let bytes: &Vec<u8> = &held;
     match name {
         n::decode => {
             let encoding = match args.get(0) {
@@ -1382,7 +1383,7 @@ fn bytes_method(me: &V, name: u32, args: &[V], kw: &[Kw]) -> R<Option<V>> {
         n::find | n::index | n::rfind | n::rindex | n::count => {
             let want = match at(args, 0)? {
                 V::Int(i) => vec![*i as u8],
-                v => bytes_of(v)?,
+                v => held_bytes(v)?.to_vec(),
             };
             let len = bytes.len() as i64;
             let (a, b) = (clamp(part(args, 1)?, 0, len) as usize, clamp(part(args, 2)?, len, len) as usize);
@@ -1431,7 +1432,7 @@ fn bytes_method(me: &V, name: u32, args: &[V], kw: &[Kw]) -> R<Option<V>> {
             let (a, b) = (clamp(part(args, 1)?, 0, len) as usize, clamp(part(args, 2)?, len, len) as usize);
             let window = if a < b { &bytes[a..b] } else { &bytes[..0] };
             for v in options.iter() {
-                let p = bytes_of(v)?;
+                let p = held_bytes(v)?;
                 if if name == n::startswith { window.starts_with(&p) } else { window.ends_with(&p) } {
                     return Ok(Some(V::Bool(true)));
                 }

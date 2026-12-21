@@ -939,6 +939,7 @@ pub fn construct_builtin(id: u32, args: &[V], kw: &[Kw]) -> R<V> {
         }
         k::FILE => text_view(arg("TextIOWrapper", args, 0)?, args.get(1), kw)?,
         k::MODULE => module(str_of(arg("module", args, 0)?)?.as_str(), Vec::new()),
+        k::GENERIC_ALIAS => generic_alias(arg("GenericAlias", args, 0)?, arg("GenericAlias", args, 1)?),
         k::METHOD => V::Bound(Rc::new((arg("method", args, 0)?.clone(), arg("method", args, 1)?.clone()))),
         _ => return Err(type_error(&format!("cannot create '{}' instances", builtin_class(id).name().as_str()))),
     })
@@ -963,13 +964,11 @@ fn make_from_type(args: &[V], kw: &[Kw]) -> R<V> {
 
 // Gives a module that the program has already: a compiled program can't load others.
 pub fn b___import__(args: &[V], _kw: &[Kw]) -> R<V> {
-    let name = arg("__import__", args, 0)?;
-    let found = match sys_modules() {
-        V::Dict(all) => all.find(name)?,
-        _ => None,
-    };
-    match found {
-        Some(m) => Ok(m),
-        None => Err(raise(k::MODULE_NOT_FOUND_ERROR, &format!("No module named {}", repr(name)?.as_str()))),
+    let name = str_of(arg("__import__", args, 0)?)?;
+    let last = import_by_name(&V::Str(name.clone()))?;
+    // Without a list of names, it gives the package around.
+    match (name.as_str().split_once('.'), args.get(3)) {
+        (Some((first, _)), None | Some(V::None)) => import_by_name(&V::Str(Str::new(first))),
+        _ => Ok(last),
     }
 }
