@@ -365,8 +365,8 @@ impl Emitter {
         self.find_shared();
         self.find_needs();
         self.line(&format!("// Written by rattle-python from {}. Don't edit it: edit the Python program.", file));
-        self.line("#![allow(dead_code, non_snake_case, non_upper_case_globals, unreachable_code, unused_assignments)]");
-        self.line("#![allow(unused_labels, unused_mut, unused_must_use, unused_parens, unused_variables)]");
+        self.line("#![allow(arithmetic_overflow, dead_code, non_snake_case, non_upper_case_globals, unreachable_code)]");
+        self.line("#![allow(unused_assignments, unused_labels, unused_mut, unused_must_use, unused_parens, unused_variables)]");
         self.line("");
         self.line("mod rt;");
         let module = self.t.units[0].def.clone();

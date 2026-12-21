@@ -6,7 +6,7 @@ set -u
 bin=$1; shift
 here=$(cd "$(dirname "$0")" && pwd); root=$here/../..
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
-[ $# -gt 0 ] || set -- "$here"/[0-9]*.py "$here"/errors/*.py
+[ $# -gt 0 ] || set -- "$here"/[0-9]*.py "$here"/errors/*.py "$here"/stops/*.py
 export bin root work
 
 check() {
@@ -24,6 +24,12 @@ check() {
     echo "FAIL $name: rustc refuses the code"; grep -E '^error' -A 6 "$dir/err" | head -24; return
   fi
   "$dir/run" < "$input" > "$dir/out" 2> "$dir/out.err"; echo "exit $?" >> "$dir/out"; tail -1 "$dir/out.err" >> "$dir/out"
+  # A test in stops/ does what a compiled program can't: it has to stop there with this message.
+  local stops; stops=$(sed -n '1s/^# stops: //p' "$test")
+  if [ -n "$stops" ]; then
+    if grep -q '^exit 1$' "$dir/out" && grep -qF -- "$stops" "$dir/out.err"; then echo "PASS $name"; else echo "FAIL $name"; cat "$dir/out" "$dir/out.err"; fi
+    return
+  fi
   python3 "$test" < "$input" > "$dir/want" 2> "$dir/want.err"; echo "exit $?" >> "$dir/want"; tail -1 "$dir/want.err" >> "$dir/want"
   if cmp -s "$dir/out" "$dir/want"; then echo "PASS $name"; else echo "FAIL $name"; diff "$dir/out" "$dir/want" | head -20; fi
 }

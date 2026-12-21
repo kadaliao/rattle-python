@@ -16,7 +16,7 @@ patch -s -p1 -d "$R/$copy" < "$repo/demo/bug.patch" || exit 1
 
 echo "The bug, in src/main.rs:"
 echo
-sed -n 49,53p "$R/$copy/src/main.rs"
+sed -n 54,58p "$R/$copy/src/main.rs"
 echo
 echo "Rattle:"
 if CRATE_DIR=$copy THEOREM_NAME=bug LINES_MAX=${LINES_MAX:-8} "$repo/scripts/prove.sh" "$R" "$out" python; then

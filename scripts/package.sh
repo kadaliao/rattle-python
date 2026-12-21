@@ -15,7 +15,7 @@ d=$stage/$name
 mkdir -p "$d/THIRD_PARTY/rattle/rattle"
 install -m 755 "$executable" "$d/rattle-python"
 cp "$repo"/{README.md,README.zh-CN.md,LICENSE,NOTICE} "$d/"
-cp -R "$repo/tests" "$repo/bench" "$d/"
+cp -R "$repo/tests" "$repo/bench" "$repo/runtime" "$d/"
 cp "$R/../LICENSE" "$R/../NOTICE" "$d/THIRD_PARTY/rattle/"
 cp "$R/NOTICE" "$d/THIRD_PARTY/rattle/rattle/"
 (cd "$R" && find library -path '*third_party*' -type f \
