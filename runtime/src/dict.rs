@@ -1,0 +1,984 @@
+// Dictionaries and sets.
+
+use crate::*;
+use std::cell::RefCell;
+use std::rc::Rc;
+
+// `entries` has the pairs in the order they came in, and `slots` finds them by hash: 0 is a free
+// slot, 1 one whose pair is gone, and n + 2 the entry n.
+pub struct Table<K, W> {
+    slots: Vec<u32>,
+    entries: Vec<Entry<K, W>>,
+    len: usize,
+}
+
+struct Entry<K, W> {
+    hash: u64,
+    pair: Option<(K, W)>,
+}
+
+pub struct Dict<K, W>(Rc<RefCell<Table<K, W>>>);
+
+impl<K, W> Clone for Dict<K, W> {
+    #[inline]
+    fn clone(&self) -> Dict<K, W> {
+        Dict(self.0.clone())
+    }
+}
+
+impl<K: Value, W: Value> Table<K, W> {
+    fn new() -> Table<K, W> {
+        Table { slots: Vec::new(), entries: Vec::new(), len: 0 }
+    }
+
+    // The slot and the entry of a key
+    #[inline]
+    fn find(&self, key: &K, hash: u64) -> R<Option<(usize, usize)>> {
+        let n = self.slots.len();
+        if n == 0 {
+            return Ok(None);
+        }
+        let mut at = hash as usize & (n - 1);
+        loop {
+            let slot = self.slots[at] as usize;
+            if slot == 0 {
+                return Ok(None);
+            }
+            if slot > 1 {
+                let entry = &self.entries[slot - 2];
+                if entry.hash == hash {
+                    if let Some((k, _)) = &entry.pair {
+                        if k.equal(key)? {
+                            return Ok(Some((at, slot - 2)));
+                        }
+                    }
+                }
+            }
+            at = (at + 1) & (n - 1);
+        }
+    }
+
+    // Makes room for one more entry, and drops the ones that are gone.
+    #[inline]
+    fn grow(&mut self) {
+        if (self.entries.len() + 1) * 2 > self.slots.len() {
+            self.rebuild();
+        }
+    }
+
+    #[inline(never)]
+    fn rebuild(&mut self) {
+        let mut n = 8;
+        while n < (self.len + 1) * 4 {
+            n *= 2;
+        }
+        let mut slots: Vec<u32> = Vec::new();
+        slots.resize(n, 0);
+        if self.len < self.entries.len() {
+            let mut entries = Vec::with_capacity(self.len + 1);
+            let old = std::mem::replace(&mut self.entries, Vec::new());
+            for entry in old {
+                if entry.pair.is_some() {
+                    entries.push(entry);
+                }
+            }
+            self.entries = entries;
+        }
+        let mut i = 0;
+        while i < self.entries.len() {
+            let mut at = self.entries[i].hash as usize & (n - 1);
+            while slots[at] != 0 {
+                at = (at + 1) & (n - 1);
+            }
+            slots[at] = i as u32 + 2;
+            i += 1;
+        }
+        self.slots = slots;
+    }
+
+    // Adds a key that isn't there.
+    #[inline]
+    fn add(&mut self, key: K, hash: u64, v: W) {
+        self.grow();
+        let n = self.slots.len();
+        let mut at = hash as usize & (n - 1);
+        while self.slots[at] > 1 {
+            at = (at + 1) & (n - 1);
+        }
+        self.slots[at] = self.entries.len() as u32 + 2;
+        self.entries.push(Entry { hash, pair: Some((key, v)) });
+        self.len += 1;
+    }
+
+    // Returns the old value.
+    #[inline]
+    fn set(&mut self, key: K, v: W) -> R<Option<W>> {
+        let hash = key.slot_hash()?;
+        if let Some((_, i)) = self.find(&key, hash)? {
+            if let Some(pair) = &mut self.entries[i].pair {
+                return Ok(Some(std::mem::replace(&mut pair.1, v)));
+            }
+        }
+        self.add(key, hash, v);
+        Ok(None)
+    }
+
+    fn take(&mut self, key: &K) -> R<Option<(K, W)>> {
+        match self.find(key, key.slot_hash()?)? {
+            Some((at, i)) => Ok(self.take_at(at, i)),
+            None => Ok(None),
+        }
+    }
+
+    fn take_at(&mut self, at: usize, i: usize) -> Option<(K, W)> {
+        self.slots[at] = 1;
+        self.len -= 1;
+        self.entries[i].pair.take()
+    }
+}
+
+#[cold]
+#[inline(never)]
+pub fn no_key<K: Value>(key: &K) -> Exc {
+    raise_with(k::KEY_ERROR, key.to_v())
+}
+
+impl<K: Value, W: Value> Dict<K, W> {
+    pub fn new() -> Dict<K, W> {
+        Dict(Rc::new(RefCell::new(Table::new())))
+    }
+
+    pub fn of(items: Vec<(K, W)>) -> R<Dict<K, W>> {
+        let mut table = Table::new();
+        for (k, v) in items {
+            table.set(k, v)?;
+        }
+        Ok(Dict(Rc::new(RefCell::new(table))))
+    }
+
+    pub fn address(&self) -> usize {
+        address(&*self.0)
+    }
+
+    pub fn same(&self, other: &Dict<K, W>) -> bool {
+        self.address() == other.address()
+    }
+
+    #[inline]
+    pub fn len(&self) -> i64 {
+        self.0.borrow().len as i64
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.borrow().len == 0
+    }
+
+    #[inline]
+    pub fn find(&self, key: &K) -> R<Option<W>> {
+        let hash = key.slot_hash()?;
+        let table = self.0.borrow();
+        match table.find(key, hash)? {
+            Some((_, i)) => match &table.entries[i].pair {
+                Some((_, v)) => Ok(Some(v.clone())),
+                None => Ok(None),
+            },
+            None => Ok(None),
+        }
+    }
+
+    #[inline]
+    pub fn get(&self, key: &K) -> R<W> {
+        match self.find(key)? {
+            Some(v) => Ok(v),
+            None => Err(no_key(key)),
+        }
+    }
+
+    pub fn get_or(&self, key: &K, default: W) -> R<W> {
+        match self.find(key)? {
+            Some(v) => Ok(v),
+            None => Ok(default),
+        }
+    }
+
+    #[inline]
+    pub fn set(&self, key: K, v: W) -> R<()> {
+        let old = self.0.borrow_mut().set(key, v)?;
+        drop(old);
+        Ok(())
+    }
+
+    pub fn set_default(&self, key: K, default: W) -> R<W> {
+        match self.find(&key)? {
+            Some(v) => Ok(v),
+            None => {
+                self.set(key, default.clone())?;
+                Ok(default)
+            }
+        }
+    }
+
+    #[inline]
+    pub fn contains(&self, key: &K) -> R<bool> {
+        let hash = key.slot_hash()?;
+        Ok(self.0.borrow().find(key, hash)?.is_some())
+    }
+
+    // The value that the dict loses
+    pub fn take(&self, key: &K) -> R<Option<W>> {
+        let taken = self.0.borrow_mut().take(key)?;
+        match taken {
+            Some((_, v)) => Ok(Some(v)),
+            None => Ok(None),
+        }
+    }
+
+    pub fn delete(&self, key: &K) -> R<()> {
+        match self.take(key)? {
+            Some(_) => Ok(()),
+            None => Err(no_key(key)),
+        }
+    }
+
+    pub fn pop(&self, key: &K) -> R<W> {
+        match self.take(key)? {
+            Some(v) => Ok(v),
+            None => Err(no_key(key)),
+        }
+    }
+
+    pub fn pop_or(&self, key: &K, default: W) -> R<W> {
+        match self.take(key)? {
+            Some(v) => Ok(v),
+            None => Ok(default),
+        }
+    }
+
+    pub fn popitem(&self, last: bool) -> R<(K, W)> {
+        let mut table = self.0.borrow_mut();
+        while last && !table.entries.is_empty() && table.entries[table.entries.len() - 1].pair.is_none() {
+            table.rebuild();
+        }
+        let mut i = if last { table.entries.len().wrapping_sub(1) } else { 0 };
+        while i < table.entries.len() && table.entries[i].pair.is_none() {
+            i += 1;
+        }
+        if i >= table.entries.len() {
+            return Err(raise(k::KEY_ERROR, "popitem(): dictionary is empty"));
+        }
+        let n = table.slots.len();
+        let mut at = table.entries[i].hash as usize & (n - 1);
+        while table.slots[at] as usize != i + 2 {
+            at = (at + 1) & (n - 1);
+        }
+        let taken = table.take_at(at, i);
+        if last {
+            table.entries.pop();
+        }
+        match taken {
+            Some(pair) => Ok(pair),
+            None => Err(raise(k::KEY_ERROR, "popitem(): dictionary is empty")),
+        }
+    }
+
+    // OrderedDict.move_to_end()
+    pub fn move_to_end(&self, key: &K, last: bool) -> R<()> {
+        let taken = self.0.borrow_mut().take(key)?;
+        let (k, v) = match taken {
+            Some(pair) => pair,
+            None => return Err(no_key(key)),
+        };
+        if last {
+            return self.set(k, v);
+        }
+        let mut pairs = vec![(k, v)];
+        pairs.extend(self.pairs());
+        let table = Dict::of(pairs)?;
+        self.0.swap(&table.0);
+        Ok(())
+    }
+
+    pub fn clear(&self) {
+        let gone = self.0.replace(Table::new());
+        drop(gone);
+    }
+
+    pub fn copy(&self) -> Dict<K, W> {
+        let table = self.0.borrow();
+        let mut out = Table::new();
+        out.entries.reserve(table.len);
+        for entry in table.entries.iter() {
+            if let Some((k, v)) = &entry.pair {
+                out.entries.push(Entry { hash: entry.hash, pair: Some((k.clone(), v.clone())) });
+            }
+        }
+        out.len = out.entries.len();
+        if out.len > 0 {
+            out.rebuild();
+        }
+        Dict(Rc::new(RefCell::new(out)))
+    }
+
+    // A snapshot of the pairs
+    pub fn pairs(&self) -> Vec<(K, W)> {
+        let table = self.0.borrow();
+        let mut out = Vec::with_capacity(table.len);
+        for entry in table.entries.iter() {
+            if let Some((k, v)) = &entry.pair {
+                out.push((k.clone(), v.clone()));
+            }
+        }
+        out
+    }
+
+    pub fn key_list(&self) -> Vec<K> {
+        let table = self.0.borrow();
+        let mut out = Vec::with_capacity(table.len);
+        for entry in table.entries.iter() {
+            if let Some((k, _)) = &entry.pair {
+                out.push(k.clone());
+            }
+        }
+        out
+    }
+
+    pub fn update(&self, other: &Dict<K, W>) -> R<()> {
+        for (k, v) in other.pairs() {
+            self.set(k, v)?;
+        }
+        Ok(())
+    }
+
+    // `a | b`
+    pub fn merged(&self, other: &Dict<K, W>) -> R<Dict<K, W>> {
+        let out = self.copy();
+        out.update(other)?;
+        Ok(out)
+    }
+
+    #[inline]
+    pub fn iter(&self) -> Keys<K, W> {
+        Keys(self.pairs_from(false))
+    }
+
+    pub fn values(&self) -> Values<K, W> {
+        Values(self.pairs_from(false))
+    }
+
+    pub fn items(&self) -> Pairs<K, W> {
+        self.pairs_from(false)
+    }
+
+    pub fn iter_back(&self) -> Keys<K, W> {
+        Keys(self.pairs_from(true))
+    }
+
+    pub fn pairs_from(&self, back: bool) -> Pairs<K, W> {
+        let table = self.0.borrow();
+        let at = if back { table.entries.len() } else { 0 };
+        Pairs { dict: self.clone(), at, len: table.len, back }
+    }
+}
+
+fn changed() -> Exc {
+    raise(k::RUNTIME_ERROR, "dictionary changed size during iteration")
+}
+
+impl<K: Value, W: Value> Value for Dict<K, W> {
+    fn to_v(&self) -> V {
+        {
+            let out = Dict::new();
+            for (k, v) in self.pairs() {
+                if out.set(k.to_v(), v.to_v()).is_err() {
+                    break;
+                }
+            }
+            V::Dict(out)
+        }
+    }
+    fn from_v(v: &V) -> R<Dict<K, W>> {
+        {
+            let out = Dict::new();
+            match v {
+                V::Dict(d) => for (k, x) in d.pairs() {
+                    out.set(K::from_v(&k)?, W::from_v(&x)?)?;
+                },
+                _ => return Err(bad_type("a dict", v)),
+            }
+            Ok(out)
+        }
+    }
+    fn repr(&self, out: &mut String) -> R<()> {
+        if enter(self.address()) {
+            out.push_str("{...}");
+            return Ok(());
+        }
+        out.push('{');
+        let done = write_pairs(&self.pairs(), out);
+        out.push('}');
+        leave();
+        done
+    }
+    fn equal(&self, other: &Dict<K, W>) -> R<bool> {
+        if self.same(other) {
+            return Ok(true);
+        }
+        if self.len() != other.len() {
+            return Ok(false);
+        }
+        for (k, v) in self.pairs() {
+            match other.find(&k)? {
+                Some(w) => if !v.equal(&w)? {
+                    return Ok(false);
+                },
+                None => return Ok(false),
+            }
+        }
+        Ok(true)
+    }
+    fn less(&self, _other: &Dict<K, W>) -> R<bool> {
+        Err(no_order("<", "dict", "dict"))
+    }
+    fn hash(&self) -> R<i64> {
+        Err(unhashable("dict"))
+    }
+    fn truth(&self) -> R<bool> {
+        Ok(!self.is_empty())
+    }
+}
+
+fn write_pairs<K: Value, W: Value>(pairs: &Vec<(K, W)>, out: &mut String) -> R<()> {
+    let mut first = true;
+    for (k, v) in pairs.iter() {
+        if !first {
+            out.push_str(", ");
+        }
+        first = false;
+        k.repr(out)?;
+        out.push_str(": ");
+        v.repr(out)?;
+    }
+    Ok(())
+}
+
+pub struct Pairs<K, W> {
+    dict: Dict<K, W>,
+    at: usize,
+    len: usize,
+    back: bool,
+}
+
+impl<K: Value, W: Value> Pairs<K, W> {
+    // The next entry in use, or None at the end
+    #[inline]
+    fn advance(&mut self, table: &Table<K, W>) -> R<Option<usize>> {
+        if table.len != self.len {
+            return Err(changed());
+        }
+        if self.back {
+            while self.at > 0 {
+                self.at -= 1;
+                if self.at < table.entries.len() && table.entries[self.at].pair.is_some() {
+                    return Ok(Some(self.at));
+                }
+            }
+            return Ok(None);
+        }
+        while self.at < table.entries.len() {
+            self.at += 1;
+            if table.entries[self.at - 1].pair.is_some() {
+                return Ok(Some(self.at - 1));
+            }
+        }
+        Ok(None)
+    }
+}
+
+impl<K: Value, W: Value> Steps for Pairs<K, W> {
+    type Item = (K, W);
+    #[inline]
+    fn step(&mut self) -> R<Option<(K, W)>> {
+        let dict = self.dict.clone();
+        let table = dict.0.borrow();
+        match self.advance(&table)? {
+            Some(i) => match &table.entries[i].pair {
+                Some((k, v)) => Ok(Some((k.clone(), v.clone()))),
+                None => Ok(None),
+            },
+            None => Ok(None),
+        }
+    }
+}
+
+pub struct Keys<K, W>(Pairs<K, W>);
+
+impl<K: Value, W: Value> Steps for Keys<K, W> {
+    type Item = K;
+    #[inline]
+    fn step(&mut self) -> R<Option<K>> {
+        let dict = self.0.dict.clone();
+        let table = dict.0.borrow();
+        match self.0.advance(&table)? {
+            Some(i) => match &table.entries[i].pair {
+                Some((k, _)) => Ok(Some(k.clone())),
+                None => Ok(None),
+            },
+            None => Ok(None),
+        }
+    }
+}
+
+pub struct Values<K, W>(Pairs<K, W>);
+
+impl<K: Value, W: Value> Steps for Values<K, W> {
+    type Item = W;
+    #[inline]
+    fn step(&mut self) -> R<Option<W>> {
+        let dict = self.0.dict.clone();
+        let table = dict.0.borrow();
+        match self.0.advance(&table)? {
+            Some(i) => match &table.entries[i].pair {
+                Some((_, v)) => Ok(Some(v.clone())),
+                None => Ok(None),
+            },
+            None => Ok(None),
+        }
+    }
+}
+
+// Sets. They follow CPython's own algorithm, so that numbers come out in the same order.
+
+struct Slot<T> {
+    hash: i64,
+    // A free slot has the hash 0 and no key, and one whose key is gone has the hash -1.
+    key: Option<T>,
+}
+
+pub struct Keyset<T> {
+    slots: Vec<Slot<T>>,
+    // The slots in use, and those that also count the ones whose keys are gone
+    used: usize,
+    fill: usize,
+    finger: usize,
+}
+
+pub struct Set<T>(Rc<RefCell<Keyset<T>>>);
+
+impl<T> Clone for Set<T> {
+    #[inline]
+    fn clone(&self) -> Set<T> {
+        Set(self.0.clone())
+    }
+}
+
+const PROBES: usize = 9;
+
+fn free_slots<T>(n: usize) -> Vec<Slot<T>> {
+    let mut out = Vec::with_capacity(n);
+    while out.len() < n {
+        out.push(Slot { hash: 0, key: None });
+    }
+    out
+}
+
+impl<T: Value> Keyset<T> {
+    fn new() -> Keyset<T> {
+        Keyset { slots: Vec::new(), used: 0, fill: 0, finger: 0 }
+    }
+
+    // The slot of a key, or else the free slot where it would go
+    #[inline]
+    fn look(&self, key: &T, hash: i64) -> R<(usize, bool)> {
+        let mask = self.slots.len() - 1;
+        let mut i = hash as usize & mask;
+        let mut perturb = hash as u64;
+        loop {
+            let end = if i + PROBES <= mask { i + PROBES } else { i };
+            let mut at = i;
+            while at <= end {
+                let slot = &self.slots[at];
+                match &slot.key {
+                    Some(k) => if slot.hash == hash && k.equal(key)? {
+                        return Ok((at, true));
+                    },
+                    None => if slot.hash == 0 {
+                        return Ok((at, false));
+                    },
+                }
+                at += 1;
+            }
+            perturb >>= 5;
+            i = i.wrapping_mul(5).wrapping_add(1).wrapping_add(perturb as usize) & mask;
+        }
+    }
+
+    // Puts in a key that isn't there, where no key is gone.
+    fn insert_clean(slots: &mut Vec<Slot<T>>, key: T, hash: i64) {
+        let mask = slots.len() - 1;
+        let mut i = hash as usize & mask;
+        let mut perturb = hash as u64;
+        loop {
+            let end = if i + PROBES <= mask { i + PROBES } else { i };
+            let mut at = i;
+            while at <= end {
+                if slots[at].key.is_none() {
+                    slots[at] = Slot { hash, key: Some(key) };
+                    return;
+                }
+                at += 1;
+            }
+            perturb >>= 5;
+            i = i.wrapping_mul(5).wrapping_add(1).wrapping_add(perturb as usize) & mask;
+        }
+    }
+
+    fn resize(&mut self, least: usize) {
+        let mut n = 8;
+        while n <= least {
+            n *= 2;
+        }
+        let old = std::mem::replace(&mut self.slots, free_slots(n));
+        for slot in old {
+            if let Some(key) = slot.key {
+                Keyset::insert_clean(&mut self.slots, key, slot.hash);
+            }
+        }
+        self.fill = self.used;
+    }
+
+    #[inline]
+    fn add(&mut self, key: T, hash: i64) -> R<bool> {
+        if self.slots.is_empty() {
+            self.slots = free_slots(8);
+        }
+        let (at, there) = self.look(&key, hash)?;
+        if there {
+            return Ok(false);
+        }
+        self.slots[at] = Slot { hash, key: Some(key) };
+        self.fill += 1;
+        self.used += 1;
+        if self.fill * 5 >= (self.slots.len() - 1) * 3 {
+            let least = if self.used > 50000 { self.used * 2 } else { self.used * 4 };
+            self.resize(least);
+        }
+        Ok(true)
+    }
+
+    fn take(&mut self, key: &T, hash: i64) -> R<Option<T>> {
+        if self.slots.is_empty() {
+            return Ok(None);
+        }
+        let (at, there) = self.look(key, hash)?;
+        if !there {
+            return Ok(None);
+        }
+        self.used -= 1;
+        let old = std::mem::replace(&mut self.slots[at], Slot { hash: -1, key: None });
+        Ok(old.key)
+    }
+
+    // Takes in all keys of another set.
+    fn merge(&mut self, other: &Keyset<T>) -> R<()> {
+        if other.used == 0 {
+            return Ok(());
+        }
+        if self.slots.is_empty() {
+            self.slots = free_slots(8);
+        }
+        if (self.fill + other.used) * 5 >= (self.slots.len() - 1) * 3 {
+            self.resize((self.used + other.used) * 2);
+        }
+        if self.fill == 0 && self.slots.len() == other.slots.len() && other.fill == other.used {
+            let mut i = 0;
+            while i < other.slots.len() {
+                self.slots[i] = Slot { hash: other.slots[i].hash, key: other.slots[i].key.clone() };
+                i += 1;
+            }
+            self.fill = other.fill;
+            self.used = other.used;
+            return Ok(());
+        }
+        let clean = self.fill == 0;
+        for slot in other.slots.iter() {
+            if let Some(key) = &slot.key {
+                if clean {
+                    Keyset::insert_clean(&mut self.slots, key.clone(), slot.hash);
+                    self.fill += 1;
+                    self.used += 1;
+                } else {
+                    self.add(key.clone(), slot.hash)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl<T: Value> Set<T> {
+    pub fn new() -> Set<T> {
+        Set(Rc::new(RefCell::new(Keyset::new())))
+    }
+
+    pub fn of(items: Vec<T>) -> R<Set<T>> {
+        let mut out = Keyset::new();
+        for x in items {
+            let hash = x.hash()?;
+            out.add(x, hash)?;
+        }
+        Ok(Set(Rc::new(RefCell::new(out))))
+    }
+
+    pub fn address(&self) -> usize {
+        address(&*self.0)
+    }
+
+    pub fn same(&self, other: &Set<T>) -> bool {
+        self.address() == other.address()
+    }
+
+    #[inline]
+    pub fn len(&self) -> i64 {
+        self.0.borrow().used as i64
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.borrow().used == 0
+    }
+
+    #[inline]
+    pub fn add(&self, v: T) -> R<()> {
+        let hash = v.hash()?;
+        self.0.borrow_mut().add(v, hash)?;
+        Ok(())
+    }
+
+    #[inline]
+    pub fn contains(&self, v: &T) -> R<bool> {
+        let hash = v.hash()?;
+        let set = self.0.borrow();
+        if set.slots.is_empty() {
+            return Ok(false);
+        }
+        Ok(set.look(v, hash)?.1)
+    }
+
+    pub fn discard(&self, v: &T) -> R<bool> {
+        let hash = v.hash()?;
+        let taken = self.0.borrow_mut().take(v, hash)?;
+        Ok(taken.is_some())
+    }
+
+    pub fn remove(&self, v: &T) -> R<()> {
+        if self.discard(v)? { Ok(()) } else { Err(no_key(v)) }
+    }
+
+    pub fn pop(&self) -> R<T> {
+        let mut set = self.0.borrow_mut();
+        if set.used == 0 {
+            return Err(raise(k::KEY_ERROR, "pop from an empty set"));
+        }
+        let mask = set.slots.len() - 1;
+        let mut at = set.finger & mask;
+        while set.slots[at].key.is_none() {
+            at = (at + 1) & mask;
+        }
+        let old = std::mem::replace(&mut set.slots[at], Slot { hash: -1, key: None });
+        set.used -= 1;
+        set.finger = at + 1;
+        match old.key {
+            Some(key) => Ok(key),
+            None => Err(raise(k::KEY_ERROR, "pop from an empty set")),
+        }
+    }
+
+    pub fn clear(&self) {
+        let gone = self.0.replace(Keyset::new());
+        drop(gone);
+    }
+
+    pub fn copy(&self) -> R<Set<T>> {
+        let mut out = Keyset::new();
+        out.merge(&self.0.borrow())?;
+        Ok(Set(Rc::new(RefCell::new(out))))
+    }
+
+    // A snapshot of the items
+    pub fn items(&self) -> Vec<T> {
+        let set = self.0.borrow();
+        let mut out = Vec::with_capacity(set.used);
+        for slot in set.slots.iter() {
+            if let Some(key) = &slot.key {
+                out.push(key.clone());
+            }
+        }
+        out
+    }
+
+    pub fn update(&self, other: &Set<T>) -> R<()> {
+        if self.same(other) {
+            return Ok(());
+        }
+        self.0.borrow_mut().merge(&other.0.borrow())
+    }
+
+    pub fn union(&self, other: &Set<T>) -> R<Set<T>> {
+        let out = self.copy()?;
+        out.update(other)?;
+        Ok(out)
+    }
+
+    pub fn intersection(&self, other: &Set<T>) -> R<Set<T>> {
+        let (small, large) = if other.len() > self.len() { (self, other) } else { (other, self) };
+        let out = Set::new();
+        for x in small.items() {
+            if large.contains(&x)? {
+                out.add(x)?;
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn difference(&self, other: &Set<T>) -> R<Set<T>> {
+        if self.len() >> 2 > other.len() {
+            let out = self.copy()?;
+            for x in other.items() {
+                out.discard(&x)?;
+            }
+            return Ok(out);
+        }
+        let out = Set::new();
+        for x in self.items() {
+            if !other.contains(&x)? {
+                out.add(x)?;
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn symmetric_difference(&self, other: &Set<T>) -> R<Set<T>> {
+        let out = self.copy()?;
+        out.symmetric_update(other)?;
+        Ok(out)
+    }
+
+    pub fn symmetric_update(&self, other: &Set<T>) -> R<()> {
+        for x in other.items() {
+            if !self.discard(&x)? {
+                self.add(x)?;
+            }
+        }
+        Ok(())
+    }
+
+    // `self &= other` and the like
+    pub fn take_over(&self, other: &Set<T>) {
+        if !self.same(other) {
+            self.0.swap(&other.0);
+        }
+    }
+
+    pub fn is_subset(&self, other: &Set<T>) -> R<bool> {
+        if self.len() > other.len() {
+            return Ok(false);
+        }
+        for x in self.items() {
+            if !other.contains(&x)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    pub fn is_disjoint(&self, other: &Set<T>) -> R<bool> {
+        for x in self.items() {
+            if other.contains(&x)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    pub fn iter(&self) -> Members<T> {
+        Members { set: self.clone(), at: 0, len: self.0.borrow().used }
+    }
+
+    // The hash of a frozenset, which doesn't depend on the order
+    pub fn frozen_hash(&self) -> R<i64> {
+        let mut h = 0u64;
+        let items = self.items();
+        for x in items.iter() {
+            let y = x.hash()? as u64;
+            h ^= ((y ^ 89869747) ^ (y << 16)).wrapping_mul(3644798167);
+        }
+        h ^= (items.len() as u64 + 1).wrapping_mul(1927868237);
+        h ^= (h >> 11) ^ (h >> 25);
+        h = h.wrapping_mul(69069).wrapping_add(907133923);
+        Ok(if h == u64::MAX { 590923713 } else { h as i64 })
+    }
+}
+
+impl<T: Value> Value for Set<T> {
+    fn to_v(&self) -> V {
+        T::set_to_v(self)
+    }
+    fn from_v(v: &V) -> R<Set<T>> {
+        T::set_from_v(v)
+    }
+    fn repr(&self, out: &mut String) -> R<()> {
+        if self.is_empty() {
+            out.push_str("set()");
+            return Ok(());
+        }
+        if enter(self.address()) {
+            out.push_str("set(...)");
+            return Ok(());
+        }
+        out.push('{');
+        let done = write_items(&self.items(), out);
+        out.push('}');
+        leave();
+        done
+    }
+    fn equal(&self, other: &Set<T>) -> R<bool> {
+        if self.len() != other.len() {
+            return Ok(false);
+        }
+        self.is_subset(other)
+    }
+    fn less(&self, other: &Set<T>) -> R<bool> {
+        if self.len() >= other.len() {
+            return Ok(false);
+        }
+        self.is_subset(other)
+    }
+    fn hash(&self) -> R<i64> {
+        Err(unhashable("set"))
+    }
+    fn truth(&self) -> R<bool> {
+        Ok(!self.is_empty())
+    }
+}
+
+pub struct Members<T> {
+    set: Set<T>,
+    at: usize,
+    len: usize,
+}
+
+impl<T: Value> Steps for Members<T> {
+    type Item = T;
+    fn step(&mut self) -> R<Option<T>> {
+        let set = self.set.0.borrow();
+        if set.used != self.len {
+            return Err(raise(k::RUNTIME_ERROR, "Set changed size during iteration"));
+        }
+        while self.at < set.slots.len() {
+            self.at += 1;
+            if let Some(key) = &set.slots[self.at - 1].key {
+                return Ok(Some(key.clone()));
+            }
+        }
+        Ok(None)
+    }
+}

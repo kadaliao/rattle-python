@@ -1,0 +1,951 @@
+// Iterators and generators.
+
+use crate::*;
+use std::cell::{Cell, RefCell};
+use std::future::Future;
+use std::pin::Pin;
+use std::rc::Rc;
+use std::task::{Context, Poll, Waker};
+
+// What a `for` loop goes over
+pub trait Steps {
+    type Item;
+    fn step(&mut self) -> R<Option<Self::Item>>;
+}
+
+// An iterator that may be shared
+pub trait Source<T> {
+    fn next(&self) -> R<Option<T>>;
+    fn send(&self, _v: V) -> R<Option<T>> {
+        Err(no_attribute("iterator", "send"))
+    }
+    fn throw(&self, e: Exc) -> R<Option<T>> {
+        Err(e)
+    }
+    fn close(&self) -> R<()> {
+        Ok(())
+    }
+    // What a generator returned
+    fn result(&self) -> V {
+        V::None
+    }
+    fn is_generator(&self) -> bool {
+        false
+    }
+    fn address(&self) -> usize;
+}
+
+pub struct Iter<T>(pub Rc<dyn Source<T>>);
+
+impl<T> Clone for Iter<T> {
+    fn clone(&self) -> Iter<T> {
+        Iter(self.0.clone())
+    }
+}
+
+struct Shared<I>(RefCell<I>);
+
+impl<T, I: Steps<Item = T>> Source<T> for Shared<I> {
+    fn next(&self) -> R<Option<T>> {
+        match self.0.try_borrow_mut() {
+            Ok(mut steps) => steps.step(),
+            Err(_) => Err(value_error("generator already executing")),
+        }
+    }
+    fn address(&self) -> usize {
+        address(self)
+    }
+}
+
+impl<T: Value> Iter<T> {
+    pub fn new<I: Steps<Item = T> + 'static>(steps: I) -> Iter<T> {
+        Iter(Rc::new(Shared(RefCell::new(steps))))
+    }
+
+    // next(it), which raises StopIteration at the end
+    pub fn take(&self) -> R<T> {
+        match self.0.next()? {
+            Some(v) => Ok(v),
+            None => Err(match self.0.result() {
+                V::None => raise(k::STOP_ITERATION, ""),
+                v => raise_with(k::STOP_ITERATION, v),
+            }),
+        }
+    }
+
+    pub fn take_or(&self, default: T) -> R<T> {
+        match self.0.next()? {
+            Some(v) => Ok(v),
+            None => Ok(default),
+        }
+    }
+}
+
+impl<T> Steps for Iter<T> {
+    type Item = T;
+    #[inline]
+    fn step(&mut self) -> R<Option<T>> {
+        self.0.next()
+    }
+}
+
+impl<T: Value> Value for Iter<T> {
+    fn to_v(&self) -> V {
+        T::iter_to_v(self)
+    }
+    fn from_v(v: &V) -> R<Iter<T>> {
+        T::iter_from_v(v)
+    }
+    fn repr(&self, out: &mut String) -> R<()> {
+        out.push_str(if self.0.is_generator() { "<generator object at 0x" } else { "<iterator object at 0x" });
+        out.push_str(&format!("{:x}>", self.0.address()));
+        Ok(())
+    }
+    fn equal(&self, other: &Iter<T>) -> R<bool> {
+        Ok(self.0.address() == other.0.address())
+    }
+    fn less(&self, _other: &Iter<T>) -> R<bool> {
+        Err(no_order("<", "generator", "generator"))
+    }
+    fn hash(&self) -> R<i64> {
+        Ok(hash_int((self.0.address() >> 4) as i64))
+    }
+    fn truth(&self) -> R<bool> {
+        Ok(true)
+    }
+}
+
+// Turns the items of an iterator into dynamic values, or back.
+pub struct ToV<T>(pub Iter<T>);
+
+fn step_to_v<T: Value>(step: Option<T>) -> R<Option<V>> {
+    match step {
+        Some(v) => Ok(Some(v.to_v())),
+        None => Ok(None),
+    }
+}
+
+impl<T: Value> Source<V> for ToV<T> {
+    fn next(&self) -> R<Option<V>> {
+        step_to_v(self.0.0.next()?)
+    }
+    fn send(&self, v: V) -> R<Option<V>> {
+        step_to_v(self.0.0.send(v)?)
+    }
+    fn throw(&self, e: Exc) -> R<Option<V>> {
+        step_to_v(self.0.0.throw(e)?)
+    }
+    fn close(&self) -> R<()> {
+        self.0.0.close()
+    }
+    fn result(&self) -> V {
+        self.0.0.result()
+    }
+    fn is_generator(&self) -> bool {
+        self.0.0.is_generator()
+    }
+    fn address(&self) -> usize {
+        self.0.0.address()
+    }
+}
+
+pub struct FromV<T>(pub Iter<V>, pub std::marker::PhantomData<T>);
+
+impl<T: Value> Steps for FromV<T> {
+    type Item = T;
+    fn step(&mut self) -> R<Option<T>> {
+        match self.0.0.next()? {
+            Some(v) => Ok(Some(T::from_v(&v)?)),
+            None => Ok(None),
+        }
+    }
+}
+
+// Generators: an async block that leaves a value in the channel each time that it stops.
+
+struct Channel<T> {
+    out: RefCell<Option<T>>,
+    // What send() or throw() gave
+    sent: RefCell<R<V>>,
+    stop: Cell<bool>,
+}
+
+pub struct Co<T>(Rc<Channel<T>>);
+
+impl<T> Clone for Co<T> {
+    fn clone(&self) -> Co<T> {
+        Co(self.0.clone())
+    }
+}
+
+pub struct Pause<T>(Rc<Channel<T>>);
+
+impl<T> Future for Pause<T> {
+    type Output = R<V>;
+    #[inline]
+    fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<R<V>> {
+        if self.0.stop.get() {
+            self.0.stop.set(false);
+            return Poll::Pending;
+        }
+        Poll::Ready(self.0.sent.replace(Ok(V::None)))
+    }
+}
+
+impl<T: Value> Co<T> {
+    pub fn new() -> Co<T> {
+        Co(Rc::new(Channel { out: RefCell::new(None), sent: RefCell::new(Ok(V::None)), stop: Cell::new(false) }))
+    }
+
+    // `yield v`
+    #[inline]
+    pub fn give(&self, v: T) -> Pause<T> {
+        *self.0.out.borrow_mut() = Some(v);
+        self.0.stop.set(true);
+        Pause(self.0.clone())
+    }
+
+    // `yield from it`: passes on all that comes, and what is sent.
+    pub async fn give_all(&self, it: Iter<T>) -> R<V> {
+        let mut sent: R<V> = Ok(V::None);
+        loop {
+            let step = match sent {
+                Ok(V::None) => it.0.next(),
+                Ok(v) => it.0.send(v),
+                Err(e) => if e.is(k::GENERATOR_EXIT) {
+                    it.0.close()?;
+                    Err(e)
+                } else {
+                    it.0.throw(e)
+                },
+            };
+            match step? {
+                Some(v) => sent = self.give(v).await,
+                None => return Ok(it.0.result()),
+            }
+        }
+    }
+}
+
+pub type Body = Pin<Box<dyn Future<Output = R<V>>>>;
+
+pub struct Gen<T> {
+    channel: Rc<Channel<T>>,
+    // Empty once the generator has ended
+    body: RefCell<Option<Body>>,
+    started: Cell<bool>,
+    result: RefCell<V>,
+}
+
+pub fn generator<T: Value>(co: &Co<T>, body: Body) -> Iter<T> {
+    Iter(Rc::new(Gen {
+        channel: co.0.clone(), body: RefCell::new(Some(body)), started: Cell::new(false), result: RefCell::new(V::None),
+    }))
+}
+
+impl<T: Value> Source<T> for Gen<T> {
+    #[inline]
+    fn next(&self) -> R<Option<T>> {
+        let mut slot = match self.body.try_borrow_mut() {
+            Ok(slot) => slot,
+            Err(_) => return Err(value_error("generator already executing")),
+        };
+        let done = match &mut *slot {
+            Some(body) => {
+                self.started.set(true);
+                let mut cx = Context::from_waker(Waker::noop());
+                match body.as_mut().poll(&mut cx) {
+                    Poll::Pending => return Ok(self.channel.out.borrow_mut().take()),
+                    Poll::Ready(done) => done,
+                }
+            }
+            None => return Ok(None),
+        };
+        *slot = None;
+        match done {
+            Ok(v) => {
+                *self.result.borrow_mut() = v;
+                Ok(None)
+            }
+            Err(e) => {
+                if e.is(k::STOP_ITERATION) {
+                    let out = raise(k::RUNTIME_ERROR, "generator raised StopIteration");
+                    if let V::Inst(i) = out.value() {
+                        i.set(n::__cause__, e.value());
+                    }
+                    return Err(out);
+                }
+                Err(e)
+            }
+        }
+    }
+    fn send(&self, v: V) -> R<Option<T>> {
+        if !self.started.get() && !matches!(v, V::None) {
+            return Err(type_error("can't send non-None value to a just-started generator"));
+        }
+        *self.channel.sent.borrow_mut() = Ok(v);
+        self.next()
+    }
+    fn throw(&self, e: Exc) -> R<Option<T>> {
+        if !self.started.get() {
+            *self.body.borrow_mut() = None;
+        }
+        if self.body.borrow().is_none() {
+            return Err(e);
+        }
+        *self.channel.sent.borrow_mut() = Err(e);
+        self.next()
+    }
+    fn close(&self) -> R<()> {
+        if !self.started.get() || self.body.borrow().is_none() {
+            *self.body.borrow_mut() = None;
+            return Ok(());
+        }
+        match self.throw(raise(k::GENERATOR_EXIT, "")) {
+            Ok(None) => Ok(()),
+            Ok(Some(_)) => Err(raise(k::RUNTIME_ERROR, "generator ignored GeneratorExit")),
+            Err(e) => if e.is(k::GENERATOR_EXIT) || e.is(k::STOP_ITERATION) { Ok(()) } else { Err(e) },
+        }
+    }
+    fn result(&self) -> V {
+        self.result.replace(V::None)
+    }
+    fn is_generator(&self) -> bool {
+        true
+    }
+    fn address(&self) -> usize {
+        address(self)
+    }
+}
+
+// range()
+
+#[derive(Clone, Copy)]
+pub struct Range {
+    pub start: i64,
+    pub stop: i64,
+    pub step: i64,
+}
+
+impl Range {
+    pub fn new(start: i64, stop: i64, step: i64) -> R<Range> {
+        if step == 0 {
+            return Err(value_error("range() arg 3 must not be zero"));
+        }
+        Ok(Range { start, stop, step })
+    }
+
+    pub fn len(&self) -> i64 {
+        let (from, to, step) = (self.start as i128, self.stop as i128, self.step as i128);
+        let n = if step > 0 { (to - from + step - 1) / step } else { (from - to - step - 1) / -step };
+        if n > 0 { n as i64 } else { 0 }
+    }
+
+    pub fn get(&self, i: i64) -> R<i64> {
+        let len = self.len();
+        let at = if i < 0 { i + len } else { i };
+        if at < 0 || at >= len {
+            return Err(index_error("range object index out of range"));
+        }
+        Ok(self.start + at * self.step)
+    }
+
+    pub fn slice(&self, from: Option<i64>, to: Option<i64>, step: i64) -> R<Range> {
+        let (first, count) = slice_span(self.len() as usize, from, to, step)?;
+        let start = self.start + first * self.step;
+        let step = mul(self.step, step)?;
+        Ok(Range { start, stop: start + count * step, step })
+    }
+
+    pub fn contains(&self, v: i64) -> bool {
+        let inside = if self.step > 0 { v >= self.start && v < self.stop } else { v <= self.start && v > self.stop };
+        inside && (v as i128 - self.start as i128) % self.step as i128 == 0
+    }
+
+    #[inline]
+    pub fn iter(&self) -> Count {
+        Count { next: self.start, step: self.step, left: self.len() as u64 }
+    }
+
+    pub fn iter_back(&self) -> Count {
+        let n = self.len();
+        let last = if n == 0 { self.start } else { (self.start as i128 + (n - 1) as i128 * self.step as i128) as i64 };
+        Count { next: last, step: self.step.wrapping_neg(), left: n as u64 }
+    }
+}
+
+impl Value for Range {
+    fn to_v(&self) -> V {
+        V::Range(Rc::new(*self))
+    }
+    fn from_v(v: &V) -> R<Range> {
+        match v {
+            V::Range(r) => Ok(**r),
+            _ => Err(raise(k::SYSTEM_ERROR, "the compiled program expected a range")),
+        }
+    }
+    fn repr(&self, out: &mut String) -> R<()> {
+        out.push_str(&(if self.step == 1 {
+            format!("range({}, {})", self.start, self.stop)
+        } else {
+            format!("range({}, {}, {})", self.start, self.stop, self.step)
+        }));
+        Ok(())
+    }
+    fn equal(&self, other: &Range) -> R<bool> {
+        let n = self.len();
+        Ok(n == other.len() && (n == 0 || (self.start == other.start && (n == 1 || self.step == other.step))))
+    }
+    fn less(&self, _other: &Range) -> R<bool> {
+        Err(no_order("<", "range", "range"))
+    }
+    fn hash(&self) -> R<i64> {
+        let n = self.len();
+        let mut h = TupleHash::new();
+        h.add(hash_int(n));
+        h.add(if n == 0 { NONE_HASH } else { hash_int(self.start) });
+        h.add(if n < 2 { NONE_HASH } else { hash_int(self.step) });
+        Ok(h.end())
+    }
+    fn truth(&self) -> R<bool> {
+        Ok(self.len() > 0)
+    }
+}
+
+pub struct Count {
+    next: i64,
+    step: i64,
+    left: u64,
+}
+
+impl Steps for Count {
+    type Item = i64;
+    #[inline]
+    fn step(&mut self) -> R<Option<i64>> {
+        if self.left == 0 {
+            return Ok(None);
+        }
+        let i = self.next;
+        self.left -= 1;
+        self.next = i.wrapping_add(self.step);
+        Ok(Some(i))
+    }
+}
+
+pub struct Enumerate<I> {
+    items: I,
+    at: i64,
+}
+
+#[inline]
+pub fn enumerate<I: Steps>(items: I, from: i64) -> Enumerate<I> {
+    Enumerate { items, at: from }
+}
+
+impl<I: Steps> Steps for Enumerate<I> {
+    type Item = (i64, I::Item);
+    #[inline]
+    fn step(&mut self) -> R<Option<(i64, I::Item)>> {
+        match self.items.step()? {
+            Some(x) => {
+                let i = self.at;
+                self.at += 1;
+                Ok(Some((i, x)))
+            }
+            None => Ok(None),
+        }
+    }
+}
+
+pub struct Zip<A, B> {
+    left: A,
+    right: B,
+}
+
+#[inline]
+pub fn zip<A: Steps, B: Steps>(left: A, right: B) -> Zip<A, B> {
+    Zip { left, right }
+}
+
+impl<A: Steps, B: Steps> Steps for Zip<A, B> {
+    type Item = (A::Item, B::Item);
+    #[inline]
+    fn step(&mut self) -> R<Option<(A::Item, B::Item)>> {
+        let a = match self.left.step()? {
+            Some(a) => a,
+            None => return Ok(None),
+        };
+        match self.right.step()? {
+            Some(b) => Ok(Some((a, b))),
+            None => Ok(None),
+        }
+    }
+}
+
+pub struct Zip3<A, B, C> {
+    items: Zip<Zip<A, B>, C>,
+}
+
+pub fn zip3<A: Steps, B: Steps, C: Steps>(a: A, b: B, c: C) -> Zip3<A, B, C> {
+    Zip3 { items: zip(zip(a, b), c) }
+}
+
+impl<A: Steps, B: Steps, C: Steps> Steps for Zip3<A, B, C> {
+    type Item = (A::Item, B::Item, C::Item);
+    #[inline]
+    fn step(&mut self) -> R<Option<(A::Item, B::Item, C::Item)>> {
+        match self.items.step()? {
+            Some(((a, b), c)) => Ok(Some((a, b, c))),
+            None => Ok(None),
+        }
+    }
+}
+
+// The items of a tuple
+pub struct Tuples {
+    items: Rc<[V]>,
+    at: usize,
+}
+
+impl Steps for Tuples {
+    type Item = V;
+    fn step(&mut self) -> R<Option<V>> {
+        match self.items.get(self.at) {
+            Some(v) => {
+                self.at += 1;
+                Ok(Some(v.clone()))
+            }
+            None => Ok(None),
+        }
+    }
+}
+
+pub struct Bytes {
+    items: Rc<Vec<u8>>,
+    at: usize,
+}
+
+impl Steps for Bytes {
+    type Item = i64;
+    fn step(&mut self) -> R<Option<i64>> {
+        match self.items.get(self.at) {
+            Some(b) => {
+                self.at += 1;
+                Ok(Some(*b as i64))
+            }
+            None => Ok(None),
+        }
+    }
+}
+
+// The items of a dynamic value
+pub enum Each {
+    List(Items<V>),
+    Tuple(Tuples),
+    Range(Count),
+    Str(Chars),
+    Keys(Keys<V, V>),
+    Values(Values<V, V>),
+    Pairs(Pairs<V, V>),
+    Set(Members<V>),
+    Bytes(Bytes),
+    Iter(Iter<V>),
+    // An object with __next__
+    Object(V),
+    // An object with only __getitem__, and the next place
+    Sequence(V, i64),
+}
+
+impl Steps for Each {
+    type Item = V;
+    #[inline]
+    fn step(&mut self) -> R<Option<V>> {
+        match self {
+            Each::List(it) => it.step(),
+            Each::Tuple(it) => it.step(),
+            Each::Range(it) => match it.step()? {
+                Some(i) => Ok(Some(V::Int(i))),
+                None => Ok(None),
+            },
+            Each::Iter(it) => it.0.next(),
+            other => other.step_rare(),
+        }
+    }
+}
+
+impl Each {
+    fn step_rare(&mut self) -> R<Option<V>> {
+        match self {
+            Each::Str(it) => match it.step()? {
+                Some(s) => Ok(Some(V::Str(s))),
+                None => Ok(None),
+            },
+            Each::Keys(it) => it.step(),
+            Each::Values(it) => it.step(),
+            Each::Pairs(it) => match it.step()? {
+                Some((k, v)) => Ok(Some(tuple(vec![k, v]))),
+                None => Ok(None),
+            },
+            Each::Set(it) => it.step(),
+            Each::Bytes(it) => match it.step()? {
+                Some(b) => Ok(Some(V::Int(b))),
+                None => Ok(None),
+            },
+            Each::Object(v) => step_object(v),
+            Each::Sequence(v, at) => {
+                let i = *at;
+                *at += 1;
+                match getitem(v, &V::Int(i)) {
+                    Ok(x) => Ok(Some(x)),
+                    Err(e) => if e.is(k::INDEX_ERROR) || e.is(k::STOP_ITERATION) { Ok(None) } else { Err(e) },
+                }
+            }
+            _ => Ok(None),
+        }
+    }
+}
+
+fn step_object(v: &V) -> R<Option<V>> {
+    match call_special(v, n::__next__, &[]) {
+        Ok(Some(x)) => Ok(Some(x)),
+        Ok(None) => Err(type_error(&format!("'{}' object is not an iterator", type_name(v)))),
+        Err(e) => if e.is(k::STOP_ITERATION) { Ok(None) } else { Err(e) },
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn not_iterable(v: &V) -> Exc {
+    type_error(&format!("'{}' object is not iterable", type_name(v)))
+}
+
+pub fn each(v: &V) -> R<Each> {
+    Ok(match v {
+        V::List(l) => Each::List(l.iter()),
+        V::Tuple(t) => Each::Tuple(Tuples { items: t.clone(), at: 0 }),
+        V::Range(r) => Each::Range(r.iter()),
+        V::Iter(it) => Each::Iter(it.clone()),
+        V::Str(s) => Each::Str(s.iter()),
+        V::Dict(d) => Each::Keys(d.iter()),
+        V::Set(s) | V::Frozen(s) => Each::Set(s.iter()),
+        V::View(view) => match view.0 {
+            'k' => Each::Keys(view.1.iter()),
+            'v' => Each::Values(view.1.values()),
+            _ => Each::Pairs(view.1.items()),
+        },
+        V::Bytes(b) => Each::Bytes(Bytes { items: b.clone(), at: 0 }),
+        V::ByteArray(b) => Each::Bytes(Bytes { items: Rc::new(b.borrow().clone()), at: 0 }),
+        V::File(_) => Each::Object(v.clone()),
+        V::Inst(_) | V::Obj(_) | V::Class(_) => {
+            if let Some(it) = call_special(v, n::__iter__, &[])? {
+                return match &it {
+                    V::Inst(_) | V::Obj(_) => Ok(Each::Object(it)),
+                    V::Iter(_) => each(&it),
+                    _ => Err(type_error(&format!("iter() returned non-iterator of type '{}'", type_name(&it)))),
+                };
+            }
+            if let Some(base) = payload(v) {
+                if !matches!(base, V::None) {
+                    return each(&base);
+                }
+            }
+            if has_special(v, n::__getitem__) {
+                return Ok(Each::Sequence(v.clone(), 0));
+            }
+            return Err(not_iterable(v));
+        }
+        _ => return Err(not_iterable(v)),
+    })
+}
+
+// iter(v)
+pub fn iter(v: &V) -> R<V> {
+    match v {
+        V::Iter(_) | V::File(_) => Ok(v.clone()),
+        _ => match each(v)? {
+            Each::Object(it) => Ok(it),
+            Each::Iter(it) => Ok(V::Iter(it)),
+            other => Ok(V::Iter(Iter::new(other))),
+        },
+    }
+}
+
+// iter(f, stop)
+pub struct Until {
+    f: V,
+    stop: V,
+    done: bool,
+}
+
+impl Steps for Until {
+    type Item = V;
+    fn step(&mut self) -> R<Option<V>> {
+        if self.done {
+            return Ok(None);
+        }
+        let v = call(&self.f, &[], &[])?;
+        if eq(&v, &self.stop)? {
+            self.done = true;
+            return Ok(None);
+        }
+        Ok(Some(v))
+    }
+}
+
+pub fn iter_until(f: &V, stop: &V) -> V {
+    V::Iter(Iter::new(Until { f: f.clone(), stop: stop.clone(), done: false }))
+}
+
+// next(v), or None at the end
+pub fn next(v: &V) -> R<Option<V>> {
+    match v {
+        V::Iter(it) => it.0.next(),
+        V::File(f) => f.next_line(),
+        V::Inst(_) | V::Obj(_) => step_object(v),
+        _ => Err(type_error(&format!("'{}' object is not an iterator", type_name(v)))),
+    }
+}
+
+pub fn next_or_stop(v: &V) -> R<V> {
+    if let V::Inst(_) | V::Obj(_) = v {
+        return match call_special(v, n::__next__, &[])? {
+            Some(x) => Ok(x),
+            None => Err(type_error(&format!("'{}' object is not an iterator", type_name(v)))),
+        };
+    }
+    if let V::Iter(it) = v {
+        return it.take();
+    }
+    match next(v)? {
+        Some(x) => Ok(x),
+        None => Err(raise(k::STOP_ITERATION, "")),
+    }
+}
+
+// All items of a dynamic value
+pub fn collect(v: &V) -> R<Vec<V>> {
+    match v {
+        V::List(l) => Ok(l.0.borrow().clone()),
+        V::Tuple(t) => Ok(t.to_vec()),
+        V::Set(s) | V::Frozen(s) => Ok(s.items()),
+        V::Dict(d) => Ok(d.key_list()),
+        _ => gather(each(v)?),
+    }
+}
+
+pub fn gather<I: Steps>(items: I) -> R<Vec<I::Item>> {
+    let mut items = items;
+    let mut out = Vec::new();
+    while let Some(x) = items.step()? {
+        out.push(x);
+    }
+    Ok(out)
+}
+
+pub fn to_list<T: Value, I: Steps<Item = T>>(items: I) -> R<List<T>> {
+    Ok(List::of(gather(items)?))
+}
+
+pub fn to_set<T: Value, I: Steps<Item = T>>(items: I) -> R<Set<T>> {
+    let mut items = items;
+    let out = Set::new();
+    while let Some(x) = items.step()? {
+        out.add(x)?;
+    }
+    Ok(out)
+}
+
+pub fn to_dict<K: Value, W: Value, I: Steps<Item = (K, W)>>(items: I) -> R<Dict<K, W>> {
+    let mut items = items;
+    let out = Dict::new();
+    while let Some((k, v)) = items.step()? {
+        out.set(k, v)?;
+    }
+    Ok(out)
+}
+
+// Unpacks a dynamic value into `n` items.
+pub fn unpack(v: &V, n: usize) -> R<Vec<V>> {
+    let items = match v {
+        V::Tuple(t) => t.to_vec(),
+        V::List(l) => l.0.borrow().clone(),
+        _ => {
+            let mut it = match each(v) {
+                Ok(it) => it,
+                Err(e) => return Err(if e.is(k::TYPE_ERROR) {
+                    type_error(&format!("cannot unpack non-iterable {} object", type_name(v)))
+                } else {
+                    e
+                }),
+            };
+            let mut out = Vec::new();
+            while let Some(x) = it.step()? {
+                out.push(x);
+                if out.len() > n {
+                    return Err(value_error(&format!("too many values to unpack (expected {})", n)));
+                }
+            }
+            out
+        }
+    };
+    if items.len() > n {
+        return Err(value_error(&format!("too many values to unpack (expected {}, got {})", n, items.len())));
+    }
+    if items.len() < n {
+        return Err(value_error(&format!("not enough values to unpack (expected {}, got {})", n, items.len())));
+    }
+    Ok(items)
+}
+
+// `a, *b, c = items`: the items before the star, those that it takes as a list, and those after
+pub fn unpack_star<T: Value>(items: Vec<T>, before: usize, after: usize) -> R<(Vec<T>, List<T>, Vec<T>)> {
+    if items.len() < before + after {
+        return Err(value_error(&format!(
+            "not enough values to unpack (expected at least {}, got {})", before + after, items.len())));
+    }
+    let end = items.len() - after;
+    Ok((items[..before].to_vec(), List::of(items[before..end].to_vec()), items[end..].to_vec()))
+}
+
+// map(), filter(), zip() and enumerate() of dynamic values
+
+pub struct Mapped {
+    f: V,
+    items: Vec<Each>,
+}
+
+impl Steps for Mapped {
+    type Item = V;
+    fn step(&mut self) -> R<Option<V>> {
+        if self.items.len() == 1 {
+            return match self.items[0].step()? {
+                Some(x) => Ok(Some(call(&self.f, &[x], &[])?)),
+                None => Ok(None),
+            };
+        }
+        let mut args = Vec::with_capacity(self.items.len());
+        for it in self.items.iter_mut() {
+            match it.step()? {
+                Some(x) => args.push(x),
+                None => return Ok(None),
+            }
+        }
+        Ok(Some(call(&self.f, &args, &[])?))
+    }
+}
+
+pub fn map(f: &V, items: Vec<Each>) -> Iter<V> {
+    Iter::new(Mapped { f: f.clone(), items })
+}
+
+pub struct Filtered {
+    f: V,
+    items: Each,
+}
+
+impl Steps for Filtered {
+    type Item = V;
+    fn step(&mut self) -> R<Option<V>> {
+        while let Some(x) = self.items.step()? {
+            let keep = match &self.f {
+                V::None => truth(&x)?,
+                f => truth(&call(f, &[x.clone()], &[])?)?,
+            };
+            if keep {
+                return Ok(Some(x));
+            }
+        }
+        Ok(None)
+    }
+}
+
+pub fn filter(f: &V, items: Each) -> Iter<V> {
+    Iter::new(Filtered { f: f.clone(), items })
+}
+
+pub struct ZipAll {
+    items: Vec<Each>,
+    strict: bool,
+}
+
+impl Steps for ZipAll {
+    type Item = V;
+    fn step(&mut self) -> R<Option<V>> {
+        if self.items.is_empty() {
+            return Ok(None);
+        }
+        let mut out = Vec::with_capacity(self.items.len());
+        let mut ended = 0;
+        let count = self.items.len();
+        for it in self.items.iter_mut() {
+            match it.step()? {
+                Some(x) => out.push(x),
+                None => {
+                    ended += 1;
+                    if !self.strict {
+                        return Ok(None);
+                    }
+                }
+            }
+        }
+        if ended == count {
+            return Ok(None);
+        }
+        if ended > 0 {
+            return Err(value_error("zip() arguments have different lengths"));
+        }
+        Ok(Some(tuple(out)))
+    }
+}
+
+pub fn zip_all(items: Vec<Each>, strict: bool) -> Iter<V> {
+    Iter::new(ZipAll { items, strict })
+}
+
+pub struct Numbered(Enumerate<Each>);
+
+impl Steps for Numbered {
+    type Item = V;
+    fn step(&mut self) -> R<Option<V>> {
+        match self.0.step()? {
+            Some((i, x)) => Ok(Some(tuple(vec![V::Int(i), x]))),
+            None => Ok(None),
+        }
+    }
+}
+
+pub fn enumerate_v(items: Each, from: i64) -> Iter<V> {
+    Iter::new(Numbered(enumerate(items, from)))
+}
+
+pub fn reversed(v: &V) -> R<V> {
+    Ok(V::Iter(match v {
+        V::List(l) => Iter::new(l.iter_back()),
+        V::Range(r) => Iter::new(Each::Range(r.iter_back())),
+        V::Dict(d) => Iter::new(d.iter_back()),
+        V::Inst(_) | V::Obj(_) if has_special(v, n::__reversed__) => {
+            return match call_special(v, n::__reversed__, &[])? {
+                Some(out) => Ok(out),
+                None => Err(type_error("no __reversed__")),
+            };
+        }
+        V::Set(_) | V::Frozen(_) | V::Iter(_) => {
+            return Err(type_error(&format!("'{}' object is not reversible", type_name(v))));
+        }
+        V::Inst(_) | V::Obj(_) if matches!(payload(v), Some(V::None) | None) => {
+            let len = length(v)?;
+            let mut out = Vec::new();
+            let mut i = len;
+            while i > 0 {
+                i -= 1;
+                out.push(getitem(v, &V::Int(i))?);
+            }
+            Iter::new(List::of(out).iter())
+        }
+        _ => {
+            let mut items = collect(v)?;
+            items.reverse();
+            Iter::new(List::of(items).iter())
+        }
+    }))
+}

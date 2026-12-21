@@ -1,0 +1,1454 @@
+// The methods of the builtin types, for dynamic values.
+
+use crate::*;
+use std::rc::Rc;
+
+const OBJECT_NAMES: &[u32] = &[
+    n::__init__, n::__new__, n::__repr__, n::__str__, n::__eq__, n::__ne__, n::__lt__, n::__le__, n::__gt__, n::__ge__,
+    n::__hash__, n::__setattr__, n::__delattr__, n::__getattribute__, n::__format__, n::__init_subclass__, n::__dir__,
+    n::__reduce__, n::__reduce_ex__, n::__sizeof__,
+];
+const NUMBER_NAMES: &[u32] = &[
+    n::__add__, n::__radd__, n::__sub__, n::__rsub__, n::__mul__, n::__rmul__, n::__truediv__, n::__rtruediv__,
+    n::__floordiv__, n::__rfloordiv__, n::__mod__, n::__rmod__, n::__pow__, n::__rpow__, n::__divmod__, n::__rdivmod__,
+    n::__neg__, n::__pos__, n::__abs__, n::__bool__, n::__int__, n::__float__, n::__round__, n::__trunc__, n::__floor__,
+    n::__ceil__, n::conjugate, n::as_integer_ratio, n::is_integer,
+];
+const INT_NAMES: &[u32] = &[
+    n::__and__, n::__rand__, n::__or__, n::__ror__, n::__xor__, n::__rxor__, n::__lshift__, n::__rlshift__, n::__rshift__,
+    n::__rrshift__, n::__invert__, n::__index__, n::bit_length, n::bit_count, n::to_bytes, n::from_bytes,
+];
+const SEQUENCE_NAMES: &[u32] = &[
+    n::__len__, n::__getitem__, n::__contains__, n::__iter__, n::__add__, n::__mul__, n::__rmul__, n::count, n::index,
+];
+const STR_NAMES: &[u32] = &[
+    n::__mod__, n::capitalize, n::casefold, n::center, n::encode, n::endswith, n::expandtabs, n::find, n::format,
+    n::format_map, n::isalnum, n::isalpha, n::isascii, n::isdecimal, n::isdigit, n::isidentifier, n::islower,
+    n::isnumeric, n::isprintable, n::isspace, n::istitle, n::isupper, n::join, n::ljust, n::lower, n::lstrip,
+    n::maketrans, n::partition, n::removeprefix, n::removesuffix, n::replace, n::rfind, n::rindex, n::rjust,
+    n::rpartition, n::rsplit, n::rstrip, n::split, n::splitlines, n::startswith, n::strip, n::swapcase, n::title,
+    n::translate, n::upper, n::zfill,
+];
+const BYTES_NAMES: &[u32] = &[
+    n::center, n::endswith, n::find, n::isalnum, n::isalpha, n::isdigit, n::islower, n::isspace, n::isupper, n::join,
+    n::ljust, n::lower, n::lstrip, n::partition, n::replace, n::rfind, n::rindex, n::rjust, n::rpartition, n::rstrip,
+    n::split, n::splitlines, n::startswith, n::strip, n::title, n::translate, n::upper, n::zfill, n::decode, n::hex,
+    n::fromhex, n::removeprefix, n::removesuffix, n::rsplit, n::__mod__,
+];
+const LIST_NAMES: &[u32] = &[
+    n::__setitem__, n::__delitem__, n::__iadd__, n::__imul__, n::__reversed__, n::append, n::clear, n::copy, n::extend,
+    n::insert, n::pop, n::remove, n::reverse, n::sort,
+];
+const DICT_NAMES: &[u32] = &[
+    n::__len__, n::__getitem__, n::__contains__, n::__iter__, n::__setitem__, n::__delitem__, n::__or__, n::__ior__,
+    n::__reversed__, n::clear, n::copy, n::fromkeys, n::get, n::items, n::keys, n::pop, n::popitem, n::setdefault,
+    n::update, n::values,
+];
+const FROZEN_NAMES: &[u32] = &[
+    n::__len__, n::__contains__, n::__iter__, n::__and__, n::__or__, n::__sub__, n::__xor__, n::__rand__, n::__ror__,
+    n::__rsub__, n::__rxor__, n::copy, n::difference, n::intersection, n::isdisjoint, n::issubset, n::issuperset,
+    n::symmetric_difference, n::union,
+];
+const SET_NAMES: &[u32] = &[
+    n::__iand__, n::__ior__, n::__isub__, n::__ixor__, n::add, n::clear, n::difference_update, n::discard,
+    n::intersection_update, n::pop, n::remove, n::symmetric_difference_update, n::update,
+];
+const ITER_NAMES: &[u32] = &[n::__iter__, n::__next__];
+const GENERATOR_NAMES: &[u32] = &[n::__iter__, n::__next__, n::send, n::throw, n::close, n::__await__];
+const EXCEPTION_NAMES: &[u32] = &[n::with_traceback, n::add_note, n::__setstate__];
+const FILE_NAMES: &[u32] = &[
+    n::__iter__, n::__next__, n::__enter__, n::__exit__, n::read, n::readline, n::readlines, n::write, n::writelines,
+    n::flush, n::close, n::fileno, n::isatty, n::getvalue, n::tell, n::seek, n::truncate,
+];
+const PROPERTY_NAMES: &[u32] = &[n::getter, n::setter, n::deleter, n::__get__, n::__set__, n::__delete__];
+const TYPE_NAMES: &[u32] = &[n::__call__, n::__instancecheck__, n::__subclasscheck__, n::__prepare__, n::__or__];
+const VIEW_NAMES: &[u32] = &[
+    n::__len__, n::__contains__, n::__iter__, n::__and__, n::__or__, n::__sub__, n::__xor__, n::isdisjoint, n::__reversed__,
+];
+const NONE_NAMES: &[u32] = &[];
+
+fn names_of(id: u32) -> [&'static [u32]; 2] {
+    match id {
+        k::OBJECT => [OBJECT_NAMES, NONE_NAMES],
+        k::INT => [NUMBER_NAMES, INT_NAMES],
+        k::FLOAT | k::COMPLEX => [NUMBER_NAMES, &[n::hex, n::fromhex]],
+        k::STR => [SEQUENCE_NAMES, STR_NAMES],
+        k::BYTES => [SEQUENCE_NAMES, BYTES_NAMES],
+        k::BYTEARRAY => [BYTES_NAMES, LIST_NAMES],
+        k::LIST => [SEQUENCE_NAMES, LIST_NAMES],
+        k::TUPLE => [SEQUENCE_NAMES, NONE_NAMES],
+        k::RANGE => [SEQUENCE_NAMES, &[n::__reversed__]],
+        k::DICT => [DICT_NAMES, NONE_NAMES],
+        k::FROZENSET => [FROZEN_NAMES, NONE_NAMES],
+        k::SET => [FROZEN_NAMES, SET_NAMES],
+        k::ITERATOR => [ITER_NAMES, NONE_NAMES],
+        k::GENERATOR => [GENERATOR_NAMES, NONE_NAMES],
+        k::BASE_EXCEPTION => [EXCEPTION_NAMES, NONE_NAMES],
+        k::FILE => [FILE_NAMES, NONE_NAMES],
+        k::PROPERTY => [PROPERTY_NAMES, NONE_NAMES],
+        k::TYPE => [TYPE_NAMES, NONE_NAMES],
+        k::SLICE => [&[n::index], NONE_NAMES],
+        id if id >= k::DICT_KEYS && id < k::DICT_KEYS + 3 => [VIEW_NAMES, NONE_NAMES],
+        _ => [NONE_NAMES, NONE_NAMES],
+    }
+}
+
+pub fn builtin_names(id: u32) -> Vec<u32> {
+    if id >= BUILTIN_CLASSES.len() as u32 {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for list in names_of(id) {
+        out.extend_from_slice(list);
+    }
+    out
+}
+
+// A method of a builtin class, as a function that takes the object first
+pub fn builtin_class_attr(c: &Class, name: u32) -> Option<V> {
+    let id = c.id();
+    let known = names_of(id).iter().any(|list| list.contains(&name));
+    if !known {
+        if id == k::BYTEARRAY && SEQUENCE_NAMES.contains(&name) {
+            return builtin_function(k::BYTEARRAY, name);
+        }
+        return None;
+    }
+    builtin_function(id, name)
+}
+
+fn builtin_function(id: u32, name: u32) -> Option<V> {
+    let text = name_text(name);
+    let f = native(text.as_str(), Rc::new(move |args: &[V], kw: &[Kw]| {
+        if args.is_empty() && !is_static(id, name) {
+            return Err(type_error(&format!(
+                "unbound method {}.{}() needs an argument", builtin_class(id).name().as_str(), name_text(name).as_str())));
+        }
+        match builtin_method(id, name, args, kw)? {
+            Some(out) => Ok(out),
+            None => Err(no_attribute(builtin_class(id).name().as_str(), name_text(name).as_str())),
+        }
+    }));
+    Some(if name == n::__new__ || (id == k::STR && name == n::maketrans) {
+        V::Static(Rc::new(f))
+    } else if is_static(id, name) || name == n::__init_subclass__ || name == n::__prepare__ {
+        V::ClassMethod(Rc::new(f))
+    } else {
+        f
+    })
+}
+
+// Methods that belong to the class
+fn is_static(id: u32, name: u32) -> bool {
+    matches!((id, name), (k::DICT, n::fromkeys) | (k::INT, n::from_bytes) | (k::STR, n::maketrans) | (_, n::fromhex))
+}
+
+fn at<'a>(args: &'a [V], i: usize) -> R<&'a V> {
+    match args.get(i) {
+        Some(v) => Ok(v),
+        None => Err(type_error(&format!("expected at least {} argument{}, got {}", i + 1, if i == 0 { "" } else { "s" }, args.len()))),
+    }
+}
+
+fn text_at(args: &[V], i: usize) -> R<Str> {
+    let v = at(args, i)?;
+    match plain(v) {
+        V::Str(s) => Ok(s),
+        _ => Err(type_error(&format!("must be str, not {}", type_name(v)))),
+    }
+}
+
+fn text_or_none(args: &[V], i: usize) -> R<Option<Str>> {
+    match args.get(i) {
+        None | Some(V::None) => Ok(None),
+        Some(_) => Ok(Some(text_at(args, i)?)),
+    }
+}
+
+fn int_or(args: &[V], i: usize, default: i64) -> R<i64> {
+    match args.get(i) {
+        None => Ok(default),
+        Some(v) => to_index(v),
+    }
+}
+
+fn part(args: &[V], i: usize) -> R<Option<i64>> {
+    match args.get(i) {
+        None => Ok(None),
+        Some(v) => slice_part(v),
+    }
+}
+
+pub fn keyword(kw: &[Kw], name: &str) -> Option<V> {
+    match kw.iter().find(|(k, _)| k.is(name)) {
+        Some((_, v)) => Some(v.clone()),
+        None => None,
+    }
+}
+
+fn strs(items: List<Str>) -> V {
+    V::List(List::of(items.0.borrow().iter().map(|s| V::Str(s.clone())).collect()))
+}
+
+// Calls a method of the builtin class `id`. `all` starts with the object. None means that there is no such method.
+pub fn builtin_method(id: u32, name: u32, all: &[V], kw: &[Kw]) -> R<Option<V>> {
+    if is_static(id, name) {
+        // The class may come first, or an object of it.
+        let args = match all.get(0) {
+            Some(V::Class(_)) => &all[1..],
+            Some(V::Int(_) | V::Float(_) | V::Dict(_)) if name != n::maketrans && all.len() > 1 => &all[1..],
+            Some(V::Bytes(_)) if name == n::fromhex => &all[1..],
+            _ => all,
+        };
+        return Ok(Some(static_method(id, name, args, kw)?));
+    }
+    if let V::Class(c) = &all[0] {
+        if id == k::TYPE || (id == k::OBJECT && !matches!(name, n::__new__ | n::__init_subclass__)) {
+            return type_method(c, name, all, kw);
+        }
+    }
+    let me = plain(&all[0]);
+    let args = &all[1..];
+    match &me {
+        V::Str(s) => if let Some(out) = str_method(s, name, args, kw)? {
+            return Ok(Some(out));
+        },
+        V::List(l) => if let Some(out) = list_method(l, name, args, kw)? {
+            return Ok(Some(out));
+        },
+        V::Dict(d) => if let Some(out) = dict_method(&all[0], d, name, args, kw)? {
+            return Ok(Some(out));
+        },
+        V::Set(s) | V::Frozen(s) => if let Some(out) = set_method(&me, s, name, args)? {
+            return Ok(Some(out));
+        },
+        V::Tuple(items) => match name {
+            n::count => {
+                let mut count = 0;
+                for x in items.iter() {
+                    if eq(x, at(args, 0)?)? {
+                        count += 1;
+                    }
+                }
+                return Ok(Some(V::Int(count)));
+            }
+            n::index => {
+                let list = List::of(items.to_vec());
+                return match list.index(at(args, 0)?, part(args, 1)?, part(args, 2)?) {
+                    Ok(i) => Ok(Some(V::Int(i))),
+                    Err(e) => if e.is(k::VALUE_ERROR) { Err(value_error("tuple.index(x): x not in tuple")) } else { Err(e) },
+                };
+            }
+            _ => {}
+        },
+        V::Bytes(_) | V::ByteArray(_) => if let Some(out) = bytes_method(&me, name, args, kw)? {
+            return Ok(Some(out));
+        },
+        V::Iter(it) => match name {
+            n::__iter__ | n::__await__ => return Ok(Some(me.clone())),
+            n::__next__ => return Ok(Some(it.take()?)),
+            n::send | n::throw if it.0.is_generator() => {
+                let step = if name == n::send {
+                    it.0.send(at(args, 0)?.clone())?
+                } else {
+                    // throw(type, value) is the old way.
+                    let v = match (at(args, 0)?, args.get(1)) {
+                        (V::Class(c), Some(v)) if !matches!(v, V::None) => match v {
+                            V::Inst(_) => v.clone(),
+                            _ => construct(c, &[v.clone()], &[])?,
+                        },
+                        (v, _) => v.clone(),
+                    };
+                    it.0.throw(raise_value(&v))?
+                };
+                return match step {
+                    Some(v) => Ok(Some(v)),
+                    None => Err(match it.0.result() {
+                        V::None => raise(k::STOP_ITERATION, ""),
+                        v => raise_with(k::STOP_ITERATION, v),
+                    }),
+                };
+            }
+            n::close if it.0.is_generator() => {
+                it.0.close()?;
+                return Ok(Some(V::None));
+            }
+            _ => {}
+        },
+        V::File(f) => if let Some(out) = f.method(name, args)? {
+            return Ok(Some(out));
+        },
+        V::Range(r) => match name {
+            n::count => return Ok(Some(V::Int(contains(&me, at(args, 0)?)? as i64))),
+            n::index => {
+                let x = at(args, 0)?;
+                if !contains(&me, x)? {
+                    return Err(value_error(&format!("{} is not in range", repr(x)?.as_str())));
+                }
+                return Ok(Some(V::Int((to_index(x)? - r.start) / r.step)));
+            }
+            _ => {}
+        },
+        V::View(_) => if name == n::isdisjoint {
+            let other = at(args, 0)?;
+            for x in collect(&me)? {
+                if contains(other, &x)? {
+                    return Ok(Some(V::Bool(false)));
+                }
+            }
+            return Ok(Some(V::Bool(true)));
+        },
+        V::Slice(s) => if name_text(name).is("indices") {
+            let len = to_index(at(args, 0)?)?;
+            let step = match slice_part(&s.2)? {
+                Some(i) => i,
+                None => 1,
+            };
+            let (first, count) = slice_span(len as usize, slice_part(&s.0)?, slice_part(&s.1)?, step)?;
+            let last = if count > 0 { first + count * step } else { first };
+            let stop = if step > 0 && last > len { len } else if step < 0 && last < -1 { -1 } else { last };
+            return Ok(Some(tuple(vec![V::Int(first), V::Int(stop), V::Int(step)])));
+        },
+        V::Int(_) | V::Bool(_) | V::Big(_) | V::Float(_) | V::Complex(_) => {
+            if let Some(out) = number_method(&me, name, args, kw)? {
+                return Ok(Some(out));
+            }
+        }
+        V::Property(p) => {
+            let f = match args.get(0) {
+                Some(f) => f.clone(),
+                None => V::None,
+            };
+            match name {
+                n::getter => return Ok(Some(property(&f, &p.set, &p.del))),
+                n::setter => return Ok(Some(property(&p.get, &f, &p.del))),
+                n::deleter => return Ok(Some(property(&p.get, &p.set, &f))),
+                n::__get__ => return Ok(Some(if let V::None = f { me.clone() } else { call(&p.get, &[f], &[])? })),
+                n::__set__ => return Ok(Some(call(&p.set, args, &[])?)),
+                _ => {}
+            }
+        }
+        V::Inst(i) if i.class().is_builtin(k::BASE_EXCEPTION) => match name {
+            n::with_traceback => return Ok(Some(me.clone())),
+            n::add_note => {
+                if i.get(n::__notes__).is_none() {
+                    i.set(n::__notes__, V::List(List::new()));
+                }
+                if let Some(V::List(l)) = i.get(n::__notes__) {
+                    l.append(at(args, 0)?.clone());
+                }
+                return Ok(Some(V::None));
+            }
+            _ => {}
+        },
+        _ => {}
+    }
+    shared_method(&all[0], &me, name, args, kw)
+}
+
+pub fn property(get: &V, set: &V, del: &V) -> V {
+    V::Property(Rc::new(Property { get: get.clone(), set: set.clone(), del: del.clone() }))
+}
+
+fn type_method(c: &Class, name: u32, all: &[V], kw: &[Kw]) -> R<Option<V>> {
+    let args = &all[1..];
+    Ok(Some(match name {
+        n::__call__ => construct_plain(c, args, kw)?,
+        n::__new__ => type_new(c, at(args, 0)?, at(args, 1)?, at(args, 2)?, kw)?,
+        n::__init__ | n::__init_subclass__ => V::None,
+        n::__prepare__ => V::Dict(Dict::new()),
+        n::__instancecheck__ => V::Bool(is_instance(at(args, 0)?, c)),
+        n::__subclasscheck__ => match at(args, 0)? {
+            V::Class(other) => V::Bool(other.is_a(c)),
+            _ => return Err(type_error("issubclass() arg 1 must be a class")),
+        },
+        n::__or__ => binary(Op::Or, &all[0], at(args, 0)?)?,
+        n::__repr__ | n::__str__ => V::Str(repr(&all[0])?),
+        n::__hash__ => V::Int(Value::hash(c)?),
+        n::__eq__ => V::Bool(same(&all[0], at(args, 0)?)),
+        n::__ne__ => V::Bool(!same(&all[0], at(args, 0)?)),
+        n::__setattr__ => {
+            set_checked(&all[0], attr_name(at(args, 0)?)?, at(args, 1)?)?;
+            V::None
+        }
+        n::__delattr__ => {
+            delete_checked(&all[0], attr_name(at(args, 0)?)?)?;
+            V::None
+        }
+        n::__getattribute__ => getattr(&all[0], attr_name(at(args, 0)?)?)?,
+        _ => return Ok(None),
+    }))
+}
+
+pub fn attr_name(v: &V) -> R<u32> {
+    match plain(v) {
+        V::Str(s) => Ok(intern_str(&s)),
+        _ => Err(type_error(&format!("attribute name must be string, not '{}'", type_name(v)))),
+    }
+}
+
+// What all types have: the methods with underscores, on the builtin value `me` of the object `v`
+fn shared_method(v: &V, me: &V, name: u32, args: &[V], kw: &[Kw]) -> R<Option<V>> {
+    let object = matches!(me, V::Inst(_) | V::Obj(_));
+    let binary_op = |op: Op, back: bool| -> R<Option<V>> {
+        let other = plain(at(args, 0)?);
+        if object {
+            return Ok(Some(V::NotImplemented));
+        }
+        let out = if back { binary_builtin(op, &other, me)? } else { binary_builtin(op, me, &other)? };
+        Ok(Some(match out {
+            Some(v) => v,
+            None => V::NotImplemented,
+        }))
+    };
+    let order = |op: &str| -> R<Option<V>> {
+        let other = plain(at(args, 0)?);
+        if object {
+            return Ok(Some(V::NotImplemented));
+        }
+        Ok(Some(match compare(op, me, &other) {
+            Ok(b) => V::Bool(b),
+            Err(e) => if e.is(k::TYPE_ERROR) { V::NotImplemented } else { return Err(e) },
+        }))
+    };
+    Ok(Some(match name {
+        n::__init__ => {
+            builtin_init(v, args, kw, true)?;
+            V::None
+        }
+        n::__new__ => match v {
+            V::Class(c) => if c.is_program() { new_object(c, args, kw)? } else { construct_builtin(c.id(), args, kw)? },
+            _ => return Err(type_error("object.__new__(X): X is not a type object")),
+        },
+        n::__init_subclass__ => V::None,
+        n::__repr__ => {
+            let mut out = String::new();
+            repr_plain(v, &mut out)?;
+            V::Str(Str::from(out))
+        }
+        n::__str__ => {
+            let mut out = String::new();
+            show_plain(v, &mut out)?;
+            V::Str(Str::from(out))
+        }
+        n::__eq__ | n::__ne__ => {
+            let other = plain(at(args, 0)?);
+            let equal = if object { same(me, &other) } else { !matches!(other, V::Inst(_) | V::Obj(_)) && eq(me, &other)? };
+            if !equal && (object || class_id(me) != class_id(&other)) {
+                V::NotImplemented
+            } else {
+                V::Bool(equal == (name == n::__eq__))
+            }
+        }
+        n::__lt__ => return order("<"),
+        n::__le__ => return order("<="),
+        n::__gt__ => return order(">"),
+        n::__ge__ => return order(">="),
+        n::__hash__ => V::Int(if object {
+            let h = (identity(me) >> 4) as i64;
+            if h == -1 { -2 } else { h }
+        } else {
+            hash_v(me)?
+        }),
+        n::__setattr__ => {
+            set_checked(v, attr_name(at(args, 0)?)?, at(args, 1)?)?;
+            V::None
+        }
+        n::__delattr__ => {
+            delete_checked(v, attr_name(at(args, 0)?)?)?;
+            V::None
+        }
+        n::__getattribute__ => plain_getattr(v, attr_name(at(args, 0)?)?)?,
+        n::__format__ => {
+            let spec = text_at(args, 0)?;
+            if object {
+                if !spec.is_empty() {
+                    return Err(type_error(&format!("unsupported format string passed to {}.__format__", type_name(v))));
+                }
+                V::Str(str_of(v)?)
+            } else {
+                V::Str(format_v(me, spec.as_str())?)
+            }
+        }
+        n::__dir__ => dir(v)?,
+        n::__sizeof__ => V::Int(64),
+        n::__setstate__ => V::None,
+        n::__len__ if !object => V::Int(length(me)?),
+        n::__getitem__ if !object => match me {
+            V::Dict(d) if matches!(v, V::Inst(_)) => match d.find(at(args, 0)?)? {
+                Some(x) => x,
+                None => match call_special(v, n::__missing__, &[at(args, 0)?.clone()])? {
+                    Some(x) => x,
+                    None => return Err(no_key(at(args, 0)?)),
+                },
+            },
+            _ => getitem(me, at(args, 0)?)?,
+        },
+        n::__setitem__ if !object => {
+            setitem(me, at(args, 0)?, at(args, 1)?)?;
+            V::None
+        }
+        n::__delitem__ if !object => {
+            delitem(me, at(args, 0)?)?;
+            V::None
+        }
+        n::__contains__ if !object => V::Bool(contains(me, at(args, 0)?)?),
+        n::__iter__ if !object => iter(me)?,
+        n::__reversed__ if !object => reversed(me)?,
+        n::__bool__ if !object => V::Bool(truth(me)?),
+        n::__neg__ if !object => neg_v(me)?,
+        n::__pos__ if !object => pos_v(me)?,
+        n::__abs__ if !object => abs_v(me)?,
+        n::__invert__ if !object => invert_v(me)?,
+        n::__int__ | n::__trunc__ if !object => construct_builtin(k::INT, &[me.clone()], &[])?,
+        n::__index__ if matches!(me, V::Int(_) | V::Big(_) | V::Bool(_)) => pos_v(me)?,
+        n::__float__ if !object => V::Float(to_float(me)?),
+        n::__divmod__ if !object => divmod_v(me, at(args, 0)?)?,
+        n::__rdivmod__ if !object => divmod_v(at(args, 0)?, me)?,
+        n::__iadd__ | n::__imul__ | n::__iand__ | n::__ior__ | n::__isub__ | n::__ixor__ if !object => {
+            let op = match name {
+                n::__iadd__ => Op::Add,
+                n::__imul__ => Op::Mul,
+                n::__iand__ => Op::And,
+                n::__ior__ => Op::Or,
+                n::__isub__ => Op::Sub,
+                _ => Op::Xor,
+            };
+            let mut copy = me.clone();
+            in_place(op, &mut copy, at(args, 0)?)?;
+            v.clone()
+        }
+        n::__add__ => return binary_op(Op::Add, false),
+        n::__radd__ => return binary_op(Op::Add, true),
+        n::__sub__ => return binary_op(Op::Sub, false),
+        n::__rsub__ => return binary_op(Op::Sub, true),
+        n::__mul__ => return binary_op(Op::Mul, false),
+        n::__rmul__ => return binary_op(Op::Mul, true),
+        n::__truediv__ => return binary_op(Op::Div, false),
+        n::__rtruediv__ => return binary_op(Op::Div, true),
+        n::__floordiv__ => return binary_op(Op::FloorDiv, false),
+        n::__rfloordiv__ => return binary_op(Op::FloorDiv, true),
+        n::__mod__ => return binary_op(Op::Mod, false),
+        n::__rmod__ => return binary_op(Op::Mod, true),
+        n::__pow__ => return binary_op(Op::Pow, false),
+        n::__rpow__ => return binary_op(Op::Pow, true),
+        n::__and__ => return binary_op(Op::And, false),
+        n::__rand__ => return binary_op(Op::And, true),
+        n::__or__ => return binary_op(Op::Or, false),
+        n::__ror__ => return binary_op(Op::Or, true),
+        n::__xor__ => return binary_op(Op::Xor, false),
+        n::__rxor__ => return binary_op(Op::Xor, true),
+        n::__lshift__ => return binary_op(Op::Shl, false),
+        n::__rlshift__ => return binary_op(Op::Shl, true),
+        n::__rshift__ => return binary_op(Op::Shr, false),
+        n::__rrshift__ => return binary_op(Op::Shr, true),
+        _ => return Ok(None),
+    }))
+}
+
+// object.__getattribute__: the usual way, without the class's own hooks
+fn plain_getattr(v: &V, name: u32) -> R<V> {
+    if let V::Inst(i) = v {
+        if let Some(own) = i.get(name) {
+            return Ok(own);
+        }
+    }
+    let class = class_of(v);
+    getattr(&V::Super(Rc::new((class.clone(), v.clone()))), name).or_else(|_| match class.own(name) {
+        Some(f) => match &f {
+            V::Func(_) => Ok(V::Bound(Rc::new((f.clone(), v.clone())))),
+            V::Property(p) => call(&p.get, &[v.clone()], &[]),
+            _ => Ok(f),
+        },
+        None => Err(no_attribute(&type_name(v), name_text(name).as_str())),
+    })
+}
+
+fn static_method(id: u32, name: u32, args: &[V], kw: &[Kw]) -> R<V> {
+    match (id, name) {
+        (k::DICT, _) => {
+            let default = match args.get(1) {
+                Some(v) => v.clone(),
+                None => V::None,
+            };
+            let out = Dict::new();
+            for x in collect(at(args, 0)?)? {
+                out.set(x, default.clone())?;
+            }
+            Ok(V::Dict(out))
+        }
+        (k::INT, _) => {
+            let mut bytes = match at(args, 0)? {
+                v @ (V::Bytes(_) | V::ByteArray(_)) => bytes_of(v)?,
+                v => {
+                    let mut out = Vec::new();
+                    for x in collect(v)? {
+                        out.push(to_index(&x)? as u8);
+                    }
+                    out
+                }
+            };
+            let order = match args.get(1) {
+                Some(v) => str_of(v)?,
+                None => match keyword(kw, "byteorder") {
+                    Some(v) => str_of(&v)?,
+                    None => Str::new("big"),
+                },
+            };
+            if order.is("big") {
+                bytes.reverse();
+            }
+            let signed = match keyword(kw, "signed") {
+                Some(v) => truth(&v)?,
+                None => false,
+            };
+            Ok(Big::from_bytes(&bytes, signed).into_v())
+        }
+        (k::STR, _) => {
+            let out = Dict::new();
+            if args.len() == 1 {
+                if let V::Dict(d) = &args[0] {
+                    for (key, v) in d.pairs() {
+                        out.set(match &key {
+                            V::Str(s) => V::Int(s.ord()?),
+                            _ => key.clone(),
+                        }, v)?;
+                    }
+                }
+                return Ok(V::Dict(out));
+            }
+            let (from, to) = (text_at(args, 0)?, text_at(args, 1)?);
+            if from.len() != to.len() {
+                return Err(value_error("the first two maketrans arguments must have equal length"));
+            }
+            let to: Vec<char> = to.as_str().chars().collect();
+            let mut i = 0;
+            for c in from.as_str().chars() {
+                out.set(V::Int(c as i64), V::Int(to[i] as i64))?;
+                i += 1;
+            }
+            if args.len() > 2 {
+                for c in text_at(args, 2)?.as_str().chars() {
+                    out.set(V::Int(c as i64), V::None)?;
+                }
+            }
+            Ok(V::Dict(out))
+        }
+        (k::FLOAT, _) => parse_hex_float(text_at(args, 0)?.as_str()),
+        _ => {
+            let text = text_at(args, 0)?;
+            let mut out = Vec::new();
+            let mut high = None;
+            for c in text.as_str().chars() {
+                if is_space(c) && high.is_none() {
+                    continue;
+                }
+                match (c.to_digit(16), high) {
+                    (Some(d), None) => high = Some(d),
+                    (Some(d), Some(h)) => {
+                        out.push((h * 16 + d) as u8);
+                        high = None;
+                    }
+                    _ => return Err(value_error("non-hexadecimal number found in fromhex() arg")),
+                }
+            }
+            if high.is_some() {
+                return Err(value_error("non-hexadecimal number found in fromhex() arg"));
+            }
+            Ok(if id == k::BYTEARRAY { V::ByteArray(Rc::new(std::cell::RefCell::new(out))) } else { V::Bytes(Rc::new(out)) })
+        }
+    }
+}
+
+fn parse_hex_float(text: &str) -> R<V> {
+    let bad = || value_error("invalid hexadecimal floating-point string");
+    let text = text.trim().to_lowercase();
+    let (negative, rest) = match text.strip_prefix('-') {
+        Some(r) => (true, r),
+        None => (false, text.trim_start_matches('+')),
+    };
+    let rest = rest.trim_start_matches("0x");
+    let mut parts = rest.split('p');
+    let digits = match parts.next() {
+        Some(d) => d,
+        None => return Err(bad()),
+    };
+    let mut e = match parts.next() {
+        Some(e) => match e.parse::<i64>() {
+            Ok(e) => e,
+            Err(_) => return Err(bad()),
+        },
+        None => 0,
+    };
+    let mut out = 0.0;
+    let mut after = false;
+    for c in digits.chars() {
+        if c == '.' {
+            after = true;
+            continue;
+        }
+        match c.to_digit(16) {
+            Some(d) => out = out * 16.0 + d as f64,
+            None => return Err(bad()),
+        }
+        if after {
+            e -= 4;
+        }
+    }
+    Ok(V::Float(ldexp(if negative { -out } else { out }, e)?))
+}
+
+fn number_method(v: &V, name: u32, args: &[V], kw: &[Kw]) -> R<Option<V>> {
+    let whole = matches!(v, V::Int(_) | V::Bool(_) | V::Big(_));
+    Ok(Some(match name {
+        n::conjugate => match v {
+            V::Complex(c) => complex(c.0, -c.1),
+            _ => pos_v(v)?,
+        },
+        n::is_integer => match v {
+            V::Float(x) => V::Bool(is_finite(*x) && *x == x.floor()),
+            _ => V::Bool(true),
+        },
+        n::as_integer_ratio => match v {
+            V::Float(x) => {
+                if !is_finite(*x) {
+                    return Err(if *x != *x {
+                        value_error("cannot convert NaN to integer ratio")
+                    } else {
+                        raise(k::OVERFLOW_ERROR, "cannot convert Infinity to integer ratio")
+                    });
+                }
+                let (mut m, mut e) = frexp(*x);
+                while m != m.floor() {
+                    m *= 2.0;
+                    e -= 1;
+                }
+                let top = Big::from_f64(m);
+                let one = Big::from_i64(1);
+                if e >= 0 {
+                    tuple(vec![top.shl(e as usize).into_v(), V::Int(1)])
+                } else {
+                    tuple(vec![top.into_v(), one.shl((-e) as usize).into_v()])
+                }
+            }
+            _ => tuple(vec![pos_v(v)?, V::Int(1)]),
+        },
+        n::hex if matches!(v, V::Float(_)) => {
+            let x = to_float(v)?;
+            if !is_finite(x) {
+                return Ok(Some(V::Str(Str::from(float_text(x)))));
+            }
+            let bits = x.abs().to_bits();
+            let e = (bits >> 52) as i64;
+            let sign = if x < 0.0 || (x == 0.0 && x.to_bits() != 0) { "-" } else { "" };
+            let text = if bits == 0 {
+                format!("{}0x0.0p+0", sign)
+            } else {
+                let power = if e == 0 { -1022 } else { e - 1023 };
+                format!("{}0x{}.{:013x}p{}{}", sign, if e == 0 { 0 } else { 1 }, bits & ((1 << 52) - 1),
+                    if power < 0 { "-" } else { "+" }, power.abs())
+            };
+            V::Str(Str::from(text))
+        }
+        n::bit_length if whole => V::Int(big_of(v)?.bit_length() as i64),
+        n::bit_count if whole => V::Int(big_of(v)?.bit_count()),
+        n::to_bytes if whole => {
+            let count = match args.get(0) {
+                Some(v) => to_index(v)?,
+                None => match keyword(kw, "length") {
+                    Some(v) => to_index(&v)?,
+                    None => 1,
+                },
+            };
+            let order = match args.get(1) {
+                Some(v) => str_of(v)?,
+                None => match keyword(kw, "byteorder") {
+                    Some(v) => str_of(&v)?,
+                    None => Str::new("big"),
+                },
+            };
+            let signed = match keyword(kw, "signed") {
+                Some(v) => truth(&v)?,
+                None => false,
+            };
+            let big = big_of(v)?;
+            if big.is_negative() && !signed {
+                return Err(raise(k::OVERFLOW_ERROR, "can't convert negative int to unsigned"));
+            }
+            let bits = if big.is_negative() { big.add(&Big::from_i64(1)).bit_length() } else { big.bit_length() };
+            if bits as i64 + signed as i64 > count * 8 {
+                return Err(raise(k::OVERFLOW_ERROR, "int too big to convert"));
+            }
+            let mut out = big.bytes(count as usize);
+            if order.is("big") {
+                out.reverse();
+            }
+            V::Bytes(Rc::new(out))
+        }
+        n::__round__ => round_v(v, args.get(0))?,
+        n::__floor__ | n::__ceil__ | n::__trunc__ => match v {
+            V::Float(x) => float_int_v(match name {
+                n::__floor__ => x.floor(),
+                n::__ceil__ => x.ceil(),
+                _ => *x,
+            })?,
+            _ => pos_v(v)?,
+        },
+        _ => return Ok(None),
+    }))
+}
+
+pub fn round_v(v: &V, digits: Option<&V>) -> R<V> {
+    let digits = match digits {
+        None | Some(V::None) => None,
+        Some(d) => Some(to_index(d)?),
+    };
+    match (v, digits) {
+        (V::Float(x), None) => float_int_v(if is_finite(*x) { half_even(*x) } else { *x }),
+        (V::Float(x), Some(d)) => Ok(V::Float(round_to(*x, d)?)),
+        (V::Int(i), Some(d)) => Ok(V::Int(round_int(*i, d)?)),
+        (V::Int(_) | V::Bool(_), _) => pos_v(v),
+        (V::Big(b), Some(d)) if d < 0 => {
+            let unit = Big::from_i64(10).power((-d) as u64);
+            let (q, r) = b.divmod(&unit);
+            let twice = r.add(&r);
+            let up = match twice.compare(&unit) {
+                std::cmp::Ordering::Greater => true,
+                std::cmp::Ordering::Equal => !q.bits(&Big::from_i64(1), '&').is_zero(),
+                std::cmp::Ordering::Less => false,
+            };
+            Ok((if up { q.add(&Big::from_i64(1)) } else { q }).mul(&unit).into_v())
+        }
+        (V::Big(_), _) => Ok(v.clone()),
+        _ => {
+            let args: Vec<V> = digits.iter().map(|d| V::Int(*d)).collect();
+            match call_special(v, n::__round__, &args)? {
+                Some(out) => Ok(out),
+                None => match (v, plain(v)) {
+                    (V::Inst(_), base) if !matches!(base, V::Inst(_)) => round_v(&base, args.get(0)),
+                    _ => Err(type_error(&format!("type {} doesn't define __round__ method", type_name(v)))),
+                },
+            }
+        }
+    }
+}
+
+fn starts(s: &Str, args: &[V], ends: bool) -> R<V> {
+    let (from, to) = (part(args, 1)?, part(args, 2)?);
+    let one = |p: &V| -> R<bool> {
+        match plain(p) {
+            V::Str(p) => Ok(if ends { s.ends(&p, from, to) } else { s.starts(&p, from, to) }),
+            _ => Err(type_error(&format!(
+                "{} first arg must be str or a tuple of str, not {}", if ends { "endswith" } else { "startswith" }, type_name(p)))),
+        }
+    };
+    if let V::Tuple(items) = at(args, 0)? {
+        for p in items.iter() {
+            if one(p)? {
+                return Ok(V::Bool(true));
+            }
+        }
+        return Ok(V::Bool(false));
+    }
+    Ok(V::Bool(one(at(args, 0)?)?))
+}
+
+fn str_method(s: &Str, name: u32, args: &[V], kw: &[Kw]) -> R<Option<V>> {
+    let text = |s: Str| -> R<Option<V>> { Ok(Some(V::Str(s))) };
+    let is = |b: bool| -> R<Option<V>> { Ok(Some(V::Bool(b))) };
+    match name {
+        n::join => {
+            let items = collect(at(args, 0)?)?;
+            text(join(s, &items)?)
+        }
+        n::split | n::rsplit => {
+            let sep = match args.get(0) {
+                Some(_) => text_or_none(args, 0)?,
+                None => match keyword(kw, "sep") {
+                    Some(V::Str(s)) => Some(s),
+                    _ => None,
+                },
+            };
+            let max = match args.get(1) {
+                Some(v) => to_index(v)?,
+                None => match keyword(kw, "maxsplit") {
+                    Some(v) => to_index(&v)?,
+                    None => -1,
+                },
+            };
+            Ok(Some(strs(if name == n::split { s.split(sep.as_ref(), max)? } else { s.rsplit(sep.as_ref(), max)? })))
+        }
+        n::strip => text(s.strip(text_or_none(args, 0)?.as_ref(), true, true)),
+        n::lstrip => text(s.strip(text_or_none(args, 0)?.as_ref(), true, false)),
+        n::rstrip => text(s.strip(text_or_none(args, 0)?.as_ref(), false, true)),
+        n::startswith => Ok(Some(starts(s, args, false)?)),
+        n::endswith => Ok(Some(starts(s, args, true)?)),
+        n::replace => {
+            let count = match args.get(2) {
+                Some(v) => to_index(v)?,
+                None => match keyword(kw, "count") {
+                    Some(v) => to_index(&v)?,
+                    None => -1,
+                },
+            };
+            text(s.replace(&text_at(args, 0)?, &text_at(args, 1)?, count))
+        }
+        n::find => Ok(Some(V::Int(s.find(&text_at(args, 0)?, part(args, 1)?, part(args, 2)?)))),
+        n::rfind => Ok(Some(V::Int(s.rfind(&text_at(args, 0)?, part(args, 1)?, part(args, 2)?)))),
+        n::index => Ok(Some(V::Int(s.index(&text_at(args, 0)?, part(args, 1)?, part(args, 2)?)?))),
+        n::rindex => Ok(Some(V::Int(s.rindex(&text_at(args, 0)?, part(args, 1)?, part(args, 2)?)?))),
+        n::count => Ok(Some(V::Int(s.count(&text_at(args, 0)?, part(args, 1)?, part(args, 2)?)))),
+        n::format => text(format_text(s.as_str(), args, kw)?),
+        n::format_map => {
+            let mut named = Vec::new();
+            match plain(at(args, 0)?) {
+                V::Dict(d) => for (key, v) in d.pairs() {
+                    if let V::Str(s) = key {
+                        named.push((s, v));
+                    }
+                },
+                _ => return Err(type_error("format_map() argument must be a dict")),
+            }
+            text(format_text(s.as_str(), &[], &named)?)
+        }
+        n::upper => text(s.upper()),
+        n::lower => text(s.lower()),
+        n::casefold => text(s.casefold()),
+        n::swapcase => text(s.swapcase()),
+        n::capitalize => text(s.capitalize()),
+        n::title => text(s.title()),
+        n::center | n::ljust | n::rjust => {
+            let fill = text_or_none(args, 1)?;
+            text(s.pad(to_index(at(args, 0)?)?, fill.as_ref(), if name == n::center { '^' } else if name == n::ljust { '<' } else { '>' })?)
+        }
+        n::zfill => text(s.zfill(to_index(at(args, 0)?)?)),
+        n::expandtabs => text(s.expandtabs(match keyword(kw, "tabsize") {
+            Some(v) => to_index(&v)?,
+            None => int_or(args, 0, 8)?,
+        })),
+        n::splitlines => Ok(Some(strs(s.splitlines(match args.get(0) {
+            Some(v) => truth(v)?,
+            None => match keyword(kw, "keepends") {
+                Some(v) => truth(&v)?,
+                None => false,
+            },
+        })))),
+        n::partition => Ok(Some(s.partition(&text_at(args, 0)?, false)?.to_v())),
+        n::rpartition => Ok(Some(s.partition(&text_at(args, 0)?, true)?.to_v())),
+        n::removeprefix => text(s.removeprefix(&text_at(args, 0)?)),
+        n::removesuffix => text(s.removesuffix(&text_at(args, 0)?)),
+        n::isdigit => is(s.all_are(is_digit)),
+        n::isdecimal => is(s.all_are(|c| c.is_ascii_digit() || (c as u32 > 127 && c.is_numeric() && decimal_digit(c)))),
+        n::isnumeric => is(s.all_are(|c| c.is_numeric())),
+        n::isalpha => is(s.all_are(|c| c.is_alphabetic())),
+        n::isalnum => is(s.all_are(|c| c.is_alphanumeric())),
+        n::isspace => is(s.all_are(is_space)),
+        n::isprintable => is(s.is_empty() || s.all_are(is_printable)),
+        n::isascii => is(s.is_ascii()),
+        n::isupper => is(s.is_case(true)),
+        n::islower => is(s.is_case(false)),
+        n::istitle => is(s.istitle()),
+        n::isidentifier => is(s.isidentifier()),
+        n::encode => {
+            let encoding = match args.get(0) {
+                Some(v) => str_of(v)?,
+                None => match keyword(kw, "encoding") {
+                    Some(v) => str_of(&v)?,
+                    None => Str::new("utf-8"),
+                },
+            };
+            let errors = match args.get(1) {
+                Some(v) => str_of(v)?,
+                None => match keyword(kw, "errors") {
+                    Some(v) => str_of(&v)?,
+                    None => Str::new("strict"),
+                },
+            };
+            Ok(Some(V::Bytes(Rc::new(encode(s, encoding.as_str(), errors.as_str())?))))
+        }
+        n::translate => {
+            let table = at(args, 0)?;
+            let mut out = String::new();
+            for c in s.as_str().chars() {
+                let found = match table {
+                    V::Dict(d) => d.find(&V::Int(c as i64))?,
+                    _ => match getitem(table, &V::Int(c as i64)) {
+                        Ok(v) => Some(v),
+                        Err(e) => if e.is(k::LOOKUP_ERROR) { None } else { return Err(e) },
+                    },
+                };
+                match found {
+                    None => out.push(c),
+                    Some(V::None) => {}
+                    Some(V::Str(s)) => out.push_str(s.as_str()),
+                    Some(v) => out.push_str(chr(to_index(&v)?)?.as_str()),
+                }
+            }
+            text(Str::from(out))
+        }
+        _ => Ok(None),
+    }
+}
+
+fn is_digit(c: char) -> bool {
+    c.is_ascii_digit() || matches!(c, '²' | '³' | '¹' | '⁰'..='⁹' | '₀'..='₉') || (c as u32 > 127 && c.is_numeric() && decimal_digit(c))
+}
+
+// Whether a character is a digit of another script, which come in tens
+fn decimal_digit(c: char) -> bool {
+    let code = c as u32;
+    matches!(code, 0x660..=0x669 | 0x6f0..=0x6f9 | 0x7c0..=0x7c9 | 0x966..=0x96f | 0x9e6..=0x9ef | 0xa66..=0xa6f | 0xe50..=0xe59
+        | 0xff10..=0xff19 | 0x1d7ce..=0x1d7ff)
+}
+
+pub fn join(sep: &Str, items: &Vec<V>) -> R<Str> {
+    let mut out = String::new();
+    let mut i = 0;
+    for x in items.iter() {
+        if i > 0 {
+            out.push_str(sep.as_str());
+        }
+        match x {
+            V::Str(s) => out.push_str(s.as_str()),
+            _ => match plain(x) {
+                V::Str(s) => out.push_str(s.as_str()),
+                _ => return Err(type_error(&format!("sequence item {}: expected str instance, {} found", i, type_name(x)))),
+            },
+        }
+        i += 1;
+    }
+    Ok(Str::from(out))
+}
+
+pub fn sort_v(l: &List<V>, kw: &[Kw]) -> R<()> {
+    let reverse = match keyword(kw, "reverse") {
+        Some(v) => truth(&v)?,
+        None => false,
+    };
+    match keyword(kw, "key") {
+        Some(V::None) | None => sort_plain(l, reverse),
+        Some(f) => {
+            // Keys that are all of one simple type sort faster.
+            l.sort_by(|x| call(&f, &[x.clone()], &[]), reverse)
+        }
+    }
+}
+
+fn sort_plain(l: &List<V>, reverse: bool) -> R<()> {
+    if l.0.borrow().iter().all(|v| matches!(v, V::Int(_))) {
+        let mut ints: Vec<i64> = Vec::with_capacity(l.0.borrow().len());
+        for v in l.0.borrow().iter() {
+            if let V::Int(i) = v {
+                ints.push(*i);
+            }
+        }
+        ints.sort_unstable();
+        if reverse {
+            ints.reverse();
+        }
+        *l.0.borrow_mut() = ints.iter().map(|i| V::Int(*i)).collect();
+        return Ok(());
+    }
+    l.sort(reverse)
+}
+
+fn list_method(l: &List<V>, name: u32, args: &[V], kw: &[Kw]) -> R<Option<V>> {
+    match name {
+        n::append => l.append(at(args, 0)?.clone()),
+        n::pop => return Ok(Some(match args.get(0) {
+            Some(i) => l.pop_at(to_index(i)?)?,
+            None => l.pop()?,
+        })),
+        n::extend => {
+            let more = collect(at(args, 0)?)?;
+            l.0.borrow_mut().extend(more);
+        }
+        n::insert => l.insert(to_index(at(args, 0)?)?, at(args, 1)?.clone()),
+        n::remove => l.remove(at(args, 0)?)?,
+        n::index => return Ok(Some(V::Int(l.index(at(args, 0)?, part(args, 1)?, part(args, 2)?)?))),
+        n::count => return Ok(Some(V::Int(l.count(at(args, 0)?)?))),
+        n::sort => sort_v(l, kw)?,
+        n::reverse => l.reverse(),
+        n::clear => l.clear(),
+        n::copy => return Ok(Some(V::List(l.copy()))),
+        _ => return Ok(None),
+    }
+    Ok(Some(V::None))
+}
+
+// dict.update(), also for dict(...)
+pub fn update_dict(d: &Dict<V, V>, args: &[V], kw: &[Kw]) -> R<()> {
+    if let Some(v) = args.get(0) {
+        match plain(v) {
+            V::Dict(other) => if !other.same(d) {
+                d.update(&other)?;
+            },
+            _ => {
+                let has_keys = match v {
+                    V::Inst(_) | V::Obj(_) | V::Module(_) => hasattr(v, n::keys)?,
+                    _ => false,
+                };
+                if has_keys {
+                    for key in collect(&call_method(n::keys, &[v.clone()], &[])?)? {
+                        let x = getitem(v, &key)?;
+                        d.set(key, x)?;
+                    }
+                } else {
+                    let mut items = each(v)?;
+                    let mut i = 0;
+                    while let Some(x) = items.step()? {
+                        let pair = match &x {
+                            V::Tuple(_) | V::List(_) | V::Str(_) | V::Inst(_) => collect(&x)?,
+                            _ => return Err(type_error(&format!("cannot convert dictionary update sequence element #{} to a sequence", i))),
+                        };
+                        if pair.len() != 2 {
+                            return Err(value_error(&format!(
+                                "dictionary update sequence element #{} has length {}; 2 is required", i, pair.len())));
+                        }
+                        d.set(pair[0].clone(), pair[1].clone())?;
+                        i += 1;
+                    }
+                }
+            }
+        }
+    }
+    for (name, v) in kw.iter() {
+        d.set(V::Str(name.clone()), v.clone())?;
+    }
+    Ok(())
+}
+
+fn dict_method(v: &V, d: &Dict<V, V>, name: u32, args: &[V], kw: &[Kw]) -> R<Option<V>> {
+    let default = |i: usize| match args.get(i) {
+        Some(v) => v.clone(),
+        None => V::None,
+    };
+    let _ = v;
+    Ok(Some(match name {
+        n::get => match d.find(at(args, 0)?)? {
+            Some(v) => v,
+            None => default(1),
+        },
+        n::keys => V::View(Rc::new(('k', d.clone()))),
+        n::values => V::View(Rc::new(('v', d.clone()))),
+        n::items => V::View(Rc::new(('i', d.clone()))),
+        n::pop => match d.take(at(args, 0)?)? {
+            Some(v) => v,
+            None => match args.get(1) {
+                Some(v) => v.clone(),
+                None => return Err(no_key(&args[0])),
+            },
+        },
+        n::setdefault => d.set_default(at(args, 0)?.clone(), default(1))?,
+        n::update => {
+            update_dict(d, args, kw)?;
+            V::None
+        }
+        n::popitem => {
+            let (k, v) = d.popitem(true)?;
+            tuple(vec![k, v])
+        }
+        n::clear => {
+            d.clear();
+            V::None
+        }
+        n::copy => V::Dict(d.copy()),
+        _ => match name_text(name).as_str() {
+            "move_to_end" => {
+                let last = match args.get(1) {
+                    Some(v) => truth(v)?,
+                    None => match keyword(kw, "last") {
+                        Some(v) => truth(&v)?,
+                        None => true,
+                    },
+                };
+                d.move_to_end(at(args, 0)?, last)?;
+                V::None
+            }
+            "popfirst" => {
+                let (k, v) = d.popitem(false)?;
+                tuple(vec![k, v])
+            }
+            _ => return Ok(None),
+        },
+    }))
+}
+
+pub fn as_set(v: &V) -> R<Set<V>> {
+    match plain(v) {
+        V::Set(s) | V::Frozen(s) => Ok(s),
+        _ => to_set(each(v)?),
+    }
+}
+
+fn set_method(me: &V, s: &Set<V>, name: u32, args: &[V]) -> R<Option<V>> {
+    let like = |out: Set<V>| if let V::Frozen(_) = me { V::Frozen(out) } else { V::Set(out) };
+    let frozen = |v: &V| match v {
+        V::Set(inner) => V::Frozen(inner.clone()),
+        _ => v.clone(),
+    };
+    match name {
+        n::add => s.add(at(args, 0)?.clone())?,
+        n::remove => s.remove(&frozen(at(args, 0)?))?,
+        n::discard => {
+            s.discard(&frozen(at(args, 0)?))?;
+        }
+        n::pop => return Ok(Some(s.pop()?)),
+        n::clear => s.clear(),
+        n::copy => return Ok(Some(if let V::Frozen(_) = me { me.clone() } else { V::Set(s.copy()?) })),
+        n::update => for v in args.iter() {
+            match plain(v) {
+                V::Set(other) | V::Frozen(other) => s.update(&other)?,
+                _ => {
+                    let mut items = each(v)?;
+                    while let Some(x) = items.step()? {
+                        s.add(x)?;
+                    }
+                }
+            }
+        },
+        n::union => {
+            let out = s.copy()?;
+            for v in args.iter() {
+                out.update(&as_set(v)?)?;
+            }
+            return Ok(Some(like(out)));
+        }
+        n::intersection | n::intersection_update => {
+            let mut out = s.copy()?;
+            for v in args.iter() {
+                out = out.intersection(&as_set(v)?)?;
+            }
+            if name == n::intersection {
+                return Ok(Some(like(out)));
+            }
+            s.take_over(&out);
+        }
+        n::difference | n::difference_update => {
+            let mut out = s.copy()?;
+            for v in args.iter() {
+                out = out.difference(&as_set(v)?)?;
+            }
+            if name == n::difference {
+                return Ok(Some(like(out)));
+            }
+            s.take_over(&out);
+        }
+        n::symmetric_difference => return Ok(Some(like(s.symmetric_difference(&as_set(at(args, 0)?)?)?))),
+        n::symmetric_difference_update => s.symmetric_update(&as_set(at(args, 0)?)?)?,
+        n::issubset => return Ok(Some(V::Bool(s.is_subset(&as_set(at(args, 0)?)?)?))),
+        n::issuperset => return Ok(Some(V::Bool(as_set(at(args, 0)?)?.is_subset(s)?))),
+        n::isdisjoint => return Ok(Some(V::Bool(s.is_disjoint(&as_set(at(args, 0)?)?)?))),
+        _ => return Ok(None),
+    }
+    Ok(Some(V::None))
+}
+
+fn bytes_method(me: &V, name: u32, args: &[V], kw: &[Kw]) -> R<Option<V>> {
+    if let V::ByteArray(b) = me {
+        match name {
+            n::append => {
+                b.borrow_mut().push(to_index(at(args, 0)?)? as u8);
+                return Ok(Some(V::None));
+            }
+            n::extend => {
+                let more = match at(args, 0)? {
+                    v @ (V::Bytes(_) | V::ByteArray(_)) => bytes_of(v)?,
+                    v => {
+                        let mut out = Vec::new();
+                        for x in collect(v)? {
+                            out.push(to_index(&x)? as u8);
+                        }
+                        out
+                    }
+                };
+                b.borrow_mut().extend(more);
+                return Ok(Some(V::None));
+            }
+            n::pop => {
+                let i = int_or(args, 0, -1)?;
+                let mut b = b.borrow_mut();
+                let i = place(i, b.len());
+                if i >= b.len() {
+                    return Err(index_error("pop index out of range"));
+                }
+                return Ok(Some(V::Int(b.remove(i) as i64)));
+            }
+            n::clear => {
+                b.borrow_mut().clear();
+                return Ok(Some(V::None));
+            }
+            n::reverse => {
+                b.borrow_mut().reverse();
+                return Ok(Some(V::None));
+            }
+            n::insert => {
+                let mut b = b.borrow_mut();
+                let i = clamp(Some(to_index(at(args, 0)?)?), 0, b.len() as i64);
+                b.insert(i as usize, to_index(at(args, 1)?)? as u8);
+                return Ok(Some(V::None));
+            }
+            n::copy => return Ok(Some(like_bytes(me, b.borrow().clone()))),
+            _ => {}
+        }
+    }
+    let bytes = bytes_of(me)?;
+    match name {
+        n::decode => {
+            let encoding = match args.get(0) {
+                Some(v) => str_of(v)?,
+                None => match keyword(kw, "encoding") {
+                    Some(v) => str_of(&v)?,
+                    None => Str::new("utf-8"),
+                },
+            };
+            let errors = match args.get(1) {
+                Some(v) => str_of(v)?,
+                None => match keyword(kw, "errors") {
+                    Some(v) => str_of(&v)?,
+                    None => Str::new("strict"),
+                },
+            };
+            return Ok(Some(V::Str(decode(&bytes, encoding.as_str(), errors.as_str())?)));
+        }
+        n::hex => {
+            let mut out = String::new();
+            for b in bytes.iter() {
+                out.push_str(&format!("{:02x}", *b));
+            }
+            return Ok(Some(V::Str(Str::from(out))));
+        }
+        n::find | n::index | n::rfind | n::rindex | n::count => {
+            let want = match at(args, 0)? {
+                V::Int(i) => vec![*i as u8],
+                v => bytes_of(v)?,
+            };
+            let len = bytes.len() as i64;
+            let (a, b) = (clamp(part(args, 1)?, 0, len) as usize, clamp(part(args, 2)?, len, len) as usize);
+            let window = if a < b { &bytes[..b] } else { &bytes[..0] };
+            if name == n::count {
+                let mut count = 0;
+                let mut from = a;
+                while let Some(i) = find_bytes(window, &want, from) {
+                    count += 1;
+                    from = i + if want.is_empty() { 1 } else { want.len() };
+                }
+                return Ok(Some(V::Int(count)));
+            }
+            let mut found = find_bytes(window, &want, a);
+            if name == n::rfind || name == n::rindex {
+                let mut last = None;
+                while let Some(i) = found {
+                    last = Some(i);
+                    found = find_bytes(window, &want, i + 1);
+                }
+                found = last;
+            }
+            return match found {
+                Some(i) => Ok(Some(V::Int(i as i64))),
+                None => if name == n::index || name == n::rindex { Err(value_error("subsection not found")) } else { Ok(Some(V::Int(-1))) },
+            };
+        }
+        n::join => {
+            let mut out = Vec::new();
+            let mut first = true;
+            for x in collect(at(args, 0)?)? {
+                if !first {
+                    out.extend_from_slice(&bytes);
+                }
+                first = false;
+                out.extend(bytes_of(&x)?);
+            }
+            return Ok(Some(like_bytes(me, out)));
+        }
+        n::startswith | n::endswith => {
+            let options = match at(args, 0)? {
+                V::Tuple(items) => items.to_vec(),
+                v => vec![v.clone()],
+            };
+            let len = bytes.len() as i64;
+            let (a, b) = (clamp(part(args, 1)?, 0, len) as usize, clamp(part(args, 2)?, len, len) as usize);
+            let window = if a < b { &bytes[a..b] } else { &bytes[..0] };
+            for v in options.iter() {
+                let p = bytes_of(v)?;
+                if if name == n::startswith { window.starts_with(&p) } else { window.ends_with(&p) } {
+                    return Ok(Some(V::Bool(true)));
+                }
+            }
+            return Ok(Some(V::Bool(false)));
+        }
+        n::isdigit | n::isalpha | n::isalnum | n::isspace | n::islower | n::isupper | n::upper | n::lower | n::strip | n::lstrip
+        | n::rstrip | n::split | n::rsplit | n::splitlines | n::replace | n::partition | n::rpartition | n::center | n::ljust | n::rjust
+        | n::zfill | n::title | n::removeprefix | n::removesuffix => {
+            // These work on text with the same codes, and on ASCII letters only.
+            let as_text = |v: &V| -> V {
+                match v {
+                    V::Bytes(_) | V::ByteArray(_) => match bytes_of(v) {
+                        Ok(b) => V::Str(Str::from(b.iter().map(|b| *b as char).collect())),
+                        Err(_) => v.clone(),
+                    },
+                    _ => v.clone(),
+                }
+            };
+            let text = Str::from(bytes.iter().map(|b| *b as char).collect());
+            if name == n::upper || name == n::lower {
+                let out = bytes.iter().map(|b| if name == n::upper { b.to_ascii_uppercase() } else { b.to_ascii_lowercase() }).collect();
+                return Ok(Some(like_bytes(me, out)));
+            }
+            let args: Vec<V> = args.iter().map(|v| as_text(v)).collect();
+            let back = |v: &V| -> V {
+                match v {
+                    V::Str(s) => like_bytes(me, s.as_str().chars().map(|c| c as u32 as u8).collect()),
+                    _ => v.clone(),
+                }
+            };
+            return Ok(match str_method(&text, name, &args, kw)? {
+                Some(V::List(l)) => Some(V::List(List::of(l.0.borrow().iter().map(|v| back(v)).collect()))),
+                Some(V::Tuple(t)) => Some(tuple(t.iter().map(|v| back(v)).collect())),
+                Some(v) => Some(back(&v)),
+                None => None,
+            });
+        }
+        n::translate => {
+            let table = match at(args, 0)? {
+                V::None => (0..=255u8).collect(),
+                v => bytes_of(v)?,
+            };
+            let gone = match args.get(1) {
+                Some(v) => bytes_of(v)?,
+                None => match keyword(kw, "delete") {
+                    Some(v) => bytes_of(&v)?,
+                    None => Vec::new(),
+                },
+            };
+            if table.len() != 256 {
+                return Err(value_error("translation table must be 256 characters long"));
+            }
+            let out = bytes.iter().filter(|b| !gone.contains(b)).map(|b| table[*b as usize]).collect();
+            return Ok(Some(like_bytes(me, out)));
+        }
+        _ => {}
+    }
+    Ok(None)
+}
+
+// Attributes of builtin values that aren't methods
+pub fn builtin_data(v: &V, name: u32) -> R<Option<V>> {
+    Ok(match (v, name) {
+        (V::Complex(c), n::real) => Some(V::Float(c.0)),
+        (V::Complex(c), n::imag) => Some(V::Float(c.1)),
+        (V::Int(_) | V::Bool(_) | V::Big(_), n::real | n::numerator) => Some(pos_v(v)?),
+        (V::Int(_) | V::Bool(_) | V::Big(_), n::imag) => Some(V::Int(0)),
+        (V::Int(_) | V::Bool(_) | V::Big(_), n::denominator) => Some(V::Int(1)),
+        (V::Float(_), n::real) => Some(v.clone()),
+        (V::Float(_), n::imag) => Some(V::Float(0.0)),
+        (V::Range(r), n::start) => Some(V::Int(r.start)),
+        (V::Range(r), n::stop) => Some(V::Int(r.stop)),
+        (V::Range(r), n::step) => Some(V::Int(r.step)),
+        (V::Slice(s), n::start) => Some(s.0.clone()),
+        (V::Slice(s), n::stop) => Some(s.1.clone()),
+        (V::Slice(s), n::step) => Some(s.2.clone()),
+        (V::File(f), _) => f.data(name),
+        _ => None,
+    })
+}

@@ -4,14 +4,24 @@
 pub enum Tok {
     Name(String),
     Int(i64),
+    Big(String, u32),
     Float(f64),
+    Imag(f64),
     Str(String),
-    FStr(String),
-    Op(String),
+    Bytes(Vec<u8>),
+    FStr(Vec<FTok>),
+    Op(&'static str),
     Newline,
     Indent,
     Dedent,
     Eof,
+}
+
+// A part of an f-string: text, or the source of an expression with its line, conversion and format.
+#[derive(Clone, PartialEq)]
+pub enum FTok {
+    Lit(String),
+    Value(String, usize, char, Vec<FTok>),
 }
 
 #[derive(Clone)]
@@ -19,6 +29,12 @@ pub struct Token {
     pub tok: Tok,
     pub line: usize,
 }
+
+const OPS: [&str; 48] = [
+    "**=", "//=", ">>=", "<<=", "...", "==", "!=", "<=", ">=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "@=",
+    ":=", "**", "//", "->", "<<", ">>", "+", "-", "*", "/", "%", "<", ">", "=", "(", ")", "[", "]", "{", "}", ",", ":",
+    ".", ";", "@", "&", "|", "^", "~", "!",
+];
 
 fn is_ident_start(c: char) -> bool {
     c == '_' || c.is_alphabetic()
@@ -28,372 +44,468 @@ fn is_ident_char(c: char) -> bool {
     c == '_' || c.is_alphanumeric()
 }
 
-fn hex_digit(c: char) -> Option<u32> {
-    let v = c as u32;
-    if c >= '0' && c <= '9' {
-        Some(v - '0' as u32)
-    } else if c >= 'a' && c <= 'f' {
-        Some(v - 'a' as u32 + 10)
-    } else if c >= 'A' && c <= 'F' {
-        Some(v - 'A' as u32 + 10)
-    } else {
-        None
-    }
+fn is_str_prefix(s: &str) -> bool {
+    s.len() <= 2 && s.chars().all(|c| matches!(c, 'r' | 'R' | 'b' | 'B' | 'f' | 'F' | 'u' | 'U'))
 }
 
-fn is_str_prefix(s: &str) -> bool {
-    if s.len() > 2 {
-        return false;
+type L<T> = Result<T, String>;
+
+struct Lexer {
+    chars: Vec<char>,
+    pos: usize,
+    line: usize,
+}
+
+impl Lexer {
+    fn at(&self, i: usize) -> char {
+        if self.pos + i < self.chars.len() { self.chars[self.pos + i] } else { '\0' }
     }
-    for c in s.chars() {
-        if !(c == 'r' || c == 'R' || c == 'b' || c == 'B' || c == 'f' || c == 'F' || c == 'u' || c == 'U') {
+
+    fn done(&self) -> bool {
+        self.pos >= self.chars.len()
+    }
+
+    fn err<T>(&self, msg: &str) -> L<T> {
+        Err(format!("line {}: {}", self.line, msg))
+    }
+
+    // Moves past a character, and counts the lines.
+    fn next(&mut self) -> char {
+        let c = self.at(0);
+        self.pos += 1;
+        if c == '\n' {
+            self.line += 1;
+        }
+        c
+    }
+
+    // Reads an opening quote: the quote, and whether there are three.
+    fn quote(&mut self) -> (char, bool) {
+        let q = self.next();
+        if self.at(0) == q && self.at(1) == q {
+            self.pos += 2;
+            return (q, true);
+        }
+        (q, false)
+    }
+
+    // Moves past the closing quote if it is here.
+    fn closes(&mut self, q: char, triple: bool) -> bool {
+        if self.at(0) != q || self.done() {
             return false;
         }
-    }
-    true
-}
-
-// Reads a string literal that starts at `start`. Returns its text, the position after it and
-// the number of newlines inside it.
-fn read_string(chars: &Vec<char>, start: usize, raw: bool, line: usize) -> Result<(String, usize, usize), String> {
-    let n = chars.len();
-    let q = chars[start];
-    let mut pos = start + 1;
-    let mut triple = false;
-    if pos + 1 < n && chars[pos] == q && chars[pos + 1] == q {
-        triple = true;
-        pos += 2;
-    }
-    let mut s = String::new();
-    let mut newlines = 0usize;
-    loop {
-        if pos >= n {
-            return Err(format!("line {}: unterminated string literal", line));
+        if !triple {
+            self.pos += 1;
+            return true;
         }
-        let c = chars[pos];
-        if c == q {
-            if !triple {
-                pos += 1;
+        if self.at(1) == q && self.at(2) == q {
+            self.pos += 3;
+            return true;
+        }
+        false
+    }
+
+    // Reads an escape, after its backslash.
+    fn escape(&mut self, out: &mut String, bytes: bool) -> L<()> {
+        let d = self.next();
+        match d {
+            '\n' => {}
+            'n' => out.push('\n'),
+            't' => out.push('\t'),
+            'r' => out.push('\r'),
+            '\\' => out.push('\\'),
+            '\'' => out.push('\''),
+            '"' => out.push('"'),
+            'a' => out.push('\u{7}'),
+            'b' => out.push('\u{8}'),
+            'f' => out.push('\u{c}'),
+            'v' => out.push('\u{b}'),
+            '0'..='7' => {
+                let mut v = d as u32 - '0' as u32;
+                let mut k = 0;
+                while k < 2 && self.at(0) >= '0' && self.at(0) <= '7' {
+                    v = v * 8 + (self.next() as u32 - '0' as u32);
+                    k += 1;
+                }
+                if let Some(c) = char::from_u32(v) {
+                    out.push(c);
+                }
+            }
+            'x' | 'u' | 'U' if d == 'x' || !bytes => {
+                let count = if d == 'x' { 2 } else if d == 'u' { 4 } else { 8 };
+                let mut v: u32 = 0;
+                let mut k = 0;
+                while k < count {
+                    match self.at(0).to_digit(16) {
+                        Some(x) => v = v * 16 + x,
+                        None => return self.err("this escape needs more hex digits"),
+                    }
+                    self.pos += 1;
+                    k += 1;
+                }
+                match char::from_u32(v) {
+                    Some(c) => out.push(c),
+                    None => return self.err("surrogates in strings are not supported"),
+                }
+            }
+            'N' if !bytes => return self.err("\\N{..} in strings is not supported"),
+            _ => {
+                out.push('\\');
+                out.push(d);
+            }
+        }
+        Ok(())
+    }
+
+    fn string(&mut self, raw: bool, bytes: bool) -> L<String> {
+        let (q, triple) = self.quote();
+        let mut out = String::new();
+        loop {
+            if self.closes(q, triple) {
+                return Ok(out);
+            }
+            if self.done() || (self.at(0) == '\n' && !triple) {
+                return self.err("unterminated string literal");
+            }
+            let c = self.next();
+            if c == '\\' && raw {
+                out.push('\\');
+                out.push(self.next());
+            } else if c == '\\' {
+                self.escape(&mut out, bytes)?;
+            } else if c != '\r' {
+                out.push(c);
+            }
+        }
+    }
+
+    fn fstring(&mut self, raw: bool) -> L<Vec<FTok>> {
+        let (q, triple) = self.quote();
+        let out = self.fparts(raw, q, triple, false)?;
+        Ok(out)
+    }
+
+    // Reads the parts of an f-string up to its closing quote, or those of a format up to its brace.
+    fn fparts(&mut self, raw: bool, q: char, triple: bool, format: bool) -> L<Vec<FTok>> {
+        let mut out = Vec::new();
+        let mut text = String::new();
+        loop {
+            if format && self.at(0) == '}' {
                 break;
             }
-            if pos + 2 < n && chars[pos + 1] == q && chars[pos + 2] == q {
-                pos += 3;
+            if !format && self.closes(q, triple) {
                 break;
             }
-            s.push(c);
-            pos += 1;
-            continue;
-        }
-        if c == '\n' {
-            if !triple {
-                return Err(format!("line {}: unterminated string literal", line));
+            if self.done() || (self.at(0) == '\n' && !triple) {
+                return self.err("unterminated f-string literal");
             }
-            newlines += 1;
-            s.push(c);
-            pos += 1;
-            continue;
-        }
-        if c == '\\' && pos + 1 < n {
-            let d = chars[pos + 1];
-            if raw {
-                s.push('\\');
-                s.push(d);
-                if d == '\n' {
-                    newlines += 1;
+            let c = self.next();
+            if c == '{' && self.at(0) == '{' && !format {
+                self.pos += 1;
+                text.push('{');
+            } else if c == '}' && self.at(0) == '}' {
+                self.pos += 1;
+                text.push('}');
+            } else if c == '}' {
+                return self.err("f-string: single '}' is not allowed");
+            } else if c == '{' {
+                let line = self.line;
+                let from = self.pos;
+                let end = self.fexpr()?;
+                let mut source: String = self.chars[from..end].iter().collect();
+                // `{x = }` stands for its own text and the value.
+                let trimmed = source.trim_end().to_string();
+                let mut debug = false;
+                if trimmed.ends_with("=") && !["==", "!=", "<=", ">="].iter().any(|op| trimmed.ends_with(op)) {
+                    debug = true;
+                    text.push_str(&source);
+                    source = trimmed[..trimmed.len() - 1].to_string();
                 }
-                pos += 2;
-                continue;
-            }
-            pos += 2;
-            match d {
-                'n' => s.push('\n'),
-                't' => s.push('\t'),
-                'r' => s.push('\r'),
-                '0' => s.push('\0'),
-                '\\' => s.push('\\'),
-                '\'' => s.push('\''),
-                '"' => s.push('"'),
-                'a' => s.push('\u{7}'),
-                'b' => s.push('\u{8}'),
-                '\n' => {
-                    newlines += 1;
-                }
-                'x' | 'u' => {
-                    let count = if d == 'x' { 2 } else { 4 };
-                    let mut v: u32 = 0;
-                    let mut k = 0;
-                    while k < count && pos < n {
-                        match hex_digit(chars[pos]) {
-                            Some(dv) => {
-                                v = v * 16 + dv;
-                                pos += 1;
-                            }
-                            None => break,
-                        }
-                        k += 1;
-                    }
-                    match char::from_u32(v) {
-                        Some(ch) => s.push(ch),
-                        None => {}
+                let mut conversion = ' ';
+                if self.at(0) == '!' {
+                    conversion = self.at(1);
+                    self.pos += 2;
+                    while self.at(0) == ' ' {
+                        self.pos += 1;
                     }
                 }
-                _ => {
-                    s.push('\\');
-                    s.push(d);
+                let mut spec = Vec::new();
+                if self.at(0) == ':' {
+                    self.pos += 1;
+                    spec = self.fparts(raw, q, triple, true)?;
+                } else if debug && conversion == ' ' {
+                    conversion = 'r';
                 }
-            }
-            continue;
-        }
-        s.push(c);
-        pos += 1;
-    }
-    Ok((s, pos, newlines))
-}
-
-fn is_op3(a: char, b: char, c: char) -> bool {
-    (a == '*' && b == '*' && c == '=')
-        || (a == '/' && b == '/' && c == '=')
-        || (a == '>' && b == '>' && c == '=')
-        || (a == '<' && b == '<' && c == '=')
-        || (a == '.' && b == '.' && c == '.')
-}
-
-fn is_op2(a: char, b: char) -> bool {
-    if b == '=' {
-        return a == '=' || a == '!' || a == '<' || a == '>' || a == '+' || a == '-' || a == '*' || a == '/'
-            || a == '%' || a == '&' || a == '|' || a == '^' || a == ':';
-    }
-    (a == '*' && b == '*') || (a == '/' && b == '/') || (a == '-' && b == '>') || (a == '<' && b == '<')
-        || (a == '>' && b == '>')
-}
-
-fn is_op1(c: char) -> bool {
-    c == '+' || c == '-' || c == '*' || c == '/' || c == '%' || c == '<' || c == '>' || c == '=' || c == '('
-        || c == ')' || c == '[' || c == ']' || c == '{' || c == '}' || c == ',' || c == ':' || c == '.'
-        || c == ';' || c == '@' || c == '&' || c == '|' || c == '^' || c == '~'
-}
-
-pub fn tokenize(src: &str) -> Result<Vec<Token>, String> {
-    let chars: Vec<char> = src.chars().collect();
-    let n = chars.len();
-    let mut out: Vec<Token> = Vec::new();
-    let mut pos = 0usize;
-    let mut line = 1usize;
-    let mut indents: Vec<usize> = Vec::new();
-    indents.push(0);
-    let mut depth = 0usize;
-    let mut at_start = true;
-    while pos < n {
-        if at_start && depth == 0 {
-            let mut col = 0usize;
-            while pos < n && (chars[pos] == ' ' || chars[pos] == '\t') {
-                if chars[pos] == '\t' {
-                    col = col + 8 - col % 8;
+                if self.at(0) != '}' {
+                    return self.err("f-string: expecting '}'");
+                }
+                self.pos += 1;
+                if !text.is_empty() {
+                    out.push(FTok::Lit(text));
+                    text = String::new();
+                }
+                out.push(FTok::Value(source, line, conversion, spec));
+            } else if c == '\\' && raw {
+                text.push('\\');
+                if self.at(0) != '{' && self.at(0) != '}' {
+                    text.push(self.next());
+                }
+            } else if c == '\\' {
+                if self.at(0) == '{' || self.at(0) == '}' {
+                    text.push('\\');
                 } else {
-                    col += 1;
+                    self.escape(&mut text, false)?;
                 }
-                pos += 1;
+            } else if c != '\r' {
+                text.push(c);
             }
-            if pos >= n {
-                break;
-            }
-            let c = chars[pos];
-            if c == '\r' {
-                pos += 1;
-                continue;
-            }
-            if c == '\n' {
-                pos += 1;
-                line += 1;
-                continue;
-            }
-            if c == '#' {
-                while pos < n && chars[pos] != '\n' {
-                    pos += 1;
-                }
-                continue;
-            }
-            let top = indents[indents.len() - 1];
-            if col > top {
-                indents.push(col);
-                out.push(Token { tok: Tok::Indent, line });
-            } else if col < top {
-                while indents[indents.len() - 1] > col {
-                    indents.pop();
-                    out.push(Token { tok: Tok::Dedent, line });
-                }
-                if indents[indents.len() - 1] != col {
-                    return Err(format!("line {}: unindent does not match any outer indentation level", line));
-                }
-            }
-            at_start = false;
         }
-        let c = chars[pos];
-        if c == ' ' || c == '\t' || c == '\r' {
-            pos += 1;
-            continue;
+        if !text.is_empty() {
+            out.push(FTok::Lit(text));
         }
-        if c == '\n' {
-            pos += 1;
-            if depth == 0 {
-                out.push(Token { tok: Tok::Newline, line });
-                at_start = true;
+        Ok(out)
+    }
+
+    // Moves past the expression in an f-string's braces, and returns where it ends.
+    fn fexpr(&mut self) -> L<usize> {
+        let mut depth = 0;
+        loop {
+            if self.done() {
+                return self.err("f-string: expecting '}'");
             }
-            line += 1;
-            continue;
-        }
-        if c == '#' {
-            while pos < n && chars[pos] != '\n' {
-                pos += 1;
+            let c = self.at(0);
+            if depth == 0 && (c == '}' || c == ':' || (c == '!' && self.at(1) != '=')) {
+                return Ok(self.pos);
             }
-            continue;
-        }
-        if c == '\\' && pos + 1 < n && chars[pos + 1] == '\n' {
-            pos += 2;
-            line += 1;
-            continue;
-        }
-        if c.is_ascii_digit() || (c == '.' && pos + 1 < n && chars[pos + 1].is_ascii_digit()) {
-            if c == '0' && pos + 1 < n {
-                let p = chars[pos + 1];
-                let radix: u32 = if p == 'x' || p == 'X' {
-                    16
-                } else if p == 'b' || p == 'B' {
-                    2
-                } else if p == 'o' || p == 'O' {
-                    8
-                } else {
-                    0
-                };
-                if radix != 0 {
-                    pos += 2;
-                    let mut s = String::new();
-                    while pos < n && (chars[pos].is_ascii_alphanumeric() || chars[pos] == '_') {
-                        if chars[pos] != '_' {
-                            s.push(chars[pos]);
-                        }
-                        pos += 1;
-                    }
-                    match i64::from_str_radix(&s, radix) {
-                        Ok(v) => out.push(Token { tok: Tok::Int(v), line }),
-                        Err(_) => return Err(format!("line {}: invalid number", line)),
-                    }
-                    continue;
-                }
-            }
-            let mut s = String::new();
-            let mut is_float = false;
-            while pos < n && (chars[pos].is_ascii_digit() || chars[pos] == '_') {
-                if chars[pos] != '_' {
-                    s.push(chars[pos]);
-                }
-                pos += 1;
-            }
-            if pos < n && chars[pos] == '.' {
-                is_float = true;
-                s.push('.');
-                pos += 1;
-                while pos < n && (chars[pos].is_ascii_digit() || chars[pos] == '_') {
-                    if chars[pos] != '_' {
-                        s.push(chars[pos]);
-                    }
-                    pos += 1;
-                }
-            }
-            if pos < n && (chars[pos] == 'e' || chars[pos] == 'E') {
-                let mut p = pos + 1;
-                if p < n && (chars[p] == '+' || chars[p] == '-') {
-                    p += 1;
-                }
-                if p < n && chars[p].is_ascii_digit() {
-                    is_float = true;
-                    s.push('e');
-                    pos += 1;
-                    if chars[pos] == '+' || chars[pos] == '-' {
-                        s.push(chars[pos]);
-                        pos += 1;
-                    }
-                    while pos < n && chars[pos].is_ascii_digit() {
-                        s.push(chars[pos]);
-                        pos += 1;
-                    }
-                }
-            }
-            if is_float {
-                if s.ends_with(".") {
-                    s.push('0');
-                }
-                if s.starts_with(".") {
-                    s = format!("0{}", s);
-                }
-                match s.parse::<f64>() {
-                    Ok(v) => out.push(Token { tok: Tok::Float(v), line }),
-                    Err(_) => return Err(format!("line {}: invalid number", line)),
-                }
-            } else {
-                match s.parse::<i64>() {
-                    Ok(v) => out.push(Token { tok: Tok::Int(v), line }),
-                    Err(_) => return Err(format!("line {}: integer literal is too large for 64 bits", line)),
-                }
-            }
-            continue;
-        }
-        if is_ident_start(c) {
-            let mut s = String::new();
-            let mut p = pos;
-            while p < n && is_ident_char(chars[p]) {
-                s.push(chars[p]);
-                p += 1;
-            }
-            if p < n && (chars[p] == '"' || chars[p] == '\'') && is_str_prefix(&s) {
-                let lower = s.to_lowercase();
-                let raw = lower.contains("r");
-                let is_f = lower.contains("f");
-                if lower.contains("b") {
-                    return Err(format!("line {}: bytes are not supported", line));
-                }
-                let (text, np, nl) = read_string(&chars, p, raw, line)?;
-                pos = np;
-                let tok = if is_f { Tok::FStr(text) } else { Tok::Str(text) };
-                out.push(Token { tok, line });
-                line += nl;
-                continue;
-            }
-            pos = p;
-            out.push(Token { tok: Tok::Name(s), line });
-            continue;
-        }
-        if c == '"' || c == '\'' {
-            let (text, np, nl) = read_string(&chars, pos, false, line)?;
-            pos = np;
-            out.push(Token { tok: Tok::Str(text), line });
-            line += nl;
-            continue;
-        }
-        let mut op = String::new();
-        if pos + 2 < n && is_op3(c, chars[pos + 1], chars[pos + 2]) {
-            op.push(c);
-            op.push(chars[pos + 1]);
-            op.push(chars[pos + 2]);
-            pos += 3;
-        } else if pos + 1 < n && is_op2(c, chars[pos + 1]) {
-            op.push(c);
-            op.push(chars[pos + 1]);
-            pos += 2;
-        } else if is_op1(c) {
             if c == '(' || c == '[' || c == '{' {
                 depth += 1;
             } else if (c == ')' || c == ']' || c == '}') && depth > 0 {
                 depth -= 1;
             }
-            op.push(c);
-            pos += 1;
-        } else {
-            return Err(format!("line {}: unexpected character '{}'", line, c));
+            if c == '"' || c == '\'' {
+                self.string(false, true)?;
+                continue;
+            }
+            if is_ident_start(c) {
+                let mut word = String::new();
+                while is_ident_char(self.at(0)) {
+                    word.push(self.next());
+                }
+                if (self.at(0) == '"' || self.at(0) == '\'') && is_str_prefix(&word) {
+                    let lower = word.to_lowercase();
+                    if lower.contains("f") {
+                        self.fstring(lower.contains("r"))?;
+                    } else {
+                        self.string(true, true)?;
+                    }
+                }
+                continue;
+            }
+            self.next();
         }
-        out.push(Token { tok: Tok::Op(op), line });
     }
-    if !at_start {
+
+    fn digits(&mut self, out: &mut String) {
+        while self.at(0).is_ascii_digit() || (self.at(0) == '_' && self.at(1).is_ascii_digit()) {
+            let c = self.next();
+            if c != '_' {
+                out.push(c);
+            }
+        }
+    }
+
+    fn number(&mut self) -> L<Tok> {
+        let radix = match (self.at(0), self.at(1)) {
+            ('0', 'x' | 'X') => 16,
+            ('0', 'b' | 'B') => 2,
+            ('0', 'o' | 'O') => 8,
+            _ => 10,
+        };
+        let mut s = String::new();
+        if radix != 10 {
+            self.pos += 2;
+            while self.at(0).is_digit(radix) || self.at(0) == '_' {
+                let c = self.next();
+                if c != '_' {
+                    s.push(c);
+                }
+            }
+            return match i64::from_str_radix(&s, radix) {
+                Ok(v) => Ok(Tok::Int(v)),
+                Err(_) => if s.is_empty() { self.err("invalid number") } else { Ok(Tok::Big(s, radix)) },
+            };
+        }
+        let mut is_float = false;
+        self.digits(&mut s);
+        if self.at(0) == '.' {
+            is_float = true;
+            self.pos += 1;
+            if s.is_empty() {
+                s.push('0');
+            }
+            s.push('.');
+            self.digits(&mut s);
+            if s.ends_with(".") {
+                s.push('0');
+            }
+        }
+        if self.at(0) == 'e' || self.at(0) == 'E' {
+            let signed = self.at(1) == '+' || self.at(1) == '-';
+            if self.at(if signed { 2 } else { 1 }).is_ascii_digit() {
+                is_float = true;
+                self.pos += 1;
+                s.push('e');
+                if signed {
+                    s.push(self.next());
+                }
+                self.digits(&mut s);
+            }
+        }
+        if self.at(0) == 'j' || self.at(0) == 'J' {
+            self.pos += 1;
+            return match s.parse::<f64>() {
+                Ok(v) => Ok(Tok::Imag(v)),
+                Err(_) => self.err("invalid number"),
+            };
+        }
+        if is_float {
+            return match s.parse::<f64>() {
+                Ok(v) => Ok(Tok::Float(v)),
+                Err(_) => self.err("invalid number"),
+            };
+        }
+        match s.parse::<i64>() {
+            Ok(v) => Ok(Tok::Int(v)),
+            Err(_) => Ok(Tok::Big(s, 10)),
+        }
+    }
+}
+
+// The code of an f-string's expression, which stands in brackets, may go on over many lines.
+pub fn tokenize(src: &str, from_line: usize, in_brackets: bool) -> L<Vec<Token>> {
+    let mut lx = Lexer { chars: src.chars().collect(), pos: 0, line: from_line };
+    if lx.at(0) == '\u{feff}' {
+        lx.pos = 1;
+    }
+    let mut out: Vec<Token> = Vec::new();
+    let mut indents: Vec<usize> = vec![0];
+    let mut depth = if in_brackets { 1 } else { 0 };
+    let mut at_start = true;
+    while !lx.done() {
+        if at_start && depth == 0 {
+            let mut col = 0;
+            while lx.at(0) == ' ' || lx.at(0) == '\t' || lx.at(0) == '\u{c}' {
+                if lx.at(0) == '\t' {
+                    col = col + 8 - col % 8;
+                } else if lx.at(0) == '\u{c}' {
+                    col = 0;
+                } else {
+                    col += 1;
+                }
+                lx.pos += 1;
+            }
+            if lx.done() {
+                break;
+            }
+            let c = lx.at(0);
+            if c == '\r' || c == '\n' {
+                lx.next();
+                continue;
+            }
+            if c == '\\' && lx.at(1) == '\n' {
+                lx.next();
+                lx.next();
+                continue;
+            }
+            if c == '#' {
+                while !lx.done() && lx.at(0) != '\n' {
+                    lx.pos += 1;
+                }
+                continue;
+            }
+            let line = lx.line;
+            if col > indents[indents.len() - 1] {
+                indents.push(col);
+                out.push(Token { tok: Tok::Indent, line });
+            } else {
+                while indents[indents.len() - 1] > col {
+                    indents.pop();
+                    out.push(Token { tok: Tok::Dedent, line });
+                }
+                if indents[indents.len() - 1] != col {
+                    return lx.err("unindent does not match any outer indentation level");
+                }
+            }
+            at_start = false;
+        }
+        let c = lx.at(0);
+        let line = lx.line;
+        if c == ' ' || c == '\t' || c == '\r' || c == '\u{c}' {
+            lx.pos += 1;
+        } else if c == '\n' {
+            lx.next();
+            if depth == 0 {
+                out.push(Token { tok: Tok::Newline, line });
+                at_start = true;
+            }
+        } else if c == '#' {
+            while !lx.done() && lx.at(0) != '\n' {
+                lx.pos += 1;
+            }
+        } else if c == '\\' && (lx.at(1) == '\n' || (lx.at(1) == '\r' && lx.at(2) == '\n')) {
+            while lx.next() != '\n' {}
+        } else if c.is_ascii_digit() || (c == '.' && lx.at(1).is_ascii_digit()) {
+            let tok = lx.number()?;
+            out.push(Token { tok, line });
+        } else if is_ident_start(c) {
+            let mut s = String::new();
+            while is_ident_char(lx.at(0)) {
+                s.push(lx.next());
+            }
+            let mut tok = Tok::Name(String::new());
+            if (lx.at(0) == '"' || lx.at(0) == '\'') && is_str_prefix(&s) {
+                let lower = s.to_lowercase();
+                let raw = lower.contains("r");
+                if lower.contains("f") {
+                    tok = Tok::FStr(lx.fstring(raw)?);
+                } else if lower.contains("b") {
+                    let text = lx.string(raw, true)?;
+                    if text.chars().any(|c| c as u32 > 255) {
+                        return lx.err("bytes can only contain ASCII literal characters");
+                    }
+                    tok = Tok::Bytes(text.chars().map(|c| c as u32 as u8).collect());
+                } else {
+                    tok = Tok::Str(lx.string(raw, false)?);
+                }
+            } else {
+                tok = Tok::Name(s);
+            }
+            out.push(Token { tok, line });
+        } else if c == '"' || c == '\'' {
+            let text = lx.string(false, false)?;
+            out.push(Token { tok: Tok::Str(text), line });
+        } else {
+            let mut found = "";
+            for op in OPS.iter() {
+                if op.chars().enumerate().all(|(i, x)| lx.at(i) == x) {
+                    found = *op;
+                    break;
+                }
+            }
+            if found.is_empty() {
+                return lx.err(&format!("invalid character '{}'", c));
+            }
+            if found == "(" || found == "[" || found == "{" {
+                depth += 1;
+            } else if (found == ")" || found == "]" || found == "}") && depth > 0 {
+                depth -= 1;
+            }
+            lx.pos += found.len();
+            out.push(Token { tok: Tok::Op(found), line });
+        }
+    }
+    let line = lx.line;
+    if !at_start && !in_brackets {
         out.push(Token { tok: Tok::Newline, line });
     }
     while indents.len() > 1 {
