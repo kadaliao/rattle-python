@@ -1469,7 +1469,7 @@ impl Gen {
             let code = match op {
                 "+" | "-" | "*" => return Ok(own(format!("({} {} {})", x, op, y), Ty::Float)),
                 "/" => {
-                    if is_plain_code(&y) && y.chars().any(|c| c >= '1' && c <= '9') {
+                    if is_plain_code(&y) && y.trim_end_matches("f64").chars().any(|c| c >= '1' && c <= '9') {
                         return Ok(own(format!("({} / {})", x, y), Ty::Float));
                     }
                     format!("float_div({}, {})", x, y)
@@ -2032,7 +2032,7 @@ impl Gen {
         // All values are there before the first one shows itself.
         let mut lets = String::new();
         if vals.len() > 1 {
-            vals = vals.into_iter().map(|v| if v.quiet && !matches!(v.how, How::Held) { v } else { self.settle(v, &mut lets) }).collect();
+            vals = vals.into_iter().map(|v| if is_idle(&v) && !matches!(v.how, How::Held) { v } else { self.settle_all(v, &mut lets) }).collect();
         }
         let out = self.temp("s");
         let mut code = format!("let mut {} = String::new(); ", out);

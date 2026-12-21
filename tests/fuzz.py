@@ -40,8 +40,10 @@ def fits(v):
 
 
 class Random:
-    def __init__(self, seed):
+    def __init__(self, seed, fails=False):
         self.r = random.Random(seed)
+        # Whether expressions may fail when they run
+        self.fails = fails
 
     def make(self, kind, depth):
         """An expression of this type, whose parts all have values that fit."""
@@ -49,7 +51,11 @@ class Random:
             text = self.leaf(kind) if depth == 0 or self.r.random() < 0.1 else self.tree(kind, depth - 1)
             try:
                 v = eval(text, {"__builtins__": __builtins__, **NAMES})
-            except (ZeroDivisionError, IndexError, ValueError, OverflowError, TypeError):
+            except (ZeroDivisionError, IndexError, KeyError, ValueError, OverflowError) as e:
+                if self.fails and "too large" not in str(e) and "Exceeds" not in str(e):
+                    return text
+                continue
+            except TypeError:
                 continue
             right = {"int": int, "float": float, "bool": bool, "str": str}.get(kind, list)
             if type(v) is right and fits(v):
@@ -69,7 +75,7 @@ class Random:
         if kind == "int":
             return str(r.choice([0, 1, 2, 3, 5, 10, 63, 1000003]))
         if kind == "float":
-            return r.choice(["0.5", "2.0", "1e-3", "3.75", "100.0", "1e16"])
+            return r.choice(["0.5", "2.0", "1e-3", "3.75", "100.0", "1e16"] + ["0.0"] * self.fails)
         if kind == "bool":
             return r.choice(["True", "False"])
         if kind == "str":
@@ -469,14 +475,16 @@ def program(seed):
         return Mixed(seed).program()
     if seed % 2:
         return Statements(seed).program()
-    rng = Random(seed)
+    fails = seed % 4 == 0
+    rng = Random(seed, fails)
     lines = []
     for kind, names in VARIABLES.items():
         for name, value in names.items():
             lines.append(f"{name}: {TYPES[kind]} = {value!r}")
     for _ in range(120):
         kind = rng.r.choice(list(VARIABLES))
-        lines.append(f"print({rng.make(kind, rng.r.randrange(1, 4))})")
+        show = f"print({rng.make(kind, rng.r.randrange(1, 4))})"
+        lines += ["try:", "    " + show, "except Exception as error:", "    print(type(error).__name__, error)"] if fails else [show]
     return "\n".join(lines) + "\n"
 
 

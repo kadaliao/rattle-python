@@ -2079,11 +2079,11 @@ impl Gen {
         for a in args.iter().filter(|a| a.kind == ArgKind::Pos) {
             vals.push(self.expr(&a.value)?);
         }
-        if vals.iter().skip(1).any(|v| !v.quiet) {
+        if vals.iter().skip(1).any(|v| !is_idle(v)) {
             let mut lets = String::new();
             let mut settled = Vec::new();
             for v in vals {
-                settled.push(self.settle(v, &mut lets));
+                settled.push(self.settle_all(v, &mut lets));
             }
             vals = settled;
             code.push_str(&lets);
