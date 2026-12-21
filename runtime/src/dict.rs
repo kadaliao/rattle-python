@@ -383,6 +383,19 @@ impl<K: Value, W: Value> Dict<K, W> {
         Ok(self.0.borrow().find(key, hash)?.is_some())
     }
 
+    // A dict of keys that all differ
+    pub fn of_unique(pairs: Vec<(K, W)>) -> R<Dict<K, W>> {
+        let mut table = Table::new();
+        table.entries.reserve(pairs.len() + 1);
+        for (k, v) in pairs {
+            let hash = k.slot_hash()?;
+            table.entries.push(Entry { hash, pair: Some((k, v)) });
+            table.len += 1;
+        }
+        table.rebuild();
+        Ok(Dict(Rc::new(RefCell::new(table))))
+    }
+
     // The value that the dict loses
     pub fn take(&self, key: &K) -> R<Option<W>> {
         let taken = self.0.borrow_mut().take(key)?;

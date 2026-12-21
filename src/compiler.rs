@@ -140,7 +140,9 @@ pub struct Gen {
     pub dataclass_tools: bool,
     pub added: Vec<(usize, usize)>,
     pub search: Vec<String>,
-    pub library: Vec<(String, String)>,
+    // The folder of the standard library, and its modules
+    pub library: String,
+    pub library_names: Vec<String>,
 
     pub changed: bool,
     pub settled: bool,
@@ -294,7 +296,7 @@ pub fn shown_field(name: &str) -> String {
 }
 
 impl Gen {
-    pub fn new(search: Vec<String>, library: Vec<(String, String)>) -> Gen {
+    pub fn new(search: Vec<String>, library: String, library_names: Vec<String>) -> Gen {
         Gen {
             vars: Vec::new(),
             units: Vec::new(),
@@ -335,6 +337,7 @@ impl Gen {
             added: Vec::new(),
             search,
             library,
+            library_names,
             changed: false,
             settled: false,
             why: String::new(),

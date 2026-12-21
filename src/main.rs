@@ -5,6 +5,8 @@
 //        rattle-python --path DIR FILE.py    looks for modules in DIR too
 //        rattle-python --big-ints FILE.py    ints have no limit, but are slower
 //        rattle-python --trace FILE.py       says in which line an uncaught exception came up
+//        rattle-python --include MODULE FILE.py    adds a module that the program imports by a computed name
+//        rattle-python --lib DIR FILE.py     has the standard library somewhere else than in lib/ beside the compiler
 
 mod ast;
 mod calls;
@@ -12,7 +14,6 @@ mod classes;
 mod expr;
 mod compiler;
 mod lexer;
-mod library;
 mod modules;
 mod names;
 mod parser;
@@ -29,7 +30,7 @@ use std::thread;
 // Expressions may be nested deeply, and the compiler calls itself for each level.
 const STACK_BYTES: usize = 512 * 1024 * 1024;
 
-const USAGE: &str = "usage: rattle-python [--big-ints] [--trace] [--path DIR] [--include MODULE] FILE.py";
+const USAGE: &str = "usage: rattle-python [--big-ints] [--trace] [--path DIR] [--include MODULE] [--lib DIR] FILE.py";
 
 fn main() {
     let args: Vec<String> = env::args().collect();
@@ -50,12 +51,24 @@ fn folder(file: &str) -> String {
     }
 }
 
+// The folder lib/ where the compiler is
+fn beside_compiler() -> String {
+    match env::current_exe() {
+        Ok(path) => match path.to_str() {
+            Some(text) => format!("{}/lib", folder(text)),
+            None => "lib".to_string(),
+        },
+        Err(_) => "lib".to_string(),
+    }
+}
+
 // Compiles the program that the arguments name, and returns the exit code.
 fn run(args: Vec<String>) -> i32 {
     let mut search = Vec::new();
     let mut big_ints = false;
     let mut trace = false;
     let mut include = Vec::new();
+    let mut library = None;
     let mut file = None;
     let mut i = 1;
     while i < args.len() {
@@ -65,6 +78,10 @@ fn run(args: Vec<String>) -> i32 {
             "--path" if i + 1 < args.len() => {
                 i += 1;
                 search.push(args[i].clone());
+            }
+            "--lib" if i + 1 < args.len() => {
+                i += 1;
+                library = Some(args[i].clone());
             }
             "--include" if i + 1 < args.len() => {
                 i += 1;
@@ -93,12 +110,21 @@ fn run(args: Vec<String>) -> i32 {
         }
     };
     search.insert(0, folder(&file));
+    let library = match library {
+        Some(dir) => dir,
+        None => beside_compiler(),
+    };
+    let modules = modules::library_names(&library);
+    if modules.is_empty() {
+        eprintln!("rattle-python: there is no standard library in '{}': name its folder with --lib DIR", library);
+        return 2;
+    }
     let mut dynamic = Vec::new();
     let mut unions = Vec::new();
     let (mut typed_names, mut typed_rounds) = (Vec::new(), 0);
     let mut guesses = Vec::new();
     loop {
-        let mut g = compiler::Gen::new(search.clone(), modules::library());
+        let mut g = compiler::Gen::new(search.clone(), library.clone(), modules.clone());
         g.big_ints = big_ints;
         g.trace = trace;
         g.dynamic_names = dynamic.clone();

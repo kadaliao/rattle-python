@@ -1,8 +1,0 @@
-Cat says Meow Rex says Woof Animal(Cat) Animal(Rex)
-Animal(Cat) animal dog animal dog 2 2
-['sit', 'roll'] Max Max says Woof
-True True False True True
-Dog Animal
-Vec(4, 6) Vec(4, 6) Vec(4, 6) [Vec(4, 6), Vec(0, 0)] True False
-2 4 6 24
-3 20 2 Stack[0, 10]

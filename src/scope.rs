@@ -393,6 +393,30 @@ pub fn dotted(e: &Expr) -> Option<String> {
     }
 }
 
+// The methods of `x = property(get, set)` in a class
+fn property_parts(c: &Class, v: &Expr) -> Option<(Sym, Option<Sym>)> {
+    let (f, args) = match &v.k {
+        Ex::Call(f, args) => (f, args),
+        _ => return None,
+    };
+    if !is_name(f, "property") || args.is_empty() || args.len() > 2 {
+        return None;
+    }
+    let mut parts = Vec::new();
+    for a in args.iter() {
+        let name = match &a.value.k {
+            Ex::Name(n) if a.kind == ArgKind::Pos => *n,
+            _ => return None,
+        };
+        let plain = |s: &Stmt| matches!(&s.k, St::Def(d) if d.name == name && d.decorators.is_empty());
+        if !c.body.iter().any(plain) {
+            return None;
+        }
+        parts.push(name);
+    }
+    Some((parts[0], parts.get(1).copied()))
+}
+
 impl Gen {
     pub fn new_var(&mut self, name: Sym, unit: usize) -> usize {
         self.vars.push(Var {
@@ -1322,8 +1346,8 @@ impl Gen {
                     let name = d.name.text();
                     if matches!(name.as_str(), "__getattr__" | "__getattribute__" | "__setattr__" | "__delattr__" | "__new__" | "__del__"
                         | "__init_subclass__" | "__class_getitem__" | "__set_name__" | "__get__" | "__set__" | "__delete__"
-                        | "__prepare__" | "__mro_entries__" | "__instancecheck__" | "__subclasscheck__" | "__getstate__"
-                        | "__reduce__" | "__reduce_ex__" | "__dir__" | "__copy__" | "__deepcopy__" | "__await__" | "__aiter__") {
+                        | "__prepare__" | "__mro_entries__" | "__instancecheck__" | "__subclasscheck__" | "__dir__" | "__await__"
+                        | "__aiter__") {
                         return None;
                     }
                     if d.decorators.len() > 1 {
@@ -1348,12 +1372,12 @@ impl Gen {
                     if targets.len() != 1 || !matches!(targets[0].k, Ex::Name(_)) {
                         return None;
                     }
-                    if is_name(&targets[0], "__slots__") {
+                    if is_name(&targets[0], "__slots__") || property_parts(c, v).is_some() {
                         continue;
                     }
                     let odd = |e: &Expr| matches!(&e.k, Ex::Call(f, _) if matches!(dotted(f), Some(p)
                         if matches!(p.as_str(), "property" | "staticmethod" | "classmethod" | "TypeVar")));
-                    if any_expr(v, &odd) || any_expr(v, &|e| matches!(e.k, Ex::Lambda(_) | Ex::Comp(_, _, _, _))) {
+                    if any_expr(v, &odd) && !is_name(&targets[0], "__class_getitem__") || any_expr(v, &|e| matches!(e.k, Ex::Lambda(_) | Ex::Comp(_, _, _, _))) {
                         return None;
                     }
                     // `x = x` takes the one from outside. A list of methods needs them as values.
@@ -1504,6 +1528,7 @@ impl Gen {
         let mut names = Vec::new();
         for s in c.body.iter() {
             match &s.k {
+                St::Assign(_, v) if property_parts(c, v).is_some() => {}
                 St::Assign(targets, _) => target_names(&targets[0], &mut names),
                 St::Annotated(t, _, Some(_)) => target_names(t, &mut names),
                 _ => {}
@@ -1564,6 +1589,20 @@ impl Gen {
                     if let Ex::Name(n) = &targets[0].k {
                         if n.is("__slots__") {
                             continue;
+                        }
+                        if let Some((get, set)) = property_parts(c, v) {
+                            let find = |m: Sym| match self.classes[i].members.iter().find(|(x, _)| *x == m) {
+                                Some((_, Member::Method(u))) => Some(*u),
+                                _ => None,
+                            };
+                            if let Some(get) = find(get) {
+                                let set = match set {
+                                    Some(m) => find(m),
+                                    None => None,
+                                };
+                                self.classes[i].members.push((*n, Member::Property(get, set)));
+                                continue;
+                            }
                         }
                         // `__rmul__ = __mul__` gives a method another name.
                         if let Ex::Name(m) = &v.k {

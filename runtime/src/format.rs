@@ -602,56 +602,62 @@ fn fill_field(field: &str, args: &[V], kw: &[Kw], next: &mut i64, depth: i64) ->
 
 // `text % args`
 pub fn percent(text: &str, args: &V) -> R<Str> {
-    let c: Vec<char> = text.chars().collect();
-    let items: Vec<V> = match args {
-        V::Tuple(items) => items.to_vec(),
-        other => vec![other.clone()],
+    let c = text.as_bytes();
+    let items: &[V] = match args {
+        V::Tuple(items) => items,
+        other => std::slice::from_ref(other),
     };
-    let is_map = matches!(args, V::Dict(_)) || (matches!(args, V::Inst(_)) && !matches!(args, V::Tuple(_)));
+    let is_map = match args {
+        V::Dict(_) | V::List(_) | V::Bytes(_) | V::Range(_) => true,
+        V::Inst(_) | V::Obj(_) => class_of(args).lookup(n::__getitem__).is_some(),
+        _ => false,
+    };
     let mut used = 0;
     let mut named = false;
     let mut out = String::new();
     let mut i = 0;
     while i < c.len() {
-        if c[i] != '%' {
-            out.push(c[i]);
-            i += 1;
+        if c[i] != b'%' {
+            let start = i;
+            while i < c.len() && c[i] != b'%' {
+                i += 1;
+            }
+            out.push_str(&text[start..i]);
             continue;
         }
         i += 1;
         let mut key = None;
-        if i < c.len() && c[i] == '(' {
-            let mut name = String::new();
+        if i < c.len() && c[i] == b'(' {
             let mut level = 1;
             i += 1;
+            let start = i;
             while i < c.len() {
-                if c[i] == '(' {
+                if c[i] == b'(' {
                     level += 1;
-                } else if c[i] == ')' {
+                } else if c[i] == b')' {
                     level -= 1;
                     if level == 0 {
                         break;
                     }
                 }
-                name.push(c[i]);
                 i += 1;
             }
-            i += 1;
             named = true;
-            key = Some(name);
+            key = Some(&text[start..i]);
+            i += 1;
         }
         let mut spec = Spec {
             fill: ' ', align: ' ', sign: '-', alternate: false, zero: false, width: 0, group: ' ', precision: None, kind: ' ',
         };
         let mut left = false;
-        while i < c.len() && matches!(c[i], '-' | '+' | ' ' | '#' | '0') {
+        while i < c.len() && matches!(c[i], b'-' | b'+' | b' ' | b'#' | b'0') {
             match c[i] {
-                '-' => left = true,
-                '+' => spec.sign = '+',
-                ' ' => if spec.sign != '+' {
+                b'-' => left = true,
+                b'+' => spec.sign = '+',
+                b' ' => if spec.sign != '+' {
                     spec.sign = ' ';
                 },
-                '#' => spec.alternate = true,
+                b'#' => spec.alternate = true,
                 _ => spec.zero = true,
             }
             i += 1;
@@ -663,7 +669,7 @@ pub fn percent(text: &str, args: &V) -> R<Str> {
                 None => Err(type_error("not enough arguments for format string")),
             }
         };
-        if i < c.len() && c[i] == '*' {
+        if i < c.len() && c[i] == b'*' {
             spec.width = to_index(&take()?)?;
             if spec.width < 0 {
                 left = true;
@@ -672,30 +678,33 @@ pub fn percent(text: &str, args: &V) -> R<Str> {
             i += 1;
         }
         while i < c.len() && c[i].is_ascii_digit() {
-            spec.width = spec.width * 10 + (c[i] as i64 - '0' as i64);
+            spec.width = spec.width * 10 + (c[i] - b'0') as i64;
             i += 1;
         }
-        if i < c.len() && c[i] == '.' {
+        if i < c.len() && c[i] == b'.' {
             i += 1;
             let mut p = 0;
-            if i < c.len() && c[i] == '*' {
+            if i < c.len() && c[i] == b'*' {
                 p = to_index(&take()?)?;
                 i += 1;
             }
             while i < c.len() && c[i].is_ascii_digit() {
-                p = p * 10 + (c[i] as i64 - '0' as i64);
+                p = p * 10 + (c[i] - b'0') as i64;
                 i += 1;
             }
             spec.precision = Some(if p < 0 { 0 } else { p as usize });
         }
-        while i < c.len() && matches!(c[i], 'l' | 'h' | 'L') {
+        while i < c.len() && matches!(c[i], b'l' | b'h' | b'L') {
             i += 1;
         }
-        if i >= c.len() {
-            return Err(value_error("incomplete format"));
-        }
-        let kind = c[i];
-        i += 1;
+        let kind = match text.get(i..) {
+            Some(rest) => match rest.chars().next() {
+                Some(kind) => kind,
+                None => return Err(value_error("incomplete format")),
+            },
+            None => return Err(value_error("incomplete format")),
+        };
+        i += kind.len_utf8();
         if kind == '%' {
             out.push('%');
             continue;
@@ -713,7 +722,20 @@ pub fn percent(text: &str, args: &V) -> R<Str> {
             spec.align = '<';
             spec.zero = false;
         }
-        let text = match kind {
+        if spec.width == 0 && spec.precision.is_none() {
+            match (kind, &v) {
+                ('s', _) => {
+                    show_v(&v, &mut out)?;
+                    continue;
+                }
+                ('d' | 'i', V::Int(whole)) if spec.sign == '-' => {
+                    out.push_str(int_text(*whole).as_str());
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        let shown = match kind {
             's' | 'r' | 'a' => {
                 let body = match kind {
                     's' => str_of(&v)?,
@@ -773,10 +795,10 @@ pub fn percent(text: &str, args: &V) -> R<Str> {
                 format_float_spec(to_float(&v)?, &spec)?
             }
             other => {
-                return Err(value_error(&format!("unsupported format character '{}' (0x{:x}) at index {}", other, other as u32, i - 1)));
+                return Err(value_error(&format!("unsupported format character '{}' (0x{:x}) at index {}", other, other as u32, text[..i].chars().count() - 1)));
             }
         };
-        out.push_str(text.as_str());
+        out.push_str(shown.as_str());
     }
     if !named && used < items.len() && !is_map {
         return Err(type_error("not all arguments converted during string formatting"));

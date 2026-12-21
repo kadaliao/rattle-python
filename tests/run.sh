@@ -1,41 +1,44 @@
 #!/bin/bash
-# usage: tests/run.sh /path/to/interpreter-binary
-BIN="$1"
-if [ -z "$BIN" ]; then
-  echo "usage: $0 /path/to/interpreter-binary" >&2
-  exit 2
-fi
-DIR="$(cd "$(dirname "$0")" && pwd)"
-TMP="$(mktemp -d)"
-trap 'rm -rf "$TMP"' EXIT
-pass=0
-total=0
-for f in "$DIR"/*.py; do
-  [ -e "$f" ] || continue
-  total=$((total + 1))
-  name="$(basename "$f")"
-  expected="${f%.py}.expected"
-  perl -e 'alarm 10; exec @ARGV' -- "$BIN" "$f" > "$TMP/out" 2> "$TMP/err"
-  rc=$?
-  if [ -f "$expected" ] && diff "$expected" "$TMP/out" > "$TMP/diff" 2>&1; then
-    pass=$((pass + 1))
-    if [ $rc -ne 0 ]; then
-      echo "PASS $name (warning: exit code $rc)"
-    else
-      echo "PASS $name"
-    fi
-  else
-    echo "FAIL $name (exit code $rc)"
-    if [ -f "$expected" ]; then
-      head -n 10 "$TMP/diff" | sed 's/^/    /'
-    else
-      echo "    missing $expected"
-    fi
-    if [ -s "$TMP/err" ]; then
-      echo "    stderr:"
-      head -n 5 "$TMP/err" | sed 's/^/      /'
-    fi
+# Compiles the tests and compares what they print with CPython, which has to be python3.
+#
+# usage: tests/run.sh COMPILER [TEST.py...]
+#
+# Uses rustc in place of Rattle to be quick, so it proves nothing. COMPILER is the compiler, built with
+# Rattle or rustc. JOBS sets how many tests run at a time.
+set -u
+if [ $# -lt 1 ]; then awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; exit 2; fi
+compiler=$(cd "$(dirname "$1")" && pwd)/$(basename "$1"); shift
+root=$(cd "$(dirname "$0")/.." && pwd)
+[ $# -gt 0 ] || set -- "$root"/tests/language/*.py "$root"/tests/library/*.py "$root"/tests/stops/*.py
+work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+export compiler root work
+rustc --edition 2024 -O --crate-type rlib --crate-name rt -o "$work/librt.rlib" "$root/runtime/src/lib.rs" 2> "$work/rt.err" ||
+  { grep -E '^error' -A 6 "$work/rt.err" | head -40; exit 1; }
+
+check() {
+  local test=$1 dir; dir=$work/$(basename "$(dirname "$test")")_$(basename "$test" .py)
+  local name; name=$(basename "$(dirname "$test")")/$(basename "$test" .py)
+  mkdir -p "$dir"
+  local input=/dev/null; [ ! -e "${test%.py}.input" ] || input=${test%.py}.input
+  # A test names the options that it needs in its first line.
+  local options; options=$(sed -n '1s/^# flags: //p' "$test")
+  if ! "$compiler" --lib "$root/lib" $options "$test" > "$dir/main.rs" 2> "$dir/err"; then
+    echo "FAIL $name: $(tail -1 "$dir/err")"; return
   fi
-done
-echo "$pass/$total passed"
-[ "$pass" -eq "$total" ]
+  if ! rustc --edition 2024 -C opt-level=0 "$dir/main.rs" --extern "rt=$work/librt.rlib" -o "$dir/run" 2> "$dir/err"; then
+    echo "FAIL $name: rustc refuses the code"; grep -E '^error' -A 6 "$dir/err" | head -24; return
+  fi
+  "$dir/run" < "$input" > "$dir/out" 2> "$dir/out.err"; echo "exit $?" >> "$dir/out"; tail -1 "$dir/out.err" >> "$dir/out"
+  # A test in stops/ does what a compiled program can't: it has to stop there with this message.
+  local stops; stops=$(sed -n '1s/^# stops: //p' "$test")
+  if [ -n "$stops" ]; then
+    if grep -q '^exit 1$' "$dir/out" && grep -qF -- "$stops" "$dir/out.err"; then echo "PASS $name"; else echo "FAIL $name"; cat "$dir/out" "$dir/out.err"; fi
+    return
+  fi
+  python3 "$test" < "$input" > "$dir/want" 2> "$dir/want.err"; echo "exit $?" >> "$dir/want"; tail -1 "$dir/want.err" >> "$dir/want"
+  if cmp -s "$dir/out" "$dir/want"; then echo "PASS $name"; else echo "FAIL $name"; diff "$dir/out" "$dir/want" | head -20; fi
+}
+export -f check
+printf '%s\n' "$@" | xargs -P "${JOBS:-6}" -I{} bash -c 'check "$1"' _ {} | tee "$work/results"
+echo "$(grep -c '^PASS' "$work/results")/$# passed"
+! grep -q '^FAIL' "$work/results"

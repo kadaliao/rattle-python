@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Takes modules over from CPython's own library, and lists all modules for the compiler.
+"""Takes modules over from CPython's own library.
 
-usage: library.py [CPYTHON_LIB_DIR]
+usage: library.py CPYTHON_LIB_DIR
 
-With a folder, copies the modules named here to src/lib/cpython, with the changes that they need. Always writes
-src/library.rs, which puts all modules of src/lib/ and src/lib/cpython/ into the compiler."""
+Copies the modules named here from that folder to lib/cpython, with the changes that they need."""
 import pathlib
 import sys
 
@@ -150,7 +149,7 @@ TAKEN = {
 }
 
 def take(folder):
-    out = ROOT / "src/lib/cpython"
+    out = ROOT / "lib/cpython"
     out.mkdir(exist_ok=True)
     for name, changes in TAKEN.items():
         path = name.replace(".", "/")
@@ -170,17 +169,4 @@ def take(folder):
             text = "# Taken from CPython 3.13 with changes: see scripts/library.py.\n" + text
         (out / f"{name}.py").write_text(text)
 
-def write_list():
-    found = {}
-    for folder in ("lib/cpython", "lib"):
-        for path in (ROOT / "src" / folder).glob("*.py"):
-            found[path.stem] = f"{folder}/{path.name}"
-    lines = ["// Written by scripts/library.py: the modules that come with the compiler.", "",
-             f"pub const LIBRARY: [(&str, &str); {len(found)}] = ["]
-    lines += [f'    ("{name}", include_str!("{path}")),' for name, path in sorted(found.items())]
-    lines.append("];")
-    (ROOT / "src/library.rs").write_text("\n".join(lines) + "\n")
-
-if len(sys.argv) > 1:
-    take(pathlib.Path(sys.argv[1]))
-write_list()
+take(pathlib.Path(sys.argv[1]))

@@ -1053,7 +1053,11 @@ impl Instance {
             return d.clone();
         }
         let old = self.attrs.replace(Names::new());
-        let d = attrs_dict(old.items());
+        let pairs = old.items.into_iter().map(|(name, v)| (V::Str(name_text(name)), v)).collect();
+        let d = match Dict::of_unique(pairs) {
+            Ok(d) => d,
+            Err(_) => Dict::new(),
+        };
         *self.dict.borrow_mut() = Some(d.clone());
         d
     }

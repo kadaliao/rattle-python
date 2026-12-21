@@ -1,16 +1,18 @@
 #!/bin/bash
 # usage: scripts/prove.sh RATTLE_DIR OUT_DIR [PHASE...]
 #
-# Compiles the interpreter with Rattle and proves it, which leaves the verified
-# executable in OUT_DIR/python.
+# Compiles the Python compiler and the runtime of compiled programs with Rattle,
+# and proves both. It leaves the verified compiler in OUT_DIR/python, and what
+# scripts/compile.sh needs in OUT_DIR.
 #
 # RATTLE_DIR is the rattle/ folder of a Rattle checkout at commit 3237c149, with
 # the compiler built in build/rattle. The script first copies src/ to
-# RATTLE_DIR/examples/python/src, because the executable records the paths of
-# its sources for panic messages, and that path gives the same bytes as the
-# release.
+# RATTLE_DIR/examples/python/src and runtime/src/ to
+# RATTLE_DIR/examples/python-runtime/src, because the executable records the
+# paths of its sources for panic messages, and these paths give the same bytes as
+# the release.
 #
-# The phases are list, logic, interfaces, contracts, python, library, bodies and
+# The phases are list, logic, interfaces, contracts, library, python, bodies and
 # verdict. With none given, all of them run. A step that finished is skipped
 # when you run the script again, so delete OUT_DIR to start over.
 #
@@ -24,31 +26,36 @@ repo=$(cd "$(dirname "$0")/.." && pwd)
 R=$(cd "$1" && pwd) out=$(realpath -m "$2"); shift 2
 compiler=$R/build/rattle
 [ -x "$compiler" ] || { echo "$compiler isn't there: build Rattle's compiler first" >&2; exit 1; }
-[ $# -gt 0 ] || set -- list logic interfaces contracts python library bodies verdict
-# The interpreter's folder in RATTLE_DIR, and the name of its theorem. demo/catch-a-bug.sh changes them.
+[ $# -gt 0 ] || set -- list logic interfaces contracts library python bodies verdict
+# The folder of the crate in RATTLE_DIR, and the name of its theorem. scripts/compile.sh and
+# demo/catch-a-bug.sh change them.
 crate_dir=${CRATE_DIR:-examples/python} theorem_name=${THEOREM_NAME:-python}
+runtime_dir=${RUNTIME_DIR:-examples/python-runtime}
 THREADS=${THREADS:-$(nproc)} OPT_LEVEL=${OPT_LEVEL--O3}
 export LC_ALL=C GLIBC_TUNABLES=glibc.malloc.top_pad=67108864:glibc.malloc.hugetlb=1:glibc.malloc.tcache_count=1000
 cd "$R"
-if [ -z "${CRATE_DIR:-}" ]; then mkdir -p examples/python/src && cp "$repo"/src/*.rs examples/python/src/; fi
+if [ -z "${CRATE_DIR:-}" ]; then
+  rm -rf examples/python/src "$runtime_dir/src"; mkdir -p examples/python "$runtime_dir"
+  cp -R "$repo/src" examples/python/src; cp -R "$repo/runtime/src" "$runtime_dir/src"
+fi
 mkdir -p "$out"
 say() { echo "== $(date +%T) $*"; }
 # OrbStack's Rosetta prints a harmless line about DT_STRTAB each time the compiler starts.
 quiet() { grep -v OrbStack "$1" | head -"${LINES_MAX:-60}" | cut -c1-400; }
 
-LIBS="core os access global alloc heap std"
+LIBS="core os access global alloc heap std rt"
 declare -A DEPS=([core]="" [os]="core" [access]="core os" [global]="core" [alloc]="core global" [heap]="core access os"
-  [std]="core access alloc global heap os" [python]="core std")
+  [std]="core access alloc global heap os" [rt]="core std" [python]="core std rt")
 # Every library crate below each crate
 declare -A BELOW=([core]="" [os]="core" [access]="core os" [global]="core" [alloc]="core global" [heap]="core os access"
-  [std]="core os access global alloc heap" [python]="core os access global alloc heap std")
-declare -A DEPTH=([core]=2 [os]=1 [access]=0 [global]="" [alloc]=6 [heap]=4 [std]=9 [python]="")
-declare -A CONST=([alloc]=1 [heap]=1 [std]=1)
+  [std]="core os access global alloc heap" [rt]="core os access global alloc heap std" [python]="core os access global alloc heap std rt")
+declare -A DEPTH=([core]=2 [os]=1 [access]=0 [global]="" [alloc]=6 [heap]=4 [std]=9 [rt]="" [python]="")
+declare -A CONST=([rt]=1 [python]=1 [alloc]=1 [heap]=1 [std]=1)
 declare -A UNPROVED=([core]="any-outline-unproved mem-unproved object-unproved slice-disjoint-unproved"
   [alloc]="alloc-unproved object-unproved vec-unproved"
   [std]="error-unproved object-unproved rc-object-counts-unproved string-unproved sync-arc-object-counts-unproved")
-folder() { if [ "$1" = python ]; then echo "$crate_dir"; else echo "library/$1"; fi; }
-root() { if [ "$1" = python ]; then echo "$crate_dir/src/main.rs"; else echo "library/$1/src/lib.rt"; fi; }
+folder() { if [ "$1" = python ]; then echo "$crate_dir"; elif [ "$1" = rt ]; then echo "$runtime_dir"; else echo "library/$1"; fi; }
+root() { if [ "$1" = python ]; then echo "$crate_dir/src/main.rs"; elif [ "$1" = rt ]; then echo "$runtime_dir/src/lib.rs"; else echo "library/$1/src/lib.rt"; fi; }
 each() { local option=$1 ext=$2 c; shift 2; for c; do echo "$option" "$out/$c.$ext"; done; }
 
 # The logic libraries, as folder and name, each after those it uses
@@ -140,7 +147,7 @@ for phase; do
         plain "$c.rtb" bodies "$c" $(each --interface rti ${DEPS[$c]}) $(each --codegen-interface rtc ${DEPS[$c]}) \
           --export-output "$out/$c.rtg" "$(root "$c")"
       done; echo "   $(ls "$out"/*.rtb | wc -l) bodies" ;;
-    verdict) run python.verdict verdict python linux $OPT_LEVEL --checked-logic "$out/checked_linux_logic" \
+    verdict) run python.verdict verdict python linux $OPT_LEVEL ${WHOLE_PROGRAM:+--whole-program} --checked-logic "$out/checked_linux_logic" \
         $(each --bodies rtb $LIBS python) $(each "" theorem $LIBS python)
       install -m 755 "$out/python.verdict" "$out/python"
       echo "   $out/python"; echo "   sha256 $(sha256sum "$out/python" | cut -d' ' -f1)" ;;

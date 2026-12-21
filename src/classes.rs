@@ -94,6 +94,7 @@ fn has_method(t: &Ty, name: &str) -> bool {
 impl Gen {
     // Asks to start again with a class, and those that come from it, made when the program runs
     pub fn make_dynamic<T>(&mut self, c: usize) -> C<T> {
+        if std::env::var("WHY").is_ok() { eprintln!("DYN {} line {} of {}", self.classes[c].name.text(), self.line, self.modules[self.units[self.fun.unit].module].name); }
         let mut keys = self.class_keys(c);
         if keys.len() > 1 && !self.classes[c].mixed {
             // Only the class at the top of its own line, not all that it is used together with
@@ -696,9 +697,8 @@ impl Gen {
                 let groups = self.groups(c, name);
                 let is_property = |m: &Option<(usize, Member)>| matches!(m, Some((_, Member::Property(_, _))));
                 if groups.iter().any(|(m, _)| is_property(m)) {
-                    if groups.len() > 1 && !groups.iter().all(|(m, _)| is_property(m)) {
-                        return self.make_dynamic(c);
-                    }
+                    // In other classes it's a field.
+                    let field = if groups.iter().all(|(m, _)| is_property(m)) { None } else { Some(self.add_field(c, name)) };
                     let mut lets = String::new();
                     let obj = if groups.len() == 1 { v } else { self.settle(v, &mut lets) };
                     let val = if groups.len() == 1 { val } else { self.settle(val, &mut lets) };
@@ -713,6 +713,11 @@ impl Gen {
                                 None => self.throw(&format!("no_setter({}, {})", quote(&self.classes[owner].name.text()), quote(&text))),
                             };
                             arms.push((classes, out));
+                        } else if let Some(i) = field {
+                            let d = classes[0];
+                            let me = Val { ty: Ty::Inst(d), ..obj.clone() };
+                            let code = self.capture(&mut |g: &mut Gen| g.write_field(&me, d, i, &val))?;
+                            arms.push((classes, own(format!("({{\n{}}})", code), Ty::None)));
                         }
                     }
                     let out = if arms.len() == 1 { arms.remove(0).1 } else { self.by_class(&obj.code, arms)? };
@@ -1274,6 +1279,10 @@ impl Gen {
         let mut attrs = Vec::new();
         for (name, m) in self.classes[i].members.clone() {
             if !self.is_listed(i, name, &m) {
+                continue;
+            }
+            // What `C.name = value` adds later comes with that statement.
+            if matches!(m, Member::Var(_)) && !self.classes[i].names.contains_key(&name) {
                 continue;
             }
             let id = self.name_id(name);

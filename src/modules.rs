@@ -187,9 +187,23 @@ pub const NATIVES: &[(&str, &str, &str, &str)] = &[
     ("base32_decode", "base32_decode", "vbb", "v"),
 ];
 
-// The modules that come with the compiler
-pub fn library() -> Vec<(String, String)> {
-    crate::library::LIBRARY.iter().map(|(name, src)| (name.to_string(), src.to_string())).collect()
+// The modules of the standard library in a folder: lib/a.b.py and lib/cpython/a.b.py have the module a.b
+pub fn library_names(dir: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for folder in [dir.to_string(), format!("{}/cpython", dir)] {
+        if let Ok(files) = fs::read_dir(folder.as_str()) {
+            for file in files {
+                if let Ok(file) = file {
+                    if let Some(name) = file.file_name().to_str() {
+                        if let Some(name) = name.strip_suffix(".py") {
+                            out.push(name.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 // The number of a class of the runtime
@@ -277,10 +291,16 @@ impl Gen {
     }
 
     fn find_library(&self, name: &str) -> Option<(String, String, bool, bool)> {
-        let (_, src) = self.library.iter().find(|(n, _)| n.as_str() == name)?;
-        let start = format!("{}.", name);
-        let package = self.library.iter().any(|(n, _)| n.starts_with(start.as_str()));
-        Some((src.clone(), format!("<{}>", name), package, true))
+        if !self.library_names.iter().any(|n| n.as_str() == name) {
+            return None;
+        }
+        let src = match fs::read_to_string(format!("{}/{}.py", self.library, name)) {
+            Ok(src) => src,
+            Err(_) => fs::read_to_string(format!("{}/cpython/{}.py", self.library, name)).ok()?,
+        };
+        let below = format!("{}.", name);
+        let package = self.library_names.iter().any(|n| n.starts_with(below.as_str()));
+        Some((src, format!("<{}>", name), package, true))
     }
 
     // Loads a module, and those around it, unless the program has it already.
