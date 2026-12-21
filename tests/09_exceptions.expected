@@ -1,0 +1,17 @@
+0.5 None
+KeyError caught
+IndexError caught
+int div by zero caught
+ok: 6
+done 3
+error: negative: -1 negative: -1
+done -1
+1
+NotFound: missing y NotFound
+caught as base: missing q True True
+generic: app
+cleanup runs
+from try
+outer finally
+propagated: negative: -5
+[0, 1, 3]

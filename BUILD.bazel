@@ -1,0 +1,8 @@
+load("//bazel:rules.bzl", "rattle_binary")
+
+# A Python interpreter in Rattle's Rust dialect. Run it with
+# `bazel run //examples/python -- FILE.py`.
+rattle_binary(
+    name = "python",
+    deps = ["//library/std"],
+)

@@ -1,0 +1,35 @@
+#!/bin/bash
+# usage: demo/catch-a-bug.sh RATTLE_DIR OUT_DIR
+#
+# Puts the out-of-bounds read in demo/bug.patch into a copy of the interpreter
+# and asks Rattle to prove the copy, which fails at that line. OUT_DIR must hold
+# a finished run of scripts/prove.sh, whose checked logic and library contracts
+# this reuses. If rustc is installed, the same copy is then built as ordinary
+# Rust, which compiles and runs as if nothing were wrong.
+set -uo pipefail
+if [ $# -ne 2 ]; then awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; exit 2; fi
+repo=$(cd "$(dirname "$0")/.." && pwd)
+R=$(cd "$1" && pwd) out=$2
+copy=examples/python-bug
+rm -rf "${R:?}/$copy"; mkdir -p "$R/$copy"; cp -R "$repo/src" "$R/$copy/"
+patch -s -p1 -d "$R/$copy" < "$repo/demo/bug.patch" || exit 1
+
+echo "The bug, in src/main.rs:"
+echo
+sed -n 49,53p "$R/$copy/src/main.rs"
+echo
+echo "Rattle:"
+if CRATE_DIR=$copy THEOREM_NAME=bug LINES_MAX=${LINES_MAX:-8} "$repo/scripts/prove.sh" "$R" "$out" python; then
+  echo "Rattle proved the copy with the bug, which it shouldn't have."
+  exit 1
+fi
+
+if command -v rustc > /dev/null; then
+  echo
+  echo "rustc:"
+  tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+  rustc --edition 2021 -O "$R/$copy/src/main.rs" -o "$tmp/python-bug" && echo "   compiled"
+  echo '   $ python-bug -c '\''print("hello")'\'
+  "$tmp/python-bug" -c 'print("hello")' 2>&1 | sed 's/^/   /'
+  echo "   exit status ${PIPESTATUS[0]}"
+fi

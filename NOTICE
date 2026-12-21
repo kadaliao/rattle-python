@@ -1,0 +1,9 @@
+rattle-python
+Copyright 2026 Kada Liao
+
+The executable in each release is compiled from this project's sources together with the standard library
+of Rattle (https://github.com/anthropics/rattle), Copyright 2026 Anthropic PBC, under the Apache License 2.0.
+That library contains code adapted from other projects. The release includes Rattle's license and notices, and
+the licenses of those projects, in THIRD_PARTY/.
+
+This project is independent, and isn't made or endorsed by Anthropic.
