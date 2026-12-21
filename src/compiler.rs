@@ -114,6 +114,13 @@ pub struct Gen {
     pub unions: Vec<Vec<ClassKey>>,
     pub mixed: HashMap<usize, usize>,
     pub united: bool,
+    // The functions that have a second version for the types in their annotations: what is known about them
+    // when all starts again, how often that happened, the second definitions, and the units of both
+    pub typed_names: Vec<crate::typed::DefKey>,
+    pub typed_rounds: usize,
+    pub again: bool,
+    pub copies: HashMap<usize, Rc<Def>>,
+    pub typed_of: HashMap<usize, usize>,
     // The classes whose objects may have a field, by its name
     pub owners: HashMap<Sym, Vec<usize>>,
     // The methods of classes that aren't structs, with their module
@@ -303,6 +310,11 @@ impl Gen {
             plain_modules: Vec::new(),
             dynamic_names: Vec::new(),
             unions: Vec::new(),
+            typed_names: Vec::new(),
+            typed_rounds: 0,
+            again: false,
+            copies: HashMap::new(),
+            typed_of: HashMap::new(),
             mixed: HashMap::new(),
             united: false,
             owners: HashMap::new(),
@@ -890,6 +902,14 @@ impl Gen {
         }
     }
 
+    // The same as something that is a reference already
+    pub fn peek_ref(&self, v: &Val) -> String {
+        match v.how {
+            How::Held => self.peek(v),
+            _ => self.by_ref(v),
+        }
+    }
+
     // Whether the types aren't far enough to tell what the value is. What comes of it is as unknown then,
     // and a later pass knows more.
     pub fn is_open(&self, v: &Val) -> bool {
@@ -1440,8 +1460,12 @@ impl Gen {
                 args.push(if is_copy(&ty) { code } else { format!("&{}", code) });
             }
         }
-        let call = self.unit_call(u, given, args);
-        let result = self.finish_call(u, call);
+        let result = if self.typed_of.contains_key(&u) {
+            self.call_any(u)?
+        } else {
+            let call = self.unit_call(u, given, args);
+            self.finish_call(u, call)
+        };
         let result = self.convert(&result, &Ty::Dyn)?;
         self.fun.errs.pop();
         let def = self.units[u].def.clone();
@@ -1761,6 +1785,7 @@ impl Gen {
             if std::env::var("WHY").is_ok() { eprintln!("round {} {}", rounds, self.why); }
             if !self.changed {
                 if self.settled {
+                    self.wish_typed()?;
                     break (functions, classes);
                 }
                 self.settle_types();

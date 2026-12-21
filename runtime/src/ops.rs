@@ -603,6 +603,18 @@ pub fn in_place(op: Op, a: &mut V, b: &V) -> R<()> {
     Ok(())
 }
 
+// `x += n` and `x -= n`, for a number in the program
+#[inline]
+pub fn in_place_by(a: &mut V, n: i64) -> R<()> {
+    if let V::Int(x) = a {
+        if let Some(v) = x.checked_add(n) {
+            *x = v;
+            return Ok(());
+        }
+    }
+    if n < 0 { in_place(Op::Sub, a, &V::Int(-n)) } else { in_place(Op::Add, a, &V::Int(n)) }
+}
+
 #[inline(never)]
 fn in_place_slow(op: Op, a: &V, b: &V) -> R<V> {
     if let V::Obj(_) = a {
@@ -935,11 +947,32 @@ pub fn eq(a: &V, b: &V) -> R<bool> {
         (V::Int(x), V::Int(y)) => Ok(*x == *y),
         (V::Str(x), V::Str(y)) => Ok(x.same(y)),
         (V::None, V::None) => Ok(true),
+        (V::Tuple(x), V::Tuple(y)) => if Rc::ptr_eq(x, y) { Ok(true) } else { equal_items(x, y) },
         _ => eq_slow(a, b),
     }
 }
 
+// `a == n`
+#[inline]
+pub fn eq_int(a: &V, n: i64) -> R<bool> {
+    match a {
+        V::Int(i) => Ok(*i == n),
+        _ => eq_slow(a, &V::Int(n)),
+    }
+}
+
 fn eq_slow(a: &V, b: &V) -> R<bool> {
+    if let (V::Inst(x), V::Inst(y)) = (a, b) {
+        if x.class().is_plainly_equal() && y.class().is_plainly_equal() {
+            if same(a, b) {
+                return Ok(true);
+            }
+            return match (x.base(), y.base()) {
+                (V::None, _) | (_, V::None) => Ok(false),
+                (x, y) => eq(&x, &y),
+            };
+        }
+    }
     if is_object(a) || is_object(b) {
         if let Some(out) = exact_order("==", a, b)? {
             return Ok(out);
@@ -984,12 +1017,17 @@ fn number_order(a: &V, b: &V) -> R<Option<f64>> {
 }
 
 fn equal_builtin(a: &V, b: &V) -> R<bool> {
+    match (a, b) {
+        (V::Tuple(x), V::Tuple(y)) => return if Rc::ptr_eq(x, y) { Ok(true) } else { equal_items(x, y) },
+        (V::Bytes(x), V::Bytes(y)) => return Ok(x == y),
+        (V::Str(x), V::Str(y)) => return Ok(x.same(y)),
+        (V::Str(_), _) | (_, V::Str(_)) => return Ok(false),
+        _ => {}
+    }
     if let Some(o) = number_order(a, b)? {
         return Ok(o == 0.0);
     }
     match (a, b) {
-        (V::Str(x), V::Str(y)) => Ok(x.same(y)),
-        (V::Tuple(x), V::Tuple(y)) => equal_items(x, y),
         (V::List(x), V::List(y)) => x.equal(y),
         (V::Deque(x), V::Deque(y)) => equal_items(&x.list(), &y.list()),
         (V::Dict(x), V::Dict(y)) => x.equal(y),
@@ -1223,7 +1261,11 @@ pub fn hash_v(v: &V) -> R<i64> {
         V::Tuple(items) => {
             let mut h = TupleHash::new();
             for x in items.iter() {
-                h.add(hash_v(x)?);
+                h.add(match x {
+                    V::Int(i) => hash_int(*i),
+                    V::Inst(i) if i.kept_hash().get() != -1 => i.kept_hash().get(),
+                    _ => hash_v(x)?,
+                });
             }
             h.end()
         }
@@ -1704,12 +1746,28 @@ fn contains_by_steps(v: &V, x: &V) -> R<bool> {
 }
 
 pub fn find_bytes(bytes: &[u8], part: &[u8], from: usize) -> Option<usize> {
+    if from > bytes.len() || part.len() > bytes.len() - from {
+        return None;
+    }
+    let first = match part.first() {
+        Some(b) => *b,
+        None => return Some(from),
+    };
     let mut i = from;
-    while i + part.len() <= bytes.len() {
-        if &bytes[i..i + part.len()] == part {
-            return Some(i);
+    let last = bytes.len() - part.len();
+    while i <= last {
+        let end = (i + 64).min(last + 1);
+        // Many bytes at once, as long as none may be where the part starts
+        if !bytes[i..end].contains(&first) {
+            i = end;
+            continue;
         }
-        i += 1;
+        while i < end {
+            if bytes[i] == first && &bytes[i..i + part.len()] == part {
+                return Some(i);
+            }
+            i += 1;
+        }
     }
     None
 }

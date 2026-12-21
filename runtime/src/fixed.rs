@@ -57,6 +57,15 @@ impl<T: Value> Row<T> {
         Ok(false)
     }
 
+    pub fn has_v(&self, v: &V) -> R<bool> {
+        for x in self.0.iter() {
+            if eq(&x.to_v(), v)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     pub fn count(&self, v: &T) -> R<i64> {
         let mut n = 0;
         for x in self.0.iter() {
@@ -228,6 +237,10 @@ impl<T: Value> Frozen<T> {
     pub fn contains(&self, v: &T) -> R<bool> {
         self.0.contains(v)
     }
+
+    pub fn has_v(&self, v: &V) -> R<bool> {
+        self.0.has_v(v)
+    }
 }
 
 impl<T: Value> Value for Frozen<T> {
@@ -267,6 +280,27 @@ impl<T: Value> Value for Frozen<T> {
     fn truth(&self) -> R<bool> {
         Ok(!self.0.is_empty())
     }
+}
+
+// Whether a set has none of the items, or all of them
+pub fn has_none<T: Value, I: Steps<Item = T>>(set: &Set<T>, items: I) -> R<bool> {
+    let mut items = items;
+    while let Some(x) = items.step()? {
+        if set.contains(&x)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+pub fn has_all<T: Value, I: Steps<Item = T>>(set: &Set<T>, items: I) -> R<bool> {
+    let mut items = items;
+    while let Some(x) = items.step()? {
+        if !set.contains(&x)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 pub fn to_frozen<T: Value, I: Steps<Item = T>>(items: I) -> R<Frozen<T>> {

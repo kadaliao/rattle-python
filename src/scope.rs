@@ -916,6 +916,18 @@ impl Gen {
         }
         self.scan_unit(u)?;
         self.scan.unit = unit;
+        if let Some(copy) = self.copies.get(&def.id).cloned() {
+            let t = self.new_unit(kind, copy.clone(), Some(parent), self.units[parent].module);
+            self.units[t].around = self.scan.comps.clone();
+            self.units[t].class = class;
+            self.units[t].defaults = self.units[u].defaults.clone();
+            self.units[t].value = self.units[u].value;
+            self.units[t].qual = self.units[u].qual.clone();
+            self.unit_of.insert(copy.id, t);
+            self.typed_of.insert(u, t);
+            self.scan_unit(t)?;
+            self.scan.unit = unit;
+        }
         // What it takes from here may have no value yet.
         for v in self.units[u].captures.clone() {
             if self.vars[v].unit == unit && !self.vars[v].comp && v >= self.scan.first && v - self.scan.first < self.scan.set.len()

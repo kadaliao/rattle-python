@@ -34,14 +34,19 @@ fn add_digits(a: &[u32], b: &[u32]) -> Vec<u32> {
     let (a, b) = if a.len() < b.len() { (b, a) } else { (a, b) };
     let mut out = Vec::with_capacity(a.len() + 1);
     let mut carry = 0u64;
-    let mut i = 0;
-    while i < a.len() {
-        let y = if i < b.len() { b[i] as u64 } else { 0 };
-        let sum = a[i] as u64 + y + carry;
+    for (x, y) in a.iter().zip(b.iter()) {
+        let sum = *x as u64 + *y as u64 + carry;
+        out.push(sum as u32);
+        carry = sum >> 32;
+    }
+    let mut i = b.len();
+    while i < a.len() && carry > 0 {
+        let sum = a[i] as u64 + carry;
         out.push(sum as u32);
         carry = sum >> 32;
         i += 1;
     }
+    out.extend_from_slice(&a[i..]);
     if carry > 0 {
         out.push(carry as u32);
     }
@@ -68,27 +73,48 @@ fn sub_digits(a: &[u32], b: &[u32]) -> Vec<u32> {
     out
 }
 
+// Two digits as one of 64 bits
+#[inline]
+fn pair(d: &[u32]) -> u64 {
+    d[0] as u64 | (d[1] as u64) << 32
+}
+
+// out += x * b, where the two digits of `out` after those of b are still 0
+fn add_row(out: &mut [u32], x: u64, b: &[u32]) {
+    let n = b.len();
+    let mut carry = 0u64;
+    for (o, d) in out.chunks_exact_mut(2).zip(b.chunks_exact(2)) {
+        let t = x as u128 * pair(d) as u128 + pair(o) as u128 + carry as u128;
+        o[0] = t as u32;
+        o[1] = (t >> 32) as u32;
+        carry = (t >> 64) as u64;
+    }
+    if n % 2 == 0 {
+        out[n] = carry as u32;
+        out[n + 1] = (carry >> 32) as u32;
+    } else {
+        let t = x as u128 * b[n - 1] as u128 + out[n - 1] as u128 + carry as u128;
+        out[n - 1] = t as u32;
+        out[n] = (t >> 32) as u32;
+        out[n + 1] = (t >> 64) as u32;
+    }
+}
+
 fn mul_digits(a: &[u32], b: &[u32]) -> Vec<u32> {
-    if a.is_empty() || b.is_empty() {
+    let (a, b) = if a.len() > b.len() { (b, a) } else { (a, b) };
+    if a.is_empty() {
         return Vec::new();
     }
-    let half = (if a.len() > b.len() { a.len() } else { b.len() } + 1) / 2;
-    if a.len() < 40 || b.len() < 40 || a.len() <= half || b.len() <= half {
-        let mut out = vec![0u32; a.len() + b.len()];
+    let half = (b.len() + 1) / 2;
+    if a.len() < 80 || a.len() <= half {
+        let mut out = vec![0u32; a.len() + b.len() + 1];
         let mut i = 0;
-        while i < a.len() {
-            let x = a[i] as u64;
-            let mut carry = 0u64;
-            let row = &mut out[i..];
-            let mut j = 0;
-            while j < b.len() {
-                let t = x * b[j] as u64 + row[j] as u64 + carry;
-                row[j] = t as u32;
-                carry = t >> 32;
-                j += 1;
-            }
-            row[b.len()] = carry as u32;
-            i += 1;
+        while i + 1 < a.len() {
+            add_row(&mut out[i..], pair(&a[i..]), b);
+            i += 2;
+        }
+        if i < a.len() {
+            add_row(&mut out[i..], a[i] as u64, b);
         }
         trim(&mut out);
         return out;

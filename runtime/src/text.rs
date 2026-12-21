@@ -237,12 +237,27 @@ impl Str {
         }
     }
 
+    #[inline]
     pub fn is(&self, other: &str) -> bool {
         self.as_bytes() == other.as_bytes()
     }
 
+    #[inline]
     pub fn same(&self, other: &Str) -> bool {
-        self.as_bytes() == other.as_bytes()
+        match (self, other) {
+            (Str::Short(n, a), Str::Short(m, b)) => {
+                if n != m {
+                    return false;
+                }
+                // What is after the text doesn't count.
+                let n = *n as usize;
+                if n <= 8 {
+                    return n == 0 || (eight(a, 0) ^ eight(b, 0)) << (64 - 8 * n) == 0;
+                }
+                eight(a, 0) == eight(b, 0) && eight(a, n - 8) == eight(b, n - 8) && (n <= 16 || eight(a, 8) == eight(b, 8))
+            }
+            _ => self.as_bytes() == other.as_bytes(),
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -439,7 +454,18 @@ impl Str {
         if let Str::Long(text) = self {
             n = text.with_marks(|m| match m.places.get(at / MARK) {
                 Some(place) if at < m.len => {
+                    let i = at / MARK;
                     at %= MARK;
+                    let (bytes, chars) = match m.places.get(i + 1) {
+                        Some(next) => (*next - *place, MARK),
+                        None => (text.chars.len() - *place, m.len - i * MARK),
+                    };
+                    if bytes == chars {
+                        // Only ASCII from here to the next mark
+                        let n = *place + at;
+                        at = 0;
+                        return n;
+                    }
                     *place
                 }
                 _ => {
@@ -1075,8 +1101,10 @@ pub fn hash_bytes(bytes: &[u8]) -> u64 {
     let mut h = 0xcbf2_9ce4_8422_2325 ^ len as u64;
     if len < 8 {
         let mut last = 0;
+        let mut shift = 0;
         for b in bytes.iter() {
-            last = (last << 8) | *b as u64;
+            last |= (*b as u64) << shift;
+            shift += 8;
         }
         return mix(mix(h ^ last));
     }

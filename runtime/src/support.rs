@@ -219,6 +219,43 @@ pub fn need_args(name: &str, args: &[V], kw: &[Kw], n: usize) -> R<()> {
     Ok(())
 }
 
+// What an argument is, if it has the type that its annotation names
+
+#[inline]
+pub fn text_in(v: &V) -> Option<&Str> {
+    match v {
+        V::Str(s) => Some(s),
+        _ => None,
+    }
+}
+
+#[inline]
+pub fn int_in(v: &V) -> Option<i64> {
+    match v {
+        V::Int(i) => Some(*i),
+        _ => None,
+    }
+}
+
+#[inline]
+pub fn float_in(v: &V) -> Option<f64> {
+    match v {
+        V::Float(x) => Some(*x),
+        _ => None,
+    }
+}
+
+pub fn maybe_in<T: Value>(v: &V) -> Option<Option<T>> {
+    match v {
+        V::None => Some(None),
+        V::Str(_) | V::Int(_) | V::Float(_) => match T::from_v(v) {
+            Ok(x) => Some(Some(x)),
+            Err(_) => None,
+        },
+        _ => None,
+    }
+}
+
 // Containers
 
 pub fn frozen(items: Vec<V>) -> R<V> {

@@ -18,6 +18,7 @@ mod names;
 mod parser;
 mod scope;
 mod stmt;
+mod typed;
 mod types;
 
 use std::env;
@@ -94,12 +95,15 @@ fn run(args: Vec<String>) -> i32 {
     search.insert(0, folder(&file));
     let mut dynamic = Vec::new();
     let mut unions = Vec::new();
+    let (mut typed_names, mut typed_rounds) = (Vec::new(), 0);
     loop {
         let mut g = compiler::Gen::new(search.clone(), modules::library());
         g.big_ints = big_ints;
         g.trace = trace;
         g.dynamic_names = dynamic.clone();
         g.unions = unions.clone();
+        g.typed_names = typed_names.clone();
+        g.typed_rounds = typed_rounds;
         let done = match g.add_module("__main__", &src, &file, false, false) {
             Ok(m) => match g.load_late(&include) {
                 Ok(()) => {
@@ -120,9 +124,11 @@ fn run(args: Vec<String>) -> i32 {
             }
             Err(e) => {
                 // A class turned out to need more than a struct has, or to belong together with others.
-                if g.dynamic_names.len() > dynamic.len() || g.united {
+                if g.dynamic_names.len() > dynamic.len() || g.united || g.again {
                     dynamic = g.dynamic_names.clone();
                     unions = g.unions.clone();
+                    typed_names = g.typed_names.clone();
+                    typed_rounds = g.typed_rounds;
                     continue;
                 }
                 eprintln!("{}", e);

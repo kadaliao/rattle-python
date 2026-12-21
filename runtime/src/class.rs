@@ -322,6 +322,27 @@ const HAS_DELATTR: u32 = 8;
 const FLAGS_KNOWN: u32 = 16;
 const HAS_NEW: u32 = 32;
 const HAS_DEL: u32 = 128;
+const HAS_EQ: u32 = 256;
+
+// The flag that tells whether a class has a special method of the program, for those that are looked for all
+// the time
+#[inline]
+fn special_flag(name: u32) -> u32 {
+    match name {
+        n::__eq__ | n::__ne__ => HAS_EQ,
+        n::__hash__ => 512,
+        n::__getitem__ => 1024,
+        n::__setitem__ => 2048,
+        n::__missing__ => 4096,
+        n::__iter__ => 8192,
+        n::__len__ => 16384,
+        n::__bool__ => 32768,
+        n::__contains__ => 65536,
+        n::__call__ => 131072,
+        n::__lt__ => 262144,
+        _ => 0,
+    }
+}
 // Whether a class took over a function of a builtin class, as in `__str__ = int.__str__`
 const HAS_TAKEN: u32 = 64;
 
@@ -501,11 +522,30 @@ impl Class {
     // A method that the program defined, rather than one of a builtin class
     #[inline]
     pub fn special(&self, name: u32) -> Option<V> {
+        let flag = special_flag(name);
+        if flag != 0 && self.flags() & flag == 0 {
+            return None;
+        }
+        self.found_special(name)
+    }
+
+    // Whether the program compares or hashes objects of the class in its own way
+    #[inline]
+    pub fn is_plainly_equal(&self) -> bool {
+        self.flags() & HAS_EQ == 0
+    }
+
+    fn found_special(&self, name: u32) -> Option<V> {
         match self.lookup(name) {
-            Some(V::Func(f)) if f.is_builtin() && self.flags() & HAS_TAKEN == 0 => None,
+            Some(V::Func(f)) if f.is_builtin() && (self.flags() & HAS_TAKEN == 0 || !self.has_taken(name)) => None,
             Some(V::None) => None,
             found => found,
         }
+    }
+
+    // Whether a class of the program has the name itself, before a builtin one does
+    fn has_taken(&self, name: u32) -> bool {
+        self.0.mro.borrow().iter().find(|c| c.0.attrs.borrow().has(name)).is_some_and(|c| c.0.id > 1000)
     }
 
     pub fn set(&self, name: u32, v: V) {
@@ -517,13 +557,21 @@ impl Class {
             }
         }
         touch();
+        self.forget_flags();
+    }
+
+    // Its flags, and those of the classes that come from it, have to be found again.
+    fn forget_flags(&self) {
         self.0.flags.set(0);
+        for c in self.0.subclasses.borrow().iter() {
+            c.forget_flags();
+        }
     }
 
     pub fn unset(&self, name: u32) -> bool {
         let old = self.0.attrs.borrow_mut().take(name);
         touch();
-        self.0.flags.set(0);
+        self.forget_flags();
         old.is_some()
     }
 
@@ -546,6 +594,16 @@ impl Class {
         for c in self.0.mro.borrow().iter() {
             if c.0.attrs.borrow().items().iter().any(|(_, v)| matches!(v, V::Func(f) if f.is_builtin())) {
                 flags |= HAS_TAKEN;
+            }
+        }
+        // This one is needed to tell what is special.
+        self.0.flags.set(flags);
+        for name in [
+            n::__eq__, n::__ne__, n::__hash__, n::__getitem__, n::__setitem__, n::__missing__, n::__iter__, n::__len__, n::__bool__,
+            n::__contains__, n::__call__, n::__lt__,
+        ] {
+            if self.found_special(name).is_some() {
+                flags |= special_flag(name);
             }
         }
         self.0.flags.set(flags);

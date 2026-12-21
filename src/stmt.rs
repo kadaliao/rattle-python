@@ -182,12 +182,34 @@ impl Gen {
         Ok(())
     }
 
+    // Notes that a method such as __eq__ or __lt__ may give something else than a bool, as those of libraries
+    // that build queries or formulas do.
+    fn note_rich(&mut self, e: &Expr, ty: &Ty) {
+        let unit = &self.units[self.fun.unit];
+        if self.rich_compare || self.modules[unit.module].library
+            || !matches!(unit.name.text().as_str(), "__eq__" | "__ne__" | "__lt__" | "__le__" | "__gt__" | "__ge__") {
+            return;
+        }
+        let is_odd = match ty {
+            Ty::Bool | Ty::Bot => false,
+            Ty::Dyn => may_be_odd(e),
+            _ => true,
+        };
+        if is_odd {
+            self.rich_compare = true;
+            self.change("comparisons that give objects");
+        }
+    }
+
     fn return_stmt(&mut self, v: &Option<Expr>) -> C<()> {
         let val = match v {
             Some(e) => self.expr(e)?,
             None => none(),
         };
         let u = self.fun.unit;
+        if let Some(e) = v {
+            self.note_rich(e, &val.ty);
+        }
         let is_gen = self.units[u].is_gen;
         let is_gen = is_gen && (!self.units[u].def.is_async || self.units[u].is_agen);
         let ty = if is_gen { Ty::Dyn } else {
@@ -535,7 +557,7 @@ impl Gen {
         }
         let ty = if self.is_open(&val) { Ty::Bot } else { Ty::Dyn };
         let v = self.dynamic_ref(&val)?;
-        let code = self.q(&format!("unpack({}, {})", v, items.len()));
+        let code = self.q(&if items.len() > 0 && items.len() <= 8 { format!("unpacked::<{}>({})", items.len(), v) } else { format!("unpack({}, {})", v, items.len()) });
         self.line(&format!("let {} = {};", list, code));
         for (i, t) in items.iter().enumerate() {
             self.assign(t, quiet(format!("{}[{}].clone()", list, i), ty.clone()), comp)?;
@@ -621,6 +643,25 @@ impl Gen {
                     self.line("}");
                     return Ok(());
                 }
+                if cur.how == How::Place && cur.ty == Ty::Dyn && self.body_var(*n).is_none() && !self.is_open(&rhs) {
+                    let small = match (&v.k, op) {
+                        (Ex::Int(i), "+") => Some(*i),
+                        (Ex::Int(i), "-") if *i > 0 => Some(-*i),
+                        _ => None,
+                    };
+                    if let Some(i) = small {
+                        let run = self.q(&format!("in_place_by(&mut {}, {}i64)", cur.code, i));
+                        self.line(&format!("{};", run));
+                        return Ok(());
+                    }
+                    let more = self.dynamic(&rhs)?;
+                    self.line("{");
+                    self.line(&format!("let more = {};", more));
+                    let run = self.q(&format!("in_place({}, &mut {}, &more)", op_name(op), cur.code));
+                    self.line(&format!("{};", run));
+                    self.line("}");
+                    return Ok(());
+                }
                 let new = self.in_place(cur, op, rhs)?;
                 self.set_name(*n, new, false)
             }
@@ -645,6 +686,7 @@ impl Gen {
                 let obj = self.expr(obj)?;
                 let obj = self.settle(obj, &mut lets);
                 let key = self.expr(i)?;
+                let key = if obj.ty == Ty::Dyn && !crate::expr::is_int(&key.ty) && key.ty != Ty::Dyn && !self.is_open(&key) { own(self.dynamic(&key)?, Ty::Dyn) } else { key };
                 let key = self.settle(key, &mut lets);
                 if !lets.is_empty() {
                     self.line(&lets);
@@ -1051,6 +1093,17 @@ pub fn builtin_class_id(name: &str) -> Option<usize> {
         _ => {}
     }
     BUILTIN_CLASSES.iter().position(|n| *n == name)
+}
+
+// Whether the value of an expression may be something else than a bool or NotImplemented, by its form
+fn may_be_odd(e: &Expr) -> bool {
+    match &e.k {
+        Ex::Bool(_) | Ex::Cmp(_, _) | Ex::Un("not", _) => false,
+        Ex::Name(n) => !n.is("NotImplemented"),
+        Ex::And(items) | Ex::Or(items) => items.iter().any(may_be_odd),
+        Ex::IfExp(_, a, b) => may_be_odd(a) || may_be_odd(b),
+        _ => true,
+    }
 }
 
 pub fn is_true(e: &Expr) -> bool {

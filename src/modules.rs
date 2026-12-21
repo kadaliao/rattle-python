@@ -193,6 +193,15 @@ pub fn library() -> Vec<(String, String)> {
 }
 
 // The number of a class of the runtime
+pub fn native_name(i: usize) -> &'static str {
+    NATIVES[i].0
+}
+
+// The number of a class of the runtime that a library module has
+pub fn class_number(name: &str) -> usize {
+    NATIVES.iter().position(|n| n.0 == name && n.2 == "C").and_then(native_class).unwrap_or(usize::MAX)
+}
+
 pub fn native_class(i: usize) -> Option<usize> {
     if NATIVES[i].2 == "C" { NATIVES[i].1.parse::<usize>().ok() } else { None }
 }
@@ -314,6 +323,7 @@ impl Gen {
             Err(e) => return Err(format!("  File \"{}\"\nSyntaxError: {}", file, e)),
         };
         self.next_id = next;
+        self.copy_defs(name, src, &body)?;
         for word in ["exc_info", "sys.exception", "__context__"] {
             // The library's own modules say nothing: that a program uses them does not mean that it asks.
             if src.contains(word) && (!library || name == "traceback" || name == "logging") {
@@ -443,7 +453,7 @@ impl Gen {
     }
 
     // The full name of the module that `from ..path import` names in module `m`
-    fn full_path(&self, m: usize, dots: usize, path: &str) -> String {
+    pub fn full_path(&self, m: usize, dots: usize, path: &str) -> String {
         if dots == 0 {
             return path.to_string();
         }

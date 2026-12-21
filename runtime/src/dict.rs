@@ -79,6 +79,34 @@ impl<K: Value, W: Value> Table<K, W> {
         }
     }
 
+    // The keys with a hash
+    fn near(&self, hash: u64) -> Vec<K> {
+        let mut out = Vec::new();
+        let n = self.slots.len();
+        if n == 0 {
+            for entry in self.entries.iter() {
+                if let (true, Some((k, _))) = (entry.hash == hash, &entry.pair) {
+                    out.push(k.clone());
+                }
+            }
+            return out;
+        }
+        let mut at = hash as usize & (n - 1);
+        loop {
+            let slot = self.slots[at] as usize;
+            if slot == 0 {
+                return out;
+            }
+            if slot > 1 {
+                let entry = &self.entries[slot - 2];
+                if let (true, Some((k, _))) = (entry.hash == hash, &entry.pair) {
+                    out.push(k.clone());
+                }
+            }
+            at = (at + 1) & (n - 1);
+        }
+    }
+
     // Makes room for one more entry, and drops the ones that are gone.
     #[inline]
     fn grow(&mut self) {
@@ -338,6 +366,18 @@ impl<K: Value, W: Value> Dict<K, W> {
     }
 
     #[inline]
+    // Whether it has a dynamic value as a key
+    pub fn has_v(&self, v: &V) -> R<bool> {
+        let hash = v.slot_hash()?;
+        let found: Vec<K> = self.0.borrow().near(hash);
+        for x in found {
+            if eq(&x.to_v(), v)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     pub fn contains(&self, key: &K) -> R<bool> {
         let hash = key.slot_hash()?;
         Ok(self.0.borrow().find(key, hash)?.is_some())
@@ -821,6 +861,32 @@ impl<T: Value> Keyset<T> {
         }
     }
 
+    // The keys with a hash
+    fn near(&self, hash: i64) -> Vec<T> {
+        let mut out = Vec::new();
+        if self.slots.is_empty() {
+            return out;
+        }
+        let mask = self.slots.len() - 1;
+        let mut i = hash as usize & mask;
+        let mut perturb = hash as u64;
+        loop {
+            let end = if i + PROBES <= mask { i + PROBES } else { i };
+            for slot in self.slots[i..=end].iter() {
+                match &slot.key {
+                    Some(k) => if slot.hash == hash {
+                        out.push(k.clone());
+                    },
+                    None => if slot.hash == 0 {
+                        return out;
+                    },
+                }
+            }
+            perturb >>= 5;
+            i = i.wrapping_mul(5).wrapping_add(1).wrapping_add(perturb as usize) & mask;
+        }
+    }
+
     // Puts in a key that isn't there, where no key is gone.
     fn insert_clean(slots: &mut Vec<Slot<T>>, key: T, hash: i64) {
         let mask = slots.len() - 1;
@@ -972,6 +1038,18 @@ impl<T: Value> Set<T> {
         Ok(set.look(v, hash)?.1)
     }
 
+    // Whether it has a dynamic value
+    pub fn has_v(&self, v: &V) -> R<bool> {
+        let hash = v.hash()?;
+        let found: Vec<T> = self.0.borrow().near(hash);
+        for x in found {
+            if eq(&x.to_v(), v)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     pub fn discard(&self, v: &T) -> R<bool> {
         let hash = v.hash()?;
         let taken = self.0.borrow_mut().take(v, hash)?;
@@ -1037,8 +1115,40 @@ impl<T: Value> Set<T> {
         Ok(out)
     }
 
+    // The keys that are in the other set, or those that aren't. No code of the program may run in it.
+    fn kept(&self, other: &Set<T>, wanted: bool) -> R<Set<T>> {
+        let (from, other) = (self.0.borrow(), other.0.borrow());
+        let mut out = Keyset::new();
+        for slot in from.slots.iter() {
+            if let Some(key) = &slot.key {
+                let there = !other.slots.is_empty() && other.look(key, slot.hash)?.1;
+                if there == wanted {
+                    out.add(key.clone(), slot.hash)?;
+                }
+            }
+        }
+        Ok(Set(Rc::new(RefCell::new(out))))
+    }
+
+    // Whether all keys are in the other set, or none of them
+    fn all_kept(&self, other: &Set<T>, wanted: bool) -> R<bool> {
+        let (from, other) = (self.0.borrow(), other.0.borrow());
+        for slot in from.slots.iter() {
+            if let Some(key) = &slot.key {
+                let there = !other.slots.is_empty() && other.look(key, slot.hash)?.1;
+                if there != wanted {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+
     pub fn intersection(&self, other: &Set<T>) -> R<Set<T>> {
         let (small, large) = if other.len() > self.len() { (self, other) } else { (other, self) };
+        if T::is_plain() {
+            return small.kept(large, true);
+        }
         let out = Set::new();
         for x in small.items() {
             if large.contains(&x)? {
@@ -1055,6 +1165,9 @@ impl<T: Value> Set<T> {
                 out.discard(&x)?;
             }
             return Ok(out);
+        }
+        if T::is_plain() {
+            return self.kept(other, false);
         }
         let out = Set::new();
         for x in self.items() {
@@ -1091,6 +1204,9 @@ impl<T: Value> Set<T> {
         if self.len() > other.len() {
             return Ok(false);
         }
+        if T::is_plain() {
+            return self.all_kept(other, true);
+        }
         for x in self.items() {
             if !other.contains(&x)? {
                 return Ok(false);
@@ -1100,6 +1216,9 @@ impl<T: Value> Set<T> {
     }
 
     pub fn is_disjoint(&self, other: &Set<T>) -> R<bool> {
+        if T::is_plain() {
+            return self.all_kept(other, false);
+        }
         for x in self.items() {
             if other.contains(&x)? {
                 return Ok(false);
@@ -1112,7 +1231,6 @@ impl<T: Value> Set<T> {
         Members { set: self.clone(), at: 0, len: self.0.borrow().used }
     }
 
-    // The hash of a frozenset, which doesn't depend on the order
     // The same set with the same order, of items of another type that have the same hashes
     pub fn mapped<U: Value>(&self, f: &dyn Fn(&T) -> R<U>) -> R<Set<U>> {
         let from = self.0.borrow();
@@ -1127,6 +1245,7 @@ impl<T: Value> Set<T> {
         Ok(Set(Rc::new(RefCell::new(Keyset { slots, used: from.used, fill: from.fill, finger: from.finger }))))
     }
 
+    // The hash of a frozenset, which doesn't depend on the order
     pub fn frozen_hash(&self) -> R<i64> {
         let mut h = 0u64;
         let items = self.items();

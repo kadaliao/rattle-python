@@ -156,6 +156,25 @@ impl<T: Value> List<T> {
         List::of(self.0.borrow().clone())
     }
 
+    // The same where the first list, or both, are values that nothing else may have
+    pub fn plus(self, other: &List<T>) -> List<T> {
+        if Rc::ptr_eq(&self.0, &other.0) {
+            return self.add(other);
+        }
+        let mut out = self.into_items();
+        out.extend_from_slice(&other.0.borrow());
+        List::of(out)
+    }
+
+    pub fn join(self, other: List<T>) -> List<T> {
+        if Rc::ptr_eq(&self.0, &other.0) {
+            return self.add(&other);
+        }
+        let mut out = self.into_items();
+        out.append(&mut other.into_items());
+        List::of(out)
+    }
+
     pub fn add(&self, other: &List<T>) -> List<T> {
         let (a, b) = (self.0.borrow(), other.0.borrow());
         let mut items = Vec::with_capacity(a.len() + b.len());
@@ -372,6 +391,16 @@ impl<T: Value> List<T> {
     }
 
     // For `a, b = items`
+    // Whether it has a dynamic value
+    pub fn has_v(&self, v: &V) -> R<bool> {
+        for x in self.items() {
+            if eq(&x.to_v(), v)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     pub fn unpack(&self, n: i64) -> R<()> {
         let len = self.len();
         if len > n {

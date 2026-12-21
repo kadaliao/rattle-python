@@ -1,12 +1,10 @@
 
-// The number of the class defaultdict
-const DEFAULTDICT: usize = 95;
 // Calls: of functions of the program, of builtin functions, and of methods of builtin types
 
 use crate::ast::*;
 use crate::compiler::*;
 use crate::expr::literal_str;
-use crate::modules::{native_class, NATIVES};
+use crate::modules::{native_class, native_name, NATIVES};
 use crate::stmt::builtin_class_id;
 use crate::types::*;
 
@@ -128,7 +126,7 @@ impl Gen {
     // Calls of functions of the program
 
     // The code of the arguments for a unit's parameters, or None if they don't fit it.
-    fn bind(&mut self, u: usize, args: &Args) -> C<Option<Vec<String>>> {
+    pub fn bind(&mut self, u: usize, args: &Args) -> C<Option<Vec<String>>> {
         if args.odd {
             return Ok(None);
         }
@@ -242,12 +240,17 @@ impl Gen {
     }
 
     pub fn call_unit(&mut self, u: usize, me: Option<Val>, args: &Args) -> C<Val> {
-        self.reach(u);
         let mut all = args.clone();
         if let Some(me) = me {
             all.pos.insert(0, me.clone());
             all.items.insert(0, (ArgKind::Pos, me));
         }
+        if let (Some(t), false) = (self.typed_of.get(&u).map(|t| *t), args.odd) {
+            if let Some(out) = self.typed_call(u, t, &all)? {
+                return Ok(self.wrapped(args, out));
+            }
+        }
+        self.reach(u);
         let given = self.given_args(u)?;
         let direct = args.direct && self.is_direct(u);
         if args.odd {
@@ -566,7 +569,7 @@ impl Gen {
         }
         let f = self.expr(f)?;
         if let Ty::Native(i) = &f.ty {
-            if native_class(*i) == Some(DEFAULTDICT) && args.len() == 1 && args[0].kind == ArgKind::Pos {
+            if native_name(*i) == "defaultdict" && args.len() == 1 && args[0].kind == ArgKind::Pos {
                 if let Some(out) = self.default_dict(e, &args[0].value)? {
                     return Ok(out);
                 }
@@ -1109,6 +1112,7 @@ impl Gen {
                         self.unify(*s, t);
                         Some(own(self.q(&format!("({}).is_subset(&{}.0)", other, self.recv(v))), Ty::Bool))
                     }
+                    ("isdisjoint" | "issuperset", 1, None) => self.set_test(name, format!("{}.0", self.recv(v)), &self.slot(*s), args)?,
                     _ => None,
                 }
             }
@@ -1145,6 +1149,8 @@ impl Gen {
                                 "intersection_update" => own(format!("{}.take_over(&{})", a, self.q(&format!("{}.intersection({})", a, b))), Ty::None),
                                 _ => own(self.q(&format!("{}.{}({})", a, name, b)), ty.clone()),
                             })
+                        } else if name == "isdisjoint" || name == "issuperset" {
+                            self.set_test(name, self.recv(v), &item, args)?
                         } else {
                             None
                         }
@@ -1309,6 +1315,19 @@ impl Gen {
     }
 
     // Builtin functions
+
+    // set.isdisjoint() and set.issuperset() of something that isn't a set
+    fn set_test(&mut self, name: &str, set: String, item: &Ty, args: &Args) -> C<Option<Val>> {
+        if !matches!(args.pos[0].ty, Ty::List(_) | Ty::Str | Ty::Dict(_, _) | Ty::Row(_) | Ty::Range | Ty::Iter(_)) {
+            return Ok(None);
+        }
+        let (steps, ty) = self.steps_of(args.pos[0].clone())?;
+        if self.rty(&ty) != self.rty(item) {
+            return Ok(None);
+        }
+        let run = if name == "isdisjoint" { "has_none" } else { "has_all" };
+        Ok(Some(own(self.q(&format!("{}(&{}, {})", run, set, steps)), Ty::Bool)))
+    }
 
     // tuple(x) or frozenset(x), where the compiler finds a type for the items
     fn fixed_items(&mut self, e: &Expr, from: &Expr, is_row: bool) -> C<Option<Val>> {

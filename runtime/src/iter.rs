@@ -1026,6 +1026,22 @@ pub fn to_dict<K: Value, W: Value, I: Steps<Item = (K, W)>>(items: I) -> R<Dict<
 }
 
 // Unpacks a dynamic value into `n` items.
+// The same for a number of items that the compiler knows, with no list of them
+#[inline]
+pub fn unpacked<const N: usize>(v: &V) -> R<[V; N]> {
+    if let V::Tuple(t) = v {
+        if t.len() == N {
+            if let Some(items) = t.first_chunk::<N>() {
+                return Ok(items.clone());
+            }
+        }
+    }
+    match unpack(v, N)?.try_into() {
+        Ok(items) => Ok(items),
+        Err(_) => Err(value_error("the number of values to unpack changed")),
+    }
+}
+
 pub fn unpack(v: &V, n: usize) -> R<Vec<V>> {
     let items = match v {
         V::Tuple(t) => t.to_vec(),

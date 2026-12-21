@@ -492,6 +492,15 @@ pub fn operand<'a, T>(v: &'a Option<T>, what: &str) -> R<&'a T> {
     }
 }
 
+// What `<` and the like compare, which None can't be
+#[inline]
+pub fn known_order<'a, T>(v: &'a Option<T>, op: &str, a: &str, b: &str) -> R<&'a T> {
+    match v {
+        Some(v) => Ok(v),
+        None => Err(no_order(op, a, b)),
+    }
+}
+
 pub fn known_index(v: &Option<i64>) -> R<i64> {
     match v {
         Some(i) => Ok(*i),

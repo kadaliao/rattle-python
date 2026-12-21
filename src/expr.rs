@@ -26,7 +26,7 @@ pub fn literal_str(v: &Val) -> Option<&str> {
     None
 }
 
-fn is_int(t: &Ty) -> bool {
+pub fn is_int(t: &Ty) -> bool {
     matches!(t, Ty::Int | Ty::Bool)
 }
 
@@ -403,6 +403,15 @@ impl Gen {
                             let (x, y) = (self.dynamic_ref(&x)?, self.dynamic_ref(&y)?);
                             return Ok(own(self.q(&format!("rich({}, {}, {})", quote(op), x, y)), Ty::Dyn));
                         }
+                        if matches!(x.ty, Ty::Inst(_)) || matches!(y.ty, Ty::Inst(_)) {
+                            let (name, other) = special(op);
+                            let mut lets = String::new();
+                            let x = self.settle(x, &mut lets);
+                            let y = self.settle(y, &mut lets);
+                            if let Some(out) = self.special_binary(&x, &y, name, other)? {
+                                return Ok(Val { code: self.wrap(&lets, &out.code), ..out });
+                            }
+                        }
                     }
                 }
                 self.comparison(a, rest)?
@@ -651,6 +660,10 @@ impl Gen {
                 Ok(format!("({})", parts.join(if matches!(e.k, Ex::And(_)) { " && " } else { " || " })))
             }
             Ex::Un("not", a) => Ok(format!("(!{})", self.cond(a)?)),
+            Ex::Cmp(a, rest) => {
+                let v = self.comparison(a, rest)?;
+                self.truthy(&v)
+            }
             _ => {
                 let v = self.expr(e)?;
                 self.truthy(&v)
@@ -862,6 +875,28 @@ impl Gen {
                 return Ok(out.code);
             }
         }
+        if matches!(op, "<" | "<=" | ">" | ">=") && a.quiet && b.quiet {
+            // None has no order, so what is there has to be a value.
+            let plain = |t: &Ty| matches!(t, Ty::Int | Ty::Float | Ty::Num | Ty::Str);
+            let known = |g: &mut Gen, v: &Val, x: &Ty, left: &str, right: &str| {
+                let code = g.q(&format!("known_order({}, {}, {}, {})", g.by_ref(v), quote(op), quote(left), quote(right)));
+                if is_copy(x) { quiet(format!("(*{})", code), x.clone()) } else { reference(code, x.clone()) }
+            };
+            if let (Ty::Opt(x), y) = (&a.ty, &b.ty) {
+                if plain(x) && plain(y) {
+                    let other = self.py_name(y);
+                    let a = known(self, a, x, "NoneType", &other);
+                    return self.compare(op, &a, b);
+                }
+            }
+            if let (x, Ty::Opt(y)) = (&a.ty, &b.ty) {
+                if plain(x) && plain(y) {
+                    let other = self.py_name(x);
+                    let b = known(self, b, y, &other, "NoneType");
+                    return self.compare(op, a, &b);
+                }
+            }
+        }
         match op {
             "is" => return self.is_same(a, b),
             "is not" => return Ok(format!("(!{})", self.is_same(a, b)?)),
@@ -894,7 +929,7 @@ impl Gen {
             return Ok(format!("(num_order({}, {}) {} 0.0)", self.as_num(a)?, self.as_num(b)?, op));
         }
         match (&a.ty, &b.ty) {
-            (Ty::Str, Ty::Str) => return Ok(self.brief(&[a, b], format!("(str_order(&{}, &{}) {} 0)", self.peek(a), self.peek(b), op))),
+            (Ty::Str, Ty::Str) => return Ok(self.brief(&[a, b], format!("(str_order({}, {}) {} 0)", self.peek_ref(a), self.peek_ref(b), op))),
             (Ty::Set(x), Ty::Set(y)) if self.rty(&self.slot(*x)) == self.rty(&self.slot(*y)) => {
                 let (l, r) = if op.starts_with('<') { (a, b) } else { (b, a) };
                 let test = self.q(&format!("{}.is_subset({})", self.recv(l), self.by_ref(r)));
@@ -973,18 +1008,68 @@ impl Gen {
                 && !self.any_member(*d, sym("__eq__")) => {
                 return Ok(format!("Rc::ptr_eq({}, {})", self.by_ref(a), self.by_ref(b)));
             }
+            (Ty::Inst(c), Ty::Inst(d)) if self.same_equality(*c, *d) => return self.equal_objects(a, b),
             (Ty::Inst(_), _) | (_, Ty::Inst(_)) => {
                 if let Some(out) = self.special_binary(a, b, "__eq__", "__eq__")? {
                     return self.truthy(&out);
                 }
+            }
+            (Ty::Tuple(items), Ty::Dyn) | (Ty::Dyn, Ty::Tuple(items)) if a.quiet && b.quiet && !items.is_empty() => {
+                // Without making a tuple, unless an object may see it
+                let (t, v) = if a.ty == Ty::Dyn { (b, a) } else { (a, b) };
+                let x = self.temp("x");
+                let mut parts = Vec::new();
+                for (i, ty) in items.iter().enumerate() {
+                    let item = place(format!("{}.{}", self.recv(t), i), ty.clone());
+                    parts.push(self.equals(&item, &reference(format!("(&{}[{}])", x, i), Ty::Dyn))?);
+                }
+                let (l, r) = (self.shown(a)?, self.shown(b)?);
+                let other = self.q(&format!("eq({}, {})", l, r));
+                return Ok(format!("(match {} {{ V::Tuple({}) => {}.len() == {} && {}, V::Obj(_) | V::Inst(_) => {}, _ => false }})",
+                    self.by_ref(v), x, x, items.len(), parts.join(" && "), other));
             }
             (Ty::Dyn | Ty::Bot, _) | (_, Ty::Dyn | Ty::Bot) => {}
             _ => if self.rty(&a.ty) == self.rty(&b.ty) && !is_single(&a.ty) {
                 return Ok(self.q(&format!("{}.equal({})", self.recv(a), self.by_ref(b))));
             },
         }
+        if let (Ty::Dyn, Ty::Int) = (&a.ty, &b.ty) {
+            return Ok(self.q(&format!("eq_int({}, {})", self.by_ref(a), self.owned(b))));
+        }
         let (a, b) = (self.shown(a)?, self.shown(b)?);
         Ok(self.q(&format!("eq({}, {})", a, b)))
+    }
+
+    // Whether the objects of two classes all have the same method __eq__, one that may answer NotImplemented
+    fn same_equality(&self, c: usize, d: usize) -> bool {
+        let name = sym("__eq__");
+        if self.classes[c].family != self.classes[d].family || !self.may_refuse(c, name) {
+            return false;
+        }
+        let first = match self.find_member(c, name) {
+            Some((_, Member::Method(u))) => u,
+            _ => return false,
+        };
+        (0..self.classes.len()).all(|k| !(self.is_below(k, c) || self.is_below(k, d))
+            || matches!(self.find_member(k, name), Some((_, Member::Method(u))) if u == first))
+    }
+
+    // `a == b` for them: as `b == a` if the first refuses, and whether they are the same if both do
+    fn equal_objects(&mut self, a: &Val, b: &Val) -> C<String> {
+        let mut lets = String::new();
+        let (a, b) = (self.settle(a.clone(), &mut lets), self.settle(b.clone(), &mut lets));
+        let there = self.method_of(a.clone(), sym("__eq__"), vec![b.clone()])?;
+        if there.ty != Ty::Dyn {
+            let test = self.truthy(&there)?;
+            return Ok(self.wrap(&lets, &test));
+        }
+        let back = self.method_of(b.clone(), sym("__eq__"), vec![a.clone()])?;
+        let (there, back) = (self.owned(&there), self.owned(&back));
+        let (x, y) = (self.temp("x"), self.temp("y"));
+        let (first, second) = (self.q(&format!("truth(&{})", x)), self.q(&format!("truth(&{})", y)));
+        let same = format!("Rc::ptr_eq({}, {})", self.by_ref(&a), self.by_ref(&b));
+        Ok(self.wrap(&lets, &format!(
+            "(match {} {{ V::NotImplemented => match {} {{ V::NotImplemented => {}, {} => {} }}, {} => {} }})", there, back, same, y, second, x, first)))
     }
 
     fn compare_mixed(&mut self, op: &str, a: &Val, b: &Val) -> C<String> {
@@ -1081,9 +1166,20 @@ impl Gen {
                     let text = text.to_string();
                     return Ok(self.brief(&[x], format!("{}.contains({}.as_str())", text, self.peek(x))));
                 }
-                return Ok(self.brief(&[c, x], format!("{}.contains(&{})", self.peek(c), self.peek(x))));
+                return Ok(self.brief(&[c, x], format!("{}.contains({})", self.peek(c), self.peek_ref(x))));
             }
             Ty::List(s) | Ty::Set(s) | Ty::Dict(s, _) | Ty::Row(s) | Ty::Frozen(s) => {
+                if let Ty::Opt(t) = &x.ty {
+                    let item = self.slot(*s);
+                    if self.rty(&item) == self.rty(t) && !self.runs_code(&item) {
+                        let y = self.temp("x");
+                        let test = self.contains(c, &reference(y.clone(), (**t).clone()))?;
+                        return Ok(format!("(match {} {{ Some({}) => {}, None => false }})", self.by_ref(x), y, test));
+                    }
+                }
+                if let (Ty::Int | Ty::Float, Ty::Int | Ty::Float | Ty::Num) = (self.slot(*s), &x.ty) {
+                    self.flow_slot(*s, &x.ty);
+                }
                 let item = self.slot(*s);
                 // Looking for a value of another type doesn't change what the container holds.
                 let fits = self.rty(&item) == self.rty(&x.ty) || matches!((&item, &x.ty), (Ty::Dyn, _) | (Ty::Opt(_), Ty::None))
@@ -1095,6 +1191,10 @@ impl Gen {
                     let plain = !self.runs_code(&item);
                     let code = if plain && c.quiet { self.peek(c) } else { self.recv(c) };
                     return Ok(self.brief(&[c], self.q(&format!("{}.contains({})", code, x))));
+                }
+                let is_simple = matches!(self.slot(*s), Ty::Str | Ty::Int | Ty::Float | Ty::Num | Ty::Bool);
+                if x.ty == Ty::Dyn && (is_simple || !matches!(c.ty, Ty::List(_))) {
+                    return Ok(self.q(&format!("{}.has_v({})", self.recv(c), self.by_ref(x))));
                 }
             }
             Ty::Range if x.ty == Ty::Int => return Ok(format!("{}.contains({})", self.recv(c), self.owned(x))),
@@ -1162,7 +1262,11 @@ impl Gen {
             }
             (Ty::List(s), "+", Ty::List(t)) => {
                 self.unify(*s, *t);
-                Some(quiet(format!("{}.add({})", self.recv(&a), self.by_ref(&b)), a.ty.clone()))
+                Some(quiet(match (a.how, b.how) {
+                    (How::Own, How::Own) => format!("{}.join({})", a.code, b.code),
+                    (How::Own, _) => format!("{}.plus({})", a.code, self.by_ref(&b)),
+                    _ => format!("{}.add({})", self.recv(&a), self.by_ref(&b)),
+                }, a.ty.clone()))
             }
             (Ty::List(_), "*", Ty::Int | Ty::Bool) => {
                 let n = self.convert(&b, &Ty::Int)?;

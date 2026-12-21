@@ -1083,7 +1083,7 @@ impl Gen {
             (Ty::Iter(_), Test::Builtin(id)) => if (2..16).contains(id) { Some(false) } else { None },
             (Ty::Inst(_), Test::Builtin(_)) => Some(false),
             // A defaultdict or an OrderedDict
-            (Ty::Dict(_, _), Test::Builtin(95 | 96)) => None,
+            (Ty::Dict(_, _), Test::Builtin(id)) if ["defaultdict", "OrderedDict"].iter().any(|n| crate::modules::class_number(n) == *id) => None,
             (_, Test::Builtin(id)) => type_id(t).map(|own| own == *id || own == 3 && *id == 2),
             (Ty::Inst(d), Test::Fixed(c)) => {
                 if self.is_below(*d, *c) {
