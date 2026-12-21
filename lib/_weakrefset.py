@@ -1,1 +1,0 @@
-from weakref import WeakSet

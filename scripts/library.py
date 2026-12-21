@@ -29,6 +29,8 @@ TAKEN = {
          "    return GenericAlias(origin, args)\n\n"),
     ],
     "contextlib": [],
+    "weakref": [],
+    "_weakrefset": [],
     "enum": [],
     "copyreg": [("dispatch_table = {}\n", "from _rt import copy_table\n\ndispatch_table = {}\ncopy_table(dispatch_table)\n"),
         ("        if hasattr(base, '__flags__') and not base.__flags__ & _HEAPTYPE:\n            break\n"

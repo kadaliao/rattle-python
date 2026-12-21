@@ -122,6 +122,13 @@ pub trait Object: 'static {
     fn blank(&self) -> Option<V> {
         None
     }
+    // What gives the object as long as it is there, and the weak references to it, if its class keeps them
+    fn weak(&self) -> Option<Up> {
+        None
+    }
+    fn watch(&self) -> Option<&Watch> {
+        None
+    }
     fn as_array(&self) -> Option<&Array> {
         None
     }

@@ -45,6 +45,7 @@ mod system;
 mod text;
 mod textcodec;
 mod value;
+mod weak;
 
 pub use array::*;
 pub use big::*;
@@ -86,3 +87,4 @@ pub use system::*;
 pub use text::*;
 pub use textcodec::*;
 pub use value::*;
+pub use weak::*;

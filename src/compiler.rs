@@ -190,6 +190,8 @@ pub struct Gen {
     pub trace: bool,
     // Whether the program asks which exception is at hand
     pub asks_handled: bool,
+    // Whether the program has weak references, which objects know then
+    pub watched: bool,
     // The modules that weren't found
     pub missing: Vec<String>,
     // Those that the program asks for itself, not only the library
@@ -373,6 +375,7 @@ impl Gen {
             big_ints: false,
             trace: false,
             asks_handled: false,
+            watched: false,
             missing: Vec::new(),
             not_found: Vec::new(),
             late: false,

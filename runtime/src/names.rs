@@ -306,9 +306,10 @@ pub mod n {
     pub const co_names: u32 = 301;
     pub const co_freevars: u32 = 302;
     pub const co_nlocals: u32 = 303;
+    pub const __callback__: u32 = 304;
 }
 
-pub const NAME_COUNT: usize = 304;
+pub const NAME_COUNT: usize = 305;
 
 pub const NAME_TEXTS: [&str; NAME_COUNT] = [
     "capitalize", "casefold", "center", "count", "encode", "endswith", "expandtabs", "find", "format", "format_map",
@@ -346,5 +347,5 @@ pub const NAME_TEXTS: [&str; NAME_COUNT] = [
     "__main__", "__abstractmethods__", "__isabstractmethod__", "__orig_bases__", "__static_attributes__",
     "__firstlineno__", "__next_in_mro__", "asend", "athrow", "aclose", "object", "reason", "end", "co_name",
     "co_qualname", "co_varnames", "co_argcount", "co_posonlyargcount", "co_kwonlyargcount", "co_flags", "co_filename",
-    "co_firstlineno", "co_consts", "co_names", "co_freevars", "co_nlocals",
+    "co_firstlineno", "co_consts", "co_names", "co_freevars", "co_nlocals", "__callback__",
 ];

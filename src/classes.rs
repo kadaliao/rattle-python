@@ -1606,6 +1606,10 @@ impl Gen {
         if escapes {
             fields.push_str(&format!("me: RefCell<Weak<{}>>,\n", name));
             values.push_str("me: RefCell::new(Weak::new()),\n");
+            if self.watched {
+                fields.push_str("watch: Watch,\n");
+                values.push_str("watch: Watch::new(),\n");
+            }
         }
         for i in 0..self.classes[f].fields.len() {
             let ty = self.classes[f].fields[i].ty.clone();
@@ -1675,6 +1679,11 @@ impl Gen {
         })?;
         out.push_str(&code);
         out.push_str("fn address(&self) -> usize {\naddress(self)\n}\n");
+        if escapes && self.watched {
+            out.push_str("fn weak(&self) -> Option<Up> {\nlet me = self.me.borrow().clone();\n\
+                Some(Rc::new(move || match me.upgrade() { Some(o) => Some(V::Obj(o)), None => None }))\n}\n\
+                fn watch(&self) -> Option<&Watch> {\nSome(&self.watch)\n}\n");
+        }
         let code = self.method_text(unit, "fn get(&self, name: u32) -> R<Option<V>>", &mut |g: &mut Gen| {
             g.line("Ok(match name {");
             if escapes {

@@ -892,6 +892,7 @@ pub struct Instance {
     hash: Cell<i64>,
     // Whether `__del__` has run
     finished: Cell<bool>,
+    watch: Watch,
 }
 
 impl Drop for Instance {
@@ -907,6 +908,7 @@ impl Drop for Instance {
             base: RefCell::new(self.base.replace(V::None)),
             hash: Cell::new(self.hash.get()),
             finished: Cell::new(true),
+            watch: self.watch.moved(),
         });
         run_del(&V::Inst(again));
     }
@@ -975,9 +977,13 @@ impl Instance {
         &self.hash
     }
 
+    pub fn watch(&self) -> &Watch {
+        &self.watch
+    }
+
     pub fn new(class: &Class, base: V) -> Rc<Instance> {
         Rc::new(Instance { class: RefCell::new(class.clone()), attrs: RefCell::new(Names::new()), dict: RefCell::new(None),
-            base: RefCell::new(base), hash: Cell::new(-1), finished: Cell::new(false) })
+            base: RefCell::new(base), hash: Cell::new(-1), finished: Cell::new(false), watch: Watch::new() })
     }
 
     pub fn class(&self) -> Class {

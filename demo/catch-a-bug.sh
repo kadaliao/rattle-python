@@ -1,7 +1,7 @@
 #!/bin/bash
 # usage: demo/catch-a-bug.sh RATTLE_DIR OUT_DIR
 #
-# Puts the out-of-bounds read in demo/bug.patch into a copy of the interpreter
+# Puts the out-of-bounds read in demo/bug.patch into a copy of the compiler
 # and asks Rattle to prove the copy, which fails at that line. OUT_DIR must hold
 # a finished run of scripts/prove.sh, whose checked logic and library contracts
 # this reuses. If rustc is installed, the same copy is then built as ordinary
@@ -16,7 +16,7 @@ patch -s -p1 -d "$R/$copy" < "$repo/demo/bug.patch" || exit 1
 
 echo "The bug, in src/main.rs:"
 echo
-sed -n 54,58p "$R/$copy/src/main.rs"
+grep -A 4 "// The bug:" "$R/$copy/src/main.rs"
 echo
 echo "Rattle:"
 if CRATE_DIR=$copy THEOREM_NAME=bug LINES_MAX=${LINES_MAX:-8} "$repo/scripts/prove.sh" "$R" "$out" python; then
@@ -28,8 +28,10 @@ if command -v rustc > /dev/null; then
   echo
   echo "rustc:"
   tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
-  rustc --edition 2021 -O "$R/$copy/src/main.rs" -o "$tmp/python-bug" && echo "   compiled"
-  echo '   $ python-bug -c '\''print("hello")'\'
-  "$tmp/python-bug" -c 'print("hello")' 2>&1 | sed 's/^/   /'
-  echo "   exit status ${PIPESTATUS[0]}"
+  rustc --edition 2024 --cap-lints allow -O "$R/$copy/src/main.rs" -o "$tmp/python-bug" && echo "   compiled"
+  echo 'print("hello")' > "$tmp/hello.py"
+  echo '   $ python-bug hello.py > main.rs'
+  "$tmp/python-bug" --lib "$repo/lib" "$tmp/hello.py" > "$tmp/main.rs" 2> "$tmp/err"; code=$?
+  sed 's/^/   /' "$tmp/err"
+  echo "   exit status $code"
 fi

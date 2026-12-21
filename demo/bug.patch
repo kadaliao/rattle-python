@@ -1,7 +1,7 @@
 --- a/src/main.rs
 +++ b/src/main.rs
-@@ -51,6 +51,11 @@
-             }
+@@ -118,6 +118,11 @@
+             return 2;
          }
      };
 +    // The bug: this peeks at the byte after the last one, which isn't there.
@@ -9,6 +9,6 @@
 +    if after == b'\\' {
 +        return 1;
 +    }
-     let toks = match lexer::tokenize(&src) {
-         Ok(t) => t,
-         Err(msg) => {
+     search.insert(0, folder(&file));
+     let library = match library {
+         Some(dir) => dir,

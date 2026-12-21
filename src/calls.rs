@@ -503,6 +503,10 @@ impl Gen {
 
     // The code that calls a function of the runtime. A capital in `ret` says that it can't fail.
     fn native_result(&mut self, path: &str, parts: &Vec<String>, ret: &str) -> Val {
+        if path == "weak_hold" && !self.watched {
+            self.watched = true;
+            self.change("weak references");
+        }
         let code = format!("{}({})", path, parts.join(", "));
         let kind = ret.chars().next().unwrap_or('v');
         let code = if kind.is_ascii_uppercase() { code } else { self.q(&code) };
