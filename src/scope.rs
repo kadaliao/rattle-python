@@ -18,6 +18,8 @@ pub struct Scan {
     // For each open loop, what is set where `break` leaves it
     breaks: Vec<Option<Vec<bool>>>,
     loops: usize,
+    // How many blocks of statements are open
+    depth: usize,
     pub comps: Vec<(Sym, usize)>,
     // The names of the class bodies that are open here
     pub bodies: Vec<HashMap<Sym, usize>>,
@@ -26,7 +28,7 @@ pub struct Scan {
 impl Scan {
     pub fn new(unit: usize) -> Scan {
         Scan {
-            unit, first: 0, set: Vec::new(), dead: false, breaks: Vec::new(), loops: 0, comps: Vec::new(), bodies: Vec::new(),
+            unit, first: 0, set: Vec::new(), dead: false, breaks: Vec::new(), loops: 0, depth: 0, comps: Vec::new(), bodies: Vec::new(),
         }
     }
 }
@@ -992,10 +994,12 @@ impl Gen {
     }
 
     fn scan_block(&mut self, body: &Vec<Stmt>) -> C<()> {
+        self.scan.depth += 1;
         for s in body.iter() {
             self.line = s.line;
             self.scan_stmt(s)?;
         }
+        self.scan.depth -= 1;
         Ok(())
     }
 
@@ -1656,6 +1660,10 @@ impl Gen {
         self.vars[v].global = true;
         self.vars[v].sets = 2;
         self.vars[v].used = true;
+        if self.scan.depth > 1 || self.units[self.scan.unit].kind != UnitKind::Module {
+            // It may never get a value, so it has to show whether it has one.
+            self.vars[v].ty = Ty::Dyn;
+        }
         self.classes[c].members.push((name, Member::Var(v)));
     }
 
@@ -1941,8 +1949,9 @@ impl Gen {
                     }
                     if let Some(i) = self.class_of.get(&c.id) {
                         let mut vars: Vec<usize> = Vec::new();
-                        for (_, m) in self.classes[*i].members.iter() {
-                            if let Member::Var(v) = m {
+                        for (n, m) in self.classes[*i].members.iter() {
+                            // Only those that the class itself gives a value
+                            if let (Member::Var(v), true) = (m, self.classes[*i].names.contains_key(n)) {
                                 vars.push(*v);
                             }
                         }

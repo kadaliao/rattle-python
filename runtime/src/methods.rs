@@ -280,7 +280,7 @@ pub fn builtin_method(id: u32, name: u32, all: &[V], kw: &[Kw]) -> R<Option<V>> 
     }
     let me = plain(&all[0]);
     let args = &all[1..];
-    if !args.is_empty() && args.len() > most_args(&me, name) {
+    if !args.is_empty() && args.len() > most_args(&me, name) && hasattr(&me, name)? {
         if let V::Str(_) | V::List(_) | V::Dict(_) | V::Set(_) | V::Frozen(_) | V::Tuple(_) | V::Bytes(_) = &me {
             let (count, name) = (most_args(&me, name), name_text(name).as_str().to_string());
             return Err(type_error(&format!("{}.{}() takes {} ({} given)", type_name(&me), name, match count {

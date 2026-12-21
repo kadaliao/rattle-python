@@ -818,6 +818,7 @@ impl Gen {
             }
             Ex::Attr(obj, name) => {
                 let obj = self.expr(obj)?;
+                self.note_deletion(&obj, Some(*name))?;
                 let v = self.dynamic_ref(&obj)?;
                 self.note_get(*name);
                 let id = self.name_id(*name);

@@ -132,6 +132,24 @@ impl Gen {
         }
     }
 
+    // A struct has all its fields for good, so a class whose objects lose one is made when the program runs.
+    pub fn note_deletion(&mut self, v: &Val, name: Option<Sym>) -> C<()> {
+        if let Ty::Inst(c) = &v.ty {
+            return self.make_dynamic(*c);
+        }
+        if v.ty == Ty::Dyn && !self.is_own(v) && !self.dyn_dels.contains(&name) {
+            self.dyn_dels.push(name);
+            self.change("a dynamic deletion");
+        }
+        Ok(())
+    }
+
+    // Whether the value is `self` in a method
+    fn is_own(&self, v: &Val) -> bool {
+        let unit = &self.units[self.fun.unit];
+        unit.class.is_some() && matches!(unit.params.first(), Some(me) if v.code == self.var_code(*me))
+    }
+
     pub fn note_call(&mut self, name: Sym, args: Option<Vec<Ty>>) {
         let known = self.dyn_calls.iter().any(|(n, other)| {
             *n == name && match (other, &args) {
@@ -195,6 +213,26 @@ impl Gen {
 
     fn member_below(&self, c: usize, name: Sym) -> bool {
         self.classes[c].below.iter().any(|b| self.classes[*b].members.iter().any(|(n, _)| *n == name) || self.member_below(*b, name))
+    }
+
+    // An attribute of the class `c`, read from the class itself or from an object
+    pub fn read_class_var(&mut self, x: usize, c: usize, from_class: bool) -> Val {
+        let v = self.read_var(x);
+        let name = self.vars[x].name.text();
+        // The error if it has no value yet
+        let shown = format!("{}{}.{}", if from_class { "type " } else { "" }, self.classes[c].name.text(), name);
+        Val { code: v.code.replace(&format!(", {})", quote(&name)), &format!(", {})", quote(&shown))), name: if v.name == *name { shown } else { v.name }, ..v }
+    }
+
+    fn any_method(&self, c: usize, name: Sym) -> bool {
+        let is_method = |m: &Member| matches!(m, Member::Method(_) | Member::Static(_) | Member::ClassMethod(_));
+        matches!(self.find_member(c, name), Some((_, m)) if is_method(&m)) || self.method_below(c, name)
+    }
+
+    fn method_below(&self, c: usize, name: Sym) -> bool {
+        self.classes[c].below.iter().any(|b| self.classes[*b].members.iter().any(|(n, m)| {
+            *n == name && matches!(m, Member::Method(_) | Member::Static(_) | Member::ClassMethod(_))
+        }) || self.method_below(*b, name))
     }
 
     // Whether a method may give NotImplemented, so that only the runtime can tell what happens next
@@ -589,7 +627,7 @@ impl Gen {
             Ty::Class(c) => {
                 let c = *c;
                 match self.find_member(c, name) {
-                    Some((_, Member::Var(x))) => return Ok(self.read_var(x)),
+                    Some((_, Member::Var(x))) => return Ok(self.read_class_var(x, c, true)),
                     Some((_, Member::Method(u) | Member::Static(u))) => return Ok(quiet("()".to_string(), Ty::Func(u))),
                     None if text == "__name__" || text == "__qualname__" => {
                         let shown = if text == "__name__" { self.classes[c].name.text().to_string() } else { self.classes[c].qual.clone() };
@@ -673,7 +711,7 @@ impl Gen {
                     self.call_unit(get, Some(me), &plain_args(Vec::new()))?
                 }
                 Some((_, Member::Var(x))) => {
-                    let shared = self.read_var(x);
+                    let shared = self.read_class_var(x, classes[0], false);
                     match field {
                         Some(i) if self.is_sure(c, i) => self.read_field(&obj, c, i),
                         // The object may have a value of its own.
@@ -724,6 +762,9 @@ impl Gen {
             Ty::Inst(c) => {
                 let c = *c;
                 if text == "__class__" || text == "__dict__" {
+                    return self.make_dynamic(c);
+                }
+                if self.any_method(c, name) {
                     return self.make_dynamic(c);
                 }
                 let groups = self.groups(c, name);
@@ -826,8 +867,13 @@ impl Gen {
         self.note_set(name, &val.ty);
         // `self.x = ...` in a method that runs with any object still says that the class has the field.
         let unit = self.fun.unit;
-        if let (Some(c), Some(me)) = (self.units[unit].class, self.units[unit].params.first().copied()) {
-            if self.classes[c].fixed && v.code == self.var_code(me) {
+        let is_own = self.is_own(&v);
+        if !is_own && !self.open_sets.contains(&name) {
+            self.open_sets.push(name);
+            self.change("a dynamic write to any object");
+        }
+        if let Some(c) = self.units[unit].class {
+            if self.classes[c].fixed && is_own {
                 let k = self.add_field(c, name);
                 let t = if is_single(&val.ty) { Ty::Dyn } else { val.ty.clone() };
                 self.flow_field(c, k, &t);
@@ -904,7 +950,7 @@ impl Gen {
                     self.call_val(f, &given)?
                 }
                 Some((_, Member::Var(x))) => {
-                    let f = self.read_var(x);
+                    let f = self.read_class_var(x, classes[0], false);
                     match &f.ty {
                         Ty::Func(u) if self.is_loose(*u) => self.call_unit(*u, None, &given)?,
                         Ty::Func(u) => self.call_unit(*u, Some(obj.clone()), &given)?,
@@ -1531,6 +1577,12 @@ impl Gen {
             if !escapes || i != family {
                 continue;
             }
+            if self.dyn_dels.iter().any(|n| match n {
+                Some(n) => self.field(i, *n).is_some() || self.any_member(i, *n),
+                None => !self.modules[self.classes[i].module].library,
+            }) {
+                return self.make_dynamic(i);
+            }
             for k in 0..self.classes[i].fields.len() {
                 let name = self.classes[i].fields[k].name;
                 if self.any_set || self.dyn_sets.iter().any(|(n, _)| *n == name) {
@@ -1552,7 +1604,7 @@ impl Gen {
                 }
             }
         }
-        // A write to an attribute that no struct has gives it to all.
+        // A write to an attribute gives it to all structs that the object may be.
         for (name, t) in self.dyn_sets.clone() {
             let mut open = Vec::new();
             let mut found = false;
@@ -1563,11 +1615,18 @@ impl Gen {
                         let k = self.add_field(i, name);
                         self.flow_field(i, k, &t);
                     }
-                    open.push(i);
-                    found = found || self.field(i, name).is_some() || self.any_member(i, name);
+                    if self.open_sets.contains(&name) && self.any_method(i, name) {
+                        // An object may get a value in place of its method.
+                        return self.make_dynamic(i);
+                    }
+                    if self.field(i, name).is_some() || self.any_member(i, name) {
+                        found = true;
+                    } else {
+                        open.push(i);
+                    }
                 }
             }
-            if !found {
+            if !found || self.open_sets.contains(&name) {
                 for i in open {
                     let k = self.add_field(i, name);
                     self.flow_field(i, k, &t);

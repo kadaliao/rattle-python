@@ -156,6 +156,10 @@ pub struct Gen {
     // What the program does with values that it knows nothing about, by name
     pub dyn_gets: Vec<Sym>,
     pub dyn_sets: Vec<(Sym, Ty)>,
+    // Those of them that go to another object than `self` in a method
+    pub open_sets: Vec<Sym>,
+    // The attributes that the program deletes from dynamic values. None stands for any name.
+    pub dyn_dels: Vec<Option<Sym>>,
     pub dyn_calls: Vec<(Sym, Option<Vec<Ty>>)>,
     // Whether the next dynamic call goes to a method of super(), which no class with structs has
     pub above: bool,
@@ -355,6 +359,8 @@ impl Gen {
             order: Vec::new(),
             dyn_gets: Vec::new(),
             dyn_sets: Vec::new(),
+            open_sets: Vec::new(),
+            dyn_dels: Vec::new(),
             dyn_calls: Vec::new(),
             above: false,
             class_sets: Vec::new(),

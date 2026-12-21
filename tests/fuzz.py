@@ -398,6 +398,13 @@ def first(x, *rest, key=None, **more):
 '''
 
 
+OBJECTS = '''def show(v):
+    if isinstance(v, (tuple, list)):
+        return [show(x) for x in v]
+    return v if v is None or isinstance(v, (int, str)) else "function" if callable(v) else type(v).__name__
+'''
+
+
 class Mixed:
     """Programs whose variables take values of any type. Each statement may fail, and shows with what."""
 
@@ -470,7 +477,83 @@ class Mixed:
         return "\n".join(out) + "\n"
 
 
+class Objects:
+    """Programs that make up classes, and then set, replace and delete what belongs to their objects."""
+
+    def __init__(self, seed):
+        self.r = random.Random(seed)
+        self.classes = []
+        self.functions = []
+
+    def value(self, names):
+        r = self.r
+        o, n, m = r.choice(names), r.choice("xyzw"), r.choice(["get", "put", "both", "show"])
+        return r.choice([
+            str(r.randrange(9)), "'t'", "None", "[1, 2]", f"{o}.{n}", f"{o}.{n}", f"{o}.{m}()", f"{o}.{m}()", f"{o}.{m}(3)", f"{o}.{m}",
+            f"getattr({o}, '{n}', 'none')", f"hasattr({o}, '{n}')", f"hasattr({o}, '{m}')", f"sorted(vars({o}))", f"{o}.{n} is {r.choice(names)}.{n}",
+            f"{r.choice(self.classes)}({r.randrange(9)})", f"{r.choice(self.classes)}.{n}", f"{o}.__class__.__name__", f"isinstance({o}, {r.choice(self.classes)})",
+            f"[getattr(k, '{n}', 0) for k in ({', '.join(names[:2])},)]",
+        ])
+
+    def statement(self, names, pad, deep=1):
+        r = self.r
+        o, n, m, v = r.choice(names), r.choice("xyzw"), r.choice(["get", "put", "both", "show"]), self.value(names)
+        if deep and r.random() < 0.15:
+            return [f"{pad}if {v}:"] + self.statement(names, pad + "    ", 0) + [f"{pad}else:"] + self.statement(names, pad + "    ", 0)
+        odd = r.random()
+        if odd < 0.12:
+            return [pad + r.choice([
+                f"del {o}.{n}", f"delattr({o}, '{n}')", f"{o}.{m} = lambda *a: ('new', len(a))", f"{o}.{m} = {o}.{r.choice(['get', 'show'])}",
+                f"{r.choice(self.classes)}.{n} = {v}", f"{r.choice(self.classes)}.{m} = lambda self, *a: ('all', len(a))", f"setattr({o}, '{n}', {v})",
+                f"{o}.__dict__['{n}'] = {v}", f"{o}.__class__ = {r.choice(self.classes)}", f"setattr({o}, {o}.name + '{n}', {v})",
+            ])]
+        if odd < 0.45:
+            return [f"{pad}{o}.{n} = {v}"]
+        if odd < 0.5:
+            return [f"{pad}{o}.{n} += 1"]
+        if odd < 0.6 and self.functions:
+            return [f"{pad}print(show({r.choice(self.functions)}({o}, {r.choice(names)})))"]
+        return [f"{pad}print(show({v}))"]
+
+    def program(self):
+        r, out = self.r, [OBJECTS]
+        for i in range(r.randrange(2, 6)):
+            name = "ABCDE"[i]
+            base = r.choice(self.classes) if self.classes and r.random() < 0.5 else None
+            out.append(f"class {name}({base}):" if base else f"class {name}:")
+            if r.random() < 0.3:
+                out.append(f"    {r.choice('xyzw')} = {r.choice(['0', '[]', repr('c')])}")
+            out += ["    def __init__(self, v):", "        " + ("super().__init__(v)" if base else "self.name = 'n'")]
+            for n in r.sample("xyzw", r.randrange(0, 4)):
+                out.append(f"        self.{n} = {r.choice(['v', '0', 'None', '[v]', repr(name)])}")
+            self.classes.append(name)
+            for m in r.sample(["get", "put", "both", "show"], r.randrange(1, 4)):
+                n, k = r.choice("xyzw"), r.choice("xyzw")
+                out += {
+                    "get": ["    def get(self):", f"        return self.{n}"],
+                    "put": ["    def put(self, v=5):", f"        self.{n} = v", f"        return self.{k}"],
+                    "both": ["    def both(self):", f"        return self.{n}, self.get()"],
+                    "show": ["    def show(self, *rest):", f"        return ({name!r}, getattr(self, {n!r}, None), len(rest))"],
+                }[m]
+            out.append("")
+        for i in range(r.randrange(1, 4)):
+            out.append(f"def f{i}(o, k):")
+            for _ in range(r.randrange(1, 4)):
+                out += self.statement(["o", "k"], "    ")
+            out += [f"    return {self.value(['o', 'k'])}", ""]
+            self.functions.append(f"f{i}")
+        names = ["p", "q", "s"]
+        for n in names:
+            out.append(f"{n} = {r.choice(self.classes)}({r.randrange(9)})")
+        for _ in range(r.randrange(10, 30)):
+            out += ["try:"] + self.statement(names, "    ") + ["except Exception as error:", "    print(type(error).__name__, error)"]
+        out += [f"for o in ({', '.join(names)}):", "    print(type(o).__name__, [(k, show(v)) for k, v in sorted(vars(o).items())])"]
+        return "\n".join(out) + "\n"
+
+
 def program(seed):
+    if seed % 6 == 2:
+        return Objects(seed).program()
     if seed % 3 == 2:
         return Mixed(seed).program()
     if seed % 2:

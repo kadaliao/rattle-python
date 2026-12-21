@@ -2308,7 +2308,7 @@ pub fn call_method(name: u32, all: &[V], kw: &[Kw]) -> R<V> {
             if class.flags() & HAS_GETATTRIBUTE == 0 {
                 if let Some(V::Func(f)) = class.lookup(name) {
                     drop(class);
-                    if f.sig.flags & UNBOUND == 0 && i.attrs.borrow().find(name).is_none() {
+                    if f.sig.flags & UNBOUND == 0 && i.get(name).is_none() {
                         return f.call(all, kw);
                     }
                 }

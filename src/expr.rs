@@ -1123,7 +1123,7 @@ impl Gen {
             (Ty::None, Ty::Opt(_)) => self.brief(&[b], format!("{}.is_none()", self.peek(b))),
             (Ty::Dyn | Ty::Bot, Ty::None) => self.brief(&[a], format!("matches!({}, V::None)", self.peek(a))),
             (Ty::None, Ty::Dyn | Ty::Bot) => self.brief(&[b], format!("matches!({}, V::None)", self.peek(b))),
-            (Ty::Dyn, Ty::Bool) if b.quiet => self.brief(&[a], format!("matches!({}, V::Bool({}))", self.peek(a), b.code)),
+            (Ty::Dyn, Ty::Bool) if matches!(b.code.as_str(), "true" | "false") => self.brief(&[a], format!("matches!({}, V::Bool({}))", self.peek(a), b.code)),
             (Ty::Int, Ty::Int) | (Ty::Bool, Ty::Bool) => format!("({} == {})", self.owned(a), self.owned(b)),
             (Ty::Inst(c), Ty::Inst(d)) if self.classes[*c].family == self.classes[*d].family => {
                 format!("Rc::ptr_eq({}, {})", self.by_ref(a), self.by_ref(b))
@@ -1167,7 +1167,7 @@ impl Gen {
         let x = self.expr(a)?;
         let c = self.expr(b)?;
         let mut lets = String::new();
-        let x = if x.quiet { self.first(x, &c, &mut lets) } else { self.settle(x, &mut lets) };
+        let x = if is_idle(&x) || x.quiet && is_idle(&c) { x } else { self.settle_all(x, &mut lets) };
         let code = self.contains(&c, &x)?;
         Ok(self.wrap(&lets, &code))
     }

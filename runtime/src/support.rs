@@ -11,7 +11,10 @@ use std::rc::Rc;
 #[inline(never)]
 fn unset(name: &str) -> Exc {
     match name.split_once('.') {
-        Some((class, field)) => no_attribute(class, field),
+        Some((class, field)) => match class.strip_prefix("type ") {
+            Some(class) => raise(k::ATTRIBUTE_ERROR, &format!("type object '{}' has no attribute '{}'", class, field)),
+            None => no_attribute(class, field),
+        },
         None => undefined(name),
     }
 }

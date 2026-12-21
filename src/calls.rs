@@ -976,7 +976,7 @@ impl Gen {
                 Some((_, Member::Method(u) | Member::Static(u))) => return self.call_unit(u, None, args),
                 Some((_, Member::ClassMethod(u))) => return self.call_unit(u, Some(quiet("()".to_string(), Ty::Class(*c))), args),
                 Some((_, Member::Var(x))) => {
-                    let f = self.read_var(x);
+                    let f = self.read_class_var(x, *c, true);
                     return self.call_val(f, args);
                 }
                 _ => None,
@@ -1921,7 +1921,16 @@ impl Gen {
                     return Ok(own(code, Ty::Dyn));
                 }
             }
-            "delattr" => self.note_any_attr(),
+            "delattr" => {
+                self.note_any_attr();
+                if let [obj, attr] = &args[..] {
+                    let obj = self.expr(&obj.value)?;
+                    self.note_deletion(&obj, match &attr.value.k {
+                        Ex::Str(s) => Some(sym(s)),
+                        _ => None,
+                    })?;
+                }
+            }
             "object" if args.is_empty() => return Ok(own(self.q("construct_builtin(0, &[], &[])"), Ty::Dyn)),
             _ => {}
         }
