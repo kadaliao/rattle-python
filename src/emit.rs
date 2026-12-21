@@ -1126,8 +1126,13 @@ impl Emitter {
             let vt = self.t.value(v)?;
             let same = matches!((&ty, &vt), (Ty::Int, Ty::Int) | (Ty::Int, Ty::Bool) | (Ty::Float, _));
             if plain && same && (op == "+" || op == "-" || op == "*") {
-                let v = self.number(v, matches!(ty, Ty::Float))?;
-                self.line(&format!("{} {}= {};", mangle(n), op, v.s));
+                if matches!(ty, Ty::Float) {
+                    let v = self.number(v, true)?;
+                    self.line(&format!("{} {}= {};", mangle(n), op, v.s));
+                } else {
+                    let c = self.binop(op, target, v)?;
+                    self.line(&format!("{} = {};", mangle(n), c.s));
+                }
                 return Ok(());
             }
         }
@@ -1393,6 +1398,9 @@ impl Emitter {
                 let c = self.number(a, float)?;
                 if op.as_str() == "+" {
                     return Ok(c);
+                }
+                if op.as_str() == "-" && !float && !matches!(&**a, Expr::Int(_)) {
+                    return Ok(atom(format!("rt::neg({})", c.s)));
                 }
                 let sign = if op.as_str() == "~" { "!" } else { "-" };
                 let c = wrap(c, UNARY);
@@ -1735,7 +1743,9 @@ impl Emitter {
                     let y = self.int(b)?;
                     let small = |e: &Expr| matches!(e, Expr::Int(v) if *v < 64);
                     return Ok(match op {
-                        "+" | "-" | "*" => Code { s: format!("{} {} {}", wrap(x, p), op, wrap(y, p + 1)), p },
+                        "+" => atom(format!("rt::add({}, {})", x.s, y.s)),
+                        "-" => atom(format!("rt::sub({}, {})", x.s, y.s)),
+                        "*" => atom(format!("rt::mul({}, {})", x.s, y.s)),
                         "//" => atom(format!("rt::floordiv({}, {})", x.s, y.s)),
                         "%" => atom(format!("rt::modulo({}, {})", x.s, y.s)),
                         "**" => atom(format!("rt::power({}, {})", x.s, y.s)),
@@ -2172,7 +2182,7 @@ impl Emitter {
             format!("{{ let mut {} = rt::FloatSum::new({}); {}{}.add({});{} {}.{}() }}", t, from, open, t, c.s, close, t, value)
         } else {
             let c = self.int(x)?;
-            format!("{{ let mut {}: i64 = {}; {}{} += {};{} {} }}", t, from, open, t, c.s, close, t)
+            format!("{{ let mut {}: i64 = {}; {}{} = rt::add({}, {});{} {} }}", t, from, open, t, t, c.s, close, t)
         };
         self.t.scope.truncate(depth);
         Ok(Code { s, p: LOW })
@@ -2209,7 +2219,7 @@ impl Emitter {
             "abs" => match self.t.value(&args[0])? {
                 Ty::Bool => self.int(&args[0]),
                 Ty::Float => Ok(atom(format!("f64::abs({})", self.code(&args[0])?.s))),
-                _ => Ok(atom(format!("i64::abs({})", self.code(&args[0])?.s))),
+                _ => Ok(atom(format!("rt::abs({})", self.code(&args[0])?.s))),
             },
             "min" | "max" => {
                 if args.len() > 1 {

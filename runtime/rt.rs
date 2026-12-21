@@ -316,12 +316,45 @@ impl<A: Value, B: Value, C: Value, D: Value> Value for (A, B, C, D) {
 
 // Integers. `+`, `-` and `*` are the native ones, which stop the program when they overflow.
 
+// Arithmetic on ints. A result that doesn't fit stops the program, and never wraps around.
+pub fn add(a: i64, b: i64) -> i64 {
+    match a.checked_add(b) {
+        Some(v) => v,
+        None => too_big(),
+    }
+}
+
+pub fn sub(a: i64, b: i64) -> i64 {
+    match a.checked_sub(b) {
+        Some(v) => v,
+        None => too_big(),
+    }
+}
+
+pub fn mul(a: i64, b: i64) -> i64 {
+    match a.checked_mul(b) {
+        Some(v) => v,
+        None => too_big(),
+    }
+}
+
+pub fn neg(a: i64) -> i64 {
+    match a.checked_neg() {
+        Some(v) => v,
+        None => too_big(),
+    }
+}
+
+pub fn abs(a: i64) -> i64 {
+    if a < 0 { neg(a) } else { a }
+}
+
 pub fn floordiv(a: i64, b: i64) -> i64 {
     if b == 0 {
         fail("ZeroDivisionError", "division by zero")
     }
     if b == -1 {
-        return -a;
+        return neg(a);
     }
     let q = a / b;
     if a % b != 0 && (a < 0) != (b < 0) { q - 1 } else { q }
@@ -669,7 +702,7 @@ pub fn sum_floats<I: Iterator<Item = f64>>(items: I, from: f64) -> FloatSum {
 pub fn sum_ints<I: Iterator<Item = i64>>(items: I, from: i64) -> i64 {
     let mut total = from;
     for x in items {
-        total += x;
+        total = add(total, x);
     }
     total
 }
