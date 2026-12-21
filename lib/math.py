@@ -120,3 +120,62 @@ def prod(xs, *, start=1):
 
 def sumprod(p, q):
     return sum(a * b for a, b in zip(p, q, strict=True))
+
+def ulp(x, /):
+    x = fabs(x)
+    if isnan(x) or isinf(x):
+        return x
+    if x == 0.0:
+        return 5e-324
+    return ldexp(1.0, max(frexp(x)[1] - 53, -1074))
+
+def _next(x, up):
+    if x == 0.0:
+        return 5e-324 if up else -5e-324
+    if (x > 0.0) == up:
+        return x + copysign(ulp(x), x) if not isinf(x) else x
+    if isinf(x):
+        return copysign(1.7976931348623157e308, x)
+    # Just below a power of two, the numbers are twice as close.
+    m, e = frexp(fabs(x))
+    step = ldexp(1.0, max(e - (54 if m == 0.5 else 53), -1074))
+    return x - copysign(step, x)
+
+def nextafter(x, y, /, *, steps=None):
+    x, y = float(x), float(y)
+    if steps is not None and steps < 0:
+        raise ValueError("steps must be a non-negative integer")
+    if isnan(x) or isnan(y):
+        return x + y
+    for _ in range(1 if steps is None else steps):
+        if x == y:
+            return y
+        x = _next(x, y > x)
+    return x
+
+def exp2(x, /):
+    x = float(x)
+    if isinf(x) or isnan(x):
+        return 2.0 ** x
+    if x >= 1024.0:
+        raise OverflowError("math range error")
+    return 2.0 ** x
+
+def remainder(x, y, /):
+    x, y = float(x), float(y)
+    if isnan(x) or isnan(y):
+        return x + y
+    if isinf(x) or y == 0.0:
+        raise ValueError("math domain error")
+    if isinf(y):
+        return x
+    a, b = fabs(x), fabs(y)
+    m = fmod(a, b)
+    c = b - m
+    if m < c:
+        r = m
+    elif m > c:
+        r = -c
+    else:
+        r = m - 2.0 * fmod(0.5 * (a - m), b)
+    return copysign(1.0, x) * r
