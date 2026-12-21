@@ -1,7 +1,7 @@
 // The methods of the builtin types, for dynamic values.
 
 use crate::*;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 const OBJECT_NAMES: &[u32] = &[
@@ -170,7 +170,7 @@ fn builtin_function(id: u32, name: u32) -> Option<V> {
 
 fn make_builtin_function(id: u32, name: u32) -> V {
     let text = name_text(name);
-    let f = native(text.as_str(), Rc::new(move |args: &[V], kw: &[Kw]| {
+    let f = native_method(text.as_str(), Rc::new(move |args: &[V], kw: &[Kw]| {
         if args.is_empty() && !is_static(id, name) {
             return Err(type_error(&format!(
                 "unbound method {}.{}() needs an argument", builtin_class(id).name().as_str(), name_text(name).as_str())));
@@ -397,7 +397,7 @@ pub fn builtin_method(id: u32, name: u32, all: &[V], kw: &[Kw]) -> R<Option<V>> 
 }
 
 pub fn property(get: &V, set: &V, del: &V) -> V {
-    V::Property(Rc::new(Property { get: get.clone(), set: set.clone(), del: del.clone() }))
+    V::Property(Rc::new(Property { get: get.clone(), set: set.clone(), del: del.clone(), doc: RefCell::new(None) }))
 }
 
 fn type_method(c: &Class, name: u32, all: &[V], kw: &[Kw]) -> R<Option<V>> {
@@ -471,7 +471,11 @@ fn shared_method(v: &V, me: &V, name: u32, args: &[V], kw: &[Kw]) -> R<Option<V>
             _ => return Err(type_error("object.__new__(X): X is not a type object")),
         },
         n::__init_subclass__ => V::None,
-        n::__reduce__ | n::__reduce_ex__ => reduce_plain(v)?,
+        n::__reduce__ => reduce_plain(v)?,
+        n::__reduce_ex__ => match call_special(v, n::__reduce__, &[])? {
+            Some(out) => out,
+            None => reduce_plain(v)?,
+        },
         n::__repr__ => {
             let mut out = String::new();
             repr_plain(if object || is_exception(v) { v } else { me }, &mut out)?;
@@ -479,7 +483,7 @@ fn shared_method(v: &V, me: &V, name: u32, args: &[V], kw: &[Kw]) -> R<Option<V>
         }
         n::__str__ => {
             let mut out = String::new();
-            show_plain(if object || is_exception(v) { v } else { me }, &mut out)?;
+            show_plain(if matches!(me, V::Str(_)) { me } else { v }, &mut out)?;
             V::Str(Str::from(out))
         }
         n::__eq__ | n::__ne__ => {

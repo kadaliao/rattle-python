@@ -1,3 +1,4 @@
+from os import urandom as _urandom
 from _rt import random_new, random_seed, random_float, random_bits, random_bytes, random_state, random_restore
 from _rt import log as _log, sqrt as _sqrt, exp as _exp, cos as _cos, sin as _sin
 from math import floor as _floor
@@ -288,3 +289,73 @@ def gammavariate(alpha, beta):
 
 def betavariate(alpha, beta):
     return _inst.betavariate(alpha, beta)
+
+class SystemRandom:
+    # Takes all from the system's source of randomness.
+    def __init__(self, x=None):
+        pass
+
+    def seed(self, *args, **kwds):
+        return None
+
+    def getstate(self, *args, **kwds):
+        raise NotImplementedError("System entropy source does not have state.")
+
+    def setstate(self, *args, **kwds):
+        raise NotImplementedError("System entropy source does not have state.")
+
+    def getrandbits(self, k):
+        if k < 0:
+            raise ValueError("number of bits must be non-negative")
+        size = (k + 7) // 8
+        return int.from_bytes(_urandom(size), "big") >> (size * 8 - k)
+
+    def randbytes(self, n):
+        return _urandom(n)
+
+    def random(self):
+        return (int.from_bytes(_urandom(7), "big") >> 3) * 2.0 ** -53
+
+    def _randbelow(self, n):
+        k = n.bit_length()
+        r = self.getrandbits(k)
+        while r >= n:
+            r = self.getrandbits(k)
+        return r
+
+    def randrange(self, start, stop=None, step=1):
+        choices = range(start) if stop is None else range(start, stop, step)
+        if len(choices) == 0:
+            raise ValueError(f"empty range for randrange()")
+        return choices[self._randbelow(len(choices))]
+
+    def randint(self, a, b):
+        return self.randrange(a, b + 1)
+
+    def uniform(self, a, b):
+        return a + (b - a) * self.random()
+
+    def choice(self, seq):
+        if not len(seq):
+            raise IndexError("Cannot choose from an empty sequence")
+        return seq[self._randbelow(len(seq))]
+
+    def shuffle(self, x):
+        for i in reversed(range(1, len(x))):
+            j = self._randbelow(i + 1)
+            x[i], x[j] = x[j], x[i]
+
+    def choices(self, population, weights=None, *, cum_weights=None, k=1):
+        return Random(int.from_bytes(_urandom(8), "big")).choices(population, weights, cum_weights=cum_weights, k=k)
+
+    def sample(self, population, k):
+        items = list(population)
+        if not 0 <= k <= len(items):
+            raise ValueError("Sample larger than population or is negative")
+        out = []
+        for i in range(k):
+            j = self._randbelow(len(items))
+            out.append(items[j])
+            items[j] = items[-1]
+            items.pop()
+        return out

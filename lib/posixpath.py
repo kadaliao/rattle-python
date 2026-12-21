@@ -1,5 +1,5 @@
 import os
-from _rt import os_getcwd, os_getenv, os_stat
+from _rt import os_getcwd, os_getenv, os_stat, os_readlink
 
 curdir = "."
 pardir = ".."
@@ -155,7 +155,42 @@ def abspath(path):
         path = join(os_getcwd(), path)
     return normpath(path)
 
-realpath = abspath
+ALLOW_MISSING = object()
+
+def realpath(filename, /, *, strict=False):
+    filename = abspath(filename)
+    rest = [p for p in filename.split("/") if p]
+    rest.reverse()
+    out = "/"
+    seen = 0
+    while rest:
+        name = rest.pop()
+        if name == "..":
+            out = dirname(out)
+            continue
+        if name == ".":
+            continue
+        full = join(out, name)
+        found = _stat(full, False)
+        if found is None:
+            if strict is True:
+                raise FileNotFoundError(2, "No such file or directory", full)
+        elif found[0] == "l":
+            seen += 1
+            if seen > 40:
+                if strict:
+                    raise OSError(40, "Too many levels of symbolic links", full)
+                out = full
+                continue
+            target = os_readlink(full)
+            if target.startswith("/"):
+                out = "/"
+            parts = [p for p in target.split("/") if p]
+            parts.reverse()
+            rest.extend(parts)
+            continue
+        out = full
+    return out
 
 def relpath(path, start=None):
     if not path:

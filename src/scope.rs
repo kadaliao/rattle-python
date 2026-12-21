@@ -346,6 +346,23 @@ pub fn bound_names(body: &Vec<Stmt>, out: &mut Vec<Sym>, outside: &mut Vec<Sym>)
     }
 }
 
+// The names that functions in a block say are of the module
+fn global_names(body: &Vec<Stmt>, out: &mut Vec<Sym>) {
+    for s in body.iter() {
+        match &s.k {
+            St::Global(names) => for n in names.iter() {
+                add(out, *n);
+            },
+            St::Def(d) => global_names(&d.body, out),
+            St::Class(c) => global_names(&c.body, out),
+            _ => {}
+        }
+        for b in stmt_blocks(s) {
+            global_names(b, out);
+        }
+    }
+}
+
 fn has_yield(body: &Vec<Stmt>) -> bool {
     any_in(body, &|e| matches!(e.k, Ex::Yield(_) | Ex::YieldFrom(_)))
 }
@@ -456,6 +473,9 @@ impl Gen {
         let mut names = Vec::new();
         let mut outside = Vec::new();
         bound_names(&def.body, &mut names, &mut outside);
+        if self.units[unit].kind == UnitKind::Module {
+            global_names(&def.body, &mut names);
+        }
         let fresh = self.fresh_scan(unit);
         let old = std::mem::replace(&mut self.scan, fresh);
         self.scan.first = self.vars.len();
@@ -662,6 +682,11 @@ impl Gen {
             }
             Ex::Call(f, args) => {
                 self.scan_expr(f)?;
+                if let Some((path, _)) = Gen::plain_import(f, args) {
+                    for p in crate::modules::prefixes(&path) {
+                        self.load(&p)?;
+                    }
+                }
                 let folds = self.folds(f, args);
                 for a in args.iter() {
                     match &a.value.k {
@@ -859,6 +884,14 @@ impl Gen {
         }
         self.scan_unit(u)?;
         self.scan.unit = unit;
+        // What it takes from here may have no value yet.
+        for v in self.units[u].captures.clone() {
+            if self.vars[v].unit == unit && !self.vars[v].comp && v >= self.scan.first && v - self.scan.first < self.scan.set.len()
+                && !self.scan.set[v - self.scan.first]
+            {
+                self.vars[v].flagged = true;
+            }
+        }
         Ok(u)
     }
 
@@ -1274,6 +1307,11 @@ impl Gen {
                     let odd = |e: &Expr| matches!(&e.k, Ex::Call(f, _) if matches!(dotted(f), Some(p)
                         if matches!(p.as_str(), "property" | "staticmethod" | "classmethod" | "TypeVar")));
                     if any_expr(v, &odd) || any_expr(v, &|e| matches!(e.k, Ex::Lambda(_) | Ex::Comp(_, _, _, _))) {
+                        return None;
+                    }
+                    // `x = x` takes the one from outside. A list of methods needs them as values.
+                    if any_expr(v, &|e| matches!(&e.k, Ex::Name(n) if is_name(&targets[0], &n.text())
+                        || defs.contains(n) && !matches!(v.k, Ex::Name(_)))) {
                         return None;
                     }
                 }

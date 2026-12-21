@@ -723,7 +723,7 @@ pub fn array_class() -> V {
     let mut attrs = Vec::new();
     for text in NAMES[..38].iter() {
         let name = intern(text);
-        attrs.push((name, native(text, Rc::new(move |all: &[V], kw: &[Kw]| {
+        attrs.push((name, native_method(text, Rc::new(move |all: &[V], kw: &[Kw]| {
             if let Some(V::Obj(o)) = all.get(0) {
                 if o.as_array().is_some() {
                     if let Some(out) = o.call(name, all, kw)? {

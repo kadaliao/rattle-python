@@ -1,6 +1,7 @@
 import posixpath as path
 import sys
 from _rt import os_getenv, os_getcwd, os_listdir, os_stat, os_mkdir, os_rmdir, os_remove, os_rename, os_getpid, os_urandom
+from _rt import os_symlink, os_link, os_readlink, os_chmod, os_utime, open_files
 from abc import ABC, abstractmethod
 from _collections_abc import MutableMapping
 
@@ -25,6 +26,10 @@ O_CREAT = 64
 O_EXCL = 128
 O_TRUNC = 512
 O_APPEND = 1024
+O_NOFOLLOW = 0o400000
+O_CLOEXEC = 0o2000000
+O_NONBLOCK = 2048
+O_DIRECTORY = 0o200000
 SEEK_SET = 0
 SEEK_CUR = 1
 SEEK_END = 2
@@ -121,18 +126,35 @@ def unsetenv(key):
 def listdir(path="."):
     return os_listdir(path)
 
-class stat_result:
-    def __init__(self, found):
-        kind, size, time = found
-        self.st_mode = {"f": 0o100644, "d": 0o040755, "l": 0o120777}.get(kind, 0)
-        self.st_ino = 0
-        self.st_dev = 0
-        self.st_nlink = 1
-        self.st_uid = 0
-        self.st_gid = 0
-        self.st_size = size
-        self.st_atime = self.st_mtime = self.st_ctime = time
-        self.st_mtime_ns = int(time * 1e9)
+class stat_result(tuple):
+    def __new__(cls, found):
+        if len(found) != 12:
+            found = tuple(found)
+            return tuple.__new__(cls, found[:10])
+        kind, size, time, mode, ino, dev, nlink, uid, gid, atime, mtime, ctime = found
+        self = tuple.__new__(cls, (mode, ino, dev, nlink, uid, gid, size, atime // 10**9, mtime // 10**9, ctime // 10**9))
+        self.st_atime, self.st_mtime, self.st_ctime = atime / 1e9, mtime / 1e9, ctime / 1e9
+        self.st_atime_ns, self.st_mtime_ns, self.st_ctime_ns = atime, mtime, ctime
+        return self
+
+    st_mode = property(lambda self: self[0])
+    st_ino = property(lambda self: self[1])
+    st_dev = property(lambda self: self[2])
+    st_nlink = property(lambda self: self[3])
+    st_uid = property(lambda self: self[4])
+    st_gid = property(lambda self: self[5])
+    st_size = property(lambda self: self[6])
+
+    def __repr__(self):
+        return ("os.stat_result(st_mode=%d, st_ino=%d, st_dev=%d, st_nlink=%d, st_uid=%d, st_gid=%d, st_size=%d, "
+                "st_atime=%d, st_mtime=%d, st_ctime=%d)" % tuple(self))
+
+class terminal_size(tuple):
+    columns = property(lambda self: self[0])
+    lines = property(lambda self: self[1])
+
+    def __repr__(self):
+        return f"os.terminal_size(columns={self[0]}, lines={self[1]})"
 
 def stat(path, *, dir_fd=None, follow_symlinks=True):
     return stat_result(os_stat(path, follow_symlinks))
@@ -265,17 +287,103 @@ def isatty(fd):
     return False
 
 def get_terminal_size(fd=1):
-    from collections import namedtuple
-    return namedtuple("terminal_size", "columns lines")(80, 24)
+    raise OSError(25, "Inappropriate ioctl for device")
 
 def _exit(status):
     raise SystemExit(status)
 
 def chmod(path, mode, *, dir_fd=None, follow_symlinks=True):
-    pass
+    os_chmod(path, mode)
+
+lchmod = chmod
+
+def symlink(src, dst, target_is_directory=False, *, dir_fd=None):
+    os_symlink(src, dst)
+
+def link(src, dst, *, src_dir_fd=None, dst_dir_fd=None, follow_symlinks=True):
+    os_link(src, dst)
+
+def readlink(path, *, dir_fd=None):
+    return os_readlink(path)
+
+def utime(path, times=None, *, ns=None, dir_fd=None, follow_symlinks=True):
+    if ns is None:
+        if times is None:
+            from time import time_ns
+            ns = (0, time_ns())
+        else:
+            ns = (0, int(times[1] * 1e9))
+    os_utime(path, ns[1])
 
 def system(command):
     raise OSError("programs can't start others here")
 
-def fdopen(fd, *args, **kwargs):
-    raise OSError("there are no file descriptors here")
+# File descriptors are numbers that stand for a file object and its path; the runtime has the table.
+_open_files = open_files()
+
+def open(path, flags, mode=0o777, *, dir_fd=None):
+    import io
+    access = flags & 3
+    there = _exists(path)
+    if flags & O_CREAT and flags & O_EXCL and there:
+        raise FileExistsError(17, "File exists", path)
+    if not there and not flags & O_CREAT:
+        raise FileNotFoundError(2, "No such file or directory", path)
+    if not there or flags & O_TRUNC and access != O_RDONLY:
+        io.open(path, "wb").close()
+        if not there and mode != 0o777:
+            os_chmod(path, mode & ~0o022)
+    how = "ab+" if flags & O_APPEND else "rb" if access == O_RDONLY else "rb+"
+    fd = 3
+    while fd in _open_files:
+        fd += 1
+    _open_files[fd] = (io.open(path, how, 0), path)
+    return fd
+
+def _exists(name):
+    return path.lexists(name)
+
+def _file_of(fd):
+    if fd in _open_files:
+        return _open_files[fd][0]
+    if fd in (0, 1, 2):
+        return (sys.stdin, sys.stdout, sys.stderr)[fd].buffer
+    raise OSError(9, "Bad file descriptor")
+
+def close(fd):
+    _file_of(fd).close()
+    _open_files.pop(fd, None)
+
+def read(fd, n):
+    return _file_of(fd).read(n)
+
+def write(fd, data):
+    f = _file_of(fd)
+    out = f.write(data)
+    if fd in (1, 2):
+        f.flush()
+    return out
+
+def lseek(fd, position, whence):
+    return _file_of(fd).seek(position, whence)
+
+def fstat(fd):
+    if fd not in _open_files:
+        raise OSError(9, "Bad file descriptor")
+    return stat(_open_files[fd][1])
+
+def fsync(fd):
+    pass
+
+def fdopen(fd, mode="r", buffering=-1, encoding=None, errors=None, newline=None, closefd=True, opener=None):
+    import io
+    return io.open(fd, mode, buffering, encoding, errors, newline)
+
+supports_dir_fd = set()
+supports_fd = set()
+supports_follow_symlinks = set()
+supports_effective_ids = set()
+supports_bytes_environ = False
+
+def umask(mask):
+    return 0o022

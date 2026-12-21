@@ -505,6 +505,7 @@ pub fn static_class(name: &str, module: &str, qualname: &str, bases: &[V], attrs
     if let Some(make) = make {
         class.set_make(make);
     }
+    note_class(&class)?;
     Ok(V::Class(class))
 }
 
@@ -528,6 +529,22 @@ pub fn names_dict(items: Vec<(&str, Option<V>)>) -> R<V> {
         }
     }
     Ok(V::Dict(out))
+}
+
+// `from m import name` where the module works out the name
+pub fn from_module(m: &V, name: u32) -> R<V> {
+    match getattr(m, name) {
+        Err(e) if e.is(k::ATTRIBUTE_ERROR) => Err(raise(k::IMPORT_ERROR, &format!(
+            "cannot import name '{}' from '{}'", name_text(name).as_str(), text(&getattr(m, n::__name__)?)?.as_str()))),
+        other => other,
+    }
+}
+
+// dir() of a module
+pub fn sorted_names(names: &V) -> R<V> {
+    let out = List::of(collect(names)?);
+    out.sort(false)?;
+    Ok(V::List(out))
 }
 
 // What the library modules in Python need

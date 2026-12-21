@@ -627,6 +627,15 @@ impl Gen {
         let object = self.dynamic_ref(&v)?;
         let value = self.dynamic_ref(&val)?;
         self.note_set(name, &val.ty);
+        // `self.x = ...` in a method that runs with any object still says that the class has the field.
+        let unit = self.fun.unit;
+        if let (Some(c), Some(me)) = (self.units[unit].class, self.units[unit].params.first().copied()) {
+            if self.classes[c].fixed && v.code == self.var_code(me) {
+                let k = self.add_field(c, name);
+                let t = if is_single(&val.ty) { Ty::Dyn } else { val.ty.clone() };
+                self.flow_field(c, k, &t);
+            }
+        }
         let id = self.name_id(name);
         let code = self.q(&format!("setattr({}, {}, {})", object, id, value));
         self.line(&format!("{};", code));
@@ -693,6 +702,7 @@ impl Gen {
                 Some((_, Member::Var(x))) => {
                     let f = self.read_var(x);
                     match &f.ty {
+                        Ty::Func(u) if self.is_loose(*u) => self.call_unit(*u, None, &given)?,
                         Ty::Func(u) => self.call_unit(*u, Some(obj.clone()), &given)?,
                         Ty::Dyn => self.dynamic_method(obj.clone(), name, &given)?,
                         _ => self.call_val(f, &given)?,
@@ -739,6 +749,12 @@ impl Gen {
     }
 
     // Classes as values
+
+    // Whether code that has the class only as a value may put another method in it
+    pub fn may_be_patched(&self, c: usize) -> bool {
+        let info = &self.classes[c];
+        info.fixed && (self.any_set || self.dyn_sets.iter().any(|(n, _)| info.members.iter().any(|(m, _)| *m == *n)))
+    }
 
     pub fn class_value(&mut self, c: usize) -> C<Val> {
         if !self.classes[c].needs_value {
@@ -1060,7 +1076,7 @@ impl Gen {
         } else {
             "None".to_string()
         };
-        let module = self.modules[self.classes[i].module].name.clone();
+        let module = self.shown_module(self.classes[i].module);
         let code = self.q(&format!("static_class({}, {}, {}, &[{}], vec![{}], {})",
             quote(&self.classes[i].name.text()), quote(&module), quote(&self.classes[i].qual), base.trim_start_matches('&'), attrs.join(", "), make));
         let code = if base.starts_with('&') || base.is_empty() { code } else { code.replace(&format!("&[{}]", base), &format!("&[{}.clone()]", base)) };
@@ -1099,7 +1115,7 @@ impl Gen {
         self.line(&format!("let mut bases{}: Vec<V> = Vec::new(); {}", t, bases));
         self.line(&format!("let mut kw{}: Vec<Kw> = Vec::new(); {}", t, kw));
         let (name, module, qual) = (
-            quote(&def.name.text()), quote(&self.modules[self.classes[i].module].name.clone()), quote(&self.classes[i].qual),
+            quote(&def.name.text()), quote(&self.shown_module(self.classes[i].module)), quote(&self.classes[i].qual),
         );
         let code = self.q(&format!("class_namespace({}, {}, {}, &bases{}, &kw{})", name, module, qual, t, t));
         self.line(&format!("let ns{}: V = {};", t, code));
@@ -1235,6 +1251,11 @@ impl Gen {
             let mut found = false;
             for i in 0..self.classes.len() {
                 if self.classes[i].fixed && self.classes[i].family == i && self.classes[i].escapes {
+                    if self.field(i, name).is_none() && matches!(self.find_member(i, name), Some((_, Member::Var(_)))) {
+                        // The object gets a value of its own beside the one of its class.
+                        let k = self.add_field(i, name);
+                        self.flow_field(i, k, &t);
+                    }
                     open.push(i);
                     found = found || self.field(i, name).is_some() || self.any_member(i, name);
                 }
@@ -1457,7 +1478,7 @@ impl Gen {
             out.push_str(&format!("fn cast(_v: &Rc<dyn Object>) -> Option<Rc<{}>> {{\nNone\n}}\n", name));
         }
         let me = place("me".to_string(), Ty::Inst(f));
-        let module = self.modules[self.classes[f].module].name.clone();
+        let module = self.shown_module(self.classes[f].module);
         for (head, special) in [("repr_of", "__repr__"), ("show_of", "__str__")] {
             let head = format!("fn {}(me: &Rc<{}>, out: &mut String) -> R<()>", head, name);
             let (made, me, module) = (made.clone(), me.clone(), module.clone());

@@ -3,8 +3,9 @@
 use crate::*;
 use std::fs;
 use std::io;
+use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
 use std::rc::Rc;
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, UNIX_EPOCH};
 
 fn done(result: io::Result<()>, name: &Str) -> R<()> {
     match result {
@@ -44,7 +45,8 @@ pub fn os_listdir(path: &V) -> R<V> {
     Ok(V::List(List::of(out)))
 }
 
-// (kind, size, time of the last change): kind is f for a file, d for a folder, o for other things
+// (kind, size, time of the last change, mode, inode, device, links, user, group, and three times in nanoseconds):
+// kind is f for a file, d for a folder, l for a link, o for other things
 pub fn os_stat(path: &V, follow: bool) -> R<V> {
     let path = path_text(path)?;
     let found = if follow { fs::metadata(path.as_str()) } else { fs::symlink_metadata(path.as_str()) };
@@ -52,15 +54,48 @@ pub fn os_stat(path: &V, follow: bool) -> R<V> {
         Ok(found) => found,
         Err(e) => return Err(os_error(&e, path.as_str())),
     };
-    let time = match found.modified() {
-        Ok(time) => match time.duration_since(UNIX_EPOCH) {
-            Ok(d) => d.as_secs_f64(),
-            Err(_) => 0.0,
-        },
-        Err(_) => 0.0,
-    };
     let kind = if found.is_dir() { "d" } else if found.is_file() { "f" } else if found.is_symlink() { "l" } else { "o" };
-    Ok(tuple(vec![V::Str(Str::new(kind)), V::Int(found.len() as i64), V::Float(time)]))
+    let nanos = |seconds: i64, rest: i64| V::Int(seconds.wrapping_mul(1000000000).wrapping_add(rest));
+    Ok(tuple(vec![
+        V::Str(Str::new(kind)), V::Int(found.len() as i64),
+        V::Float(found.mtime() as f64 + found.mtime_nsec() as f64 / 1e9),
+        V::Int(found.mode() as i64), V::Int(found.ino() as i64), V::Int(found.dev() as i64), V::Int(found.nlink() as i64),
+        V::Int(found.uid() as i64), V::Int(found.gid() as i64),
+        nanos(found.atime(), found.atime_nsec()), nanos(found.mtime(), found.mtime_nsec()),
+        nanos(found.ctime(), found.ctime_nsec()),
+    ]))
+}
+
+pub fn os_symlink(from: &V, to: &V) -> R<()> {
+    let (from, to) = (path_text(from)?, path_text(to)?);
+    done(symlink(from.as_str(), to.as_str()), &from)
+}
+
+pub fn os_link(from: &V, to: &V) -> R<()> {
+    let (from, to) = (path_text(from)?, path_text(to)?);
+    done(fs::hard_link(from.as_str(), to.as_str()), &from)
+}
+
+pub fn os_readlink(path: &V) -> R<V> {
+    let path = path_text(path)?;
+    match fs::read_link(path.as_str()) {
+        Ok(found) => Ok(V::Str(Str::new(&found.to_string_lossy()))),
+        Err(e) => Err(os_error(&e, path.as_str())),
+    }
+}
+
+pub fn os_chmod(path: &V, mode: i64) -> R<()> {
+    let path = path_text(path)?;
+    done(fs::set_permissions(path.as_str(), fs::Permissions::from_mode(mode as u32)), &path)
+}
+
+// Sets the time of the last change, given in nanoseconds
+pub fn os_utime(path: &V, time: i64) -> R<()> {
+    let path = path_text(path)?;
+    match fs::File::open(path.as_str()) {
+        Ok(f) => done(f.set_modified(UNIX_EPOCH + Duration::from_nanos(time as u64)), &path),
+        Err(e) => Err(os_error(&e, path.as_str())),
+    }
 }
 
 pub fn os_mkdir(path: &V) -> R<()> {

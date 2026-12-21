@@ -18,6 +18,58 @@ thread_local! {
     static BUILTINS: Cell<Option<&'static Vec<Class>>> = const { Cell::new(None) };
     static VERSION: Cell<u32> = const { Cell::new(1) };
     static NEXT_CLASS: Cell<u32> = const { Cell::new(1000) };
+    // The classes of the program by module and name, and the modules that the program can see as values
+    static CLASSES: Cell<Option<&'static Dict<V, V>>> = const { Cell::new(None) };
+    static MODULES: Cell<Option<&'static V>> = const { Cell::new(None) };
+}
+
+fn all_classes() -> &'static Dict<V, V> {
+    CLASSES.with(|slot| match slot.get() {
+        Some(all) => all,
+        None => {
+            let all: &'static Dict<V, V> = Box::leak(Box::new(Dict::new()));
+            slot.set(Some(all));
+            all
+        }
+    })
+}
+
+// Lets find_class() find it.
+pub fn note_class(c: &Class) -> R<()> {
+    all_classes().set(tuple(vec![V::Str(c.module()), V::Str(c.qualname())]), V::Class(c.clone()))
+}
+
+// The class with the name in the module, or None
+pub fn find_class(module: &V, name: &V) -> R<V> {
+    if let Some(c) = all_classes().find(&tuple(vec![module.clone(), name.clone()]))? {
+        return Ok(c);
+    }
+    if text(module)?.is("builtins") {
+        return builtin(text(name)?.as_str());
+    }
+    for (id, _) in BUILTIN_CLASSES.iter().enumerate() {
+        let c = builtin_class(id as u32);
+        if text(module)?.is(c.module().as_str()) && text(name)?.is(c.name().as_str()) {
+            return Ok(V::Class(c));
+        }
+    }
+    Ok(V::None)
+}
+
+// sys.modules
+pub fn sys_modules() -> V {
+    MODULES.with(|slot| match slot.get() {
+        Some(all) => all.clone(),
+        None => {
+            let all: &'static V = Box::leak(Box::new(V::Dict(Dict::new())));
+            slot.set(Some(all));
+            all.clone()
+        }
+    })
+}
+
+pub fn note_module(m: &V) -> R<()> {
+    setitem(&sys_modules(), &getattr(m, n::__name__)?, m)
 }
 
 // Registers the names that the program uses, after those of the runtime.
@@ -650,6 +702,7 @@ pub fn type_new(meta: &Class, name: &V, bases: &V, ns: &V, kw: &[Kw]) -> R<V> {
     let meta = if meta.id() == k::TYPE { None } else { Some(meta.clone()) };
     let class = build_class(&name, class_bases(&collect(bases)?)?, attrs_of(ns)?, meta)?;
     finish_class(&class, kw)?;
+    note_class(&class)?;
     Ok(V::Class(class))
 }
 
@@ -836,6 +889,12 @@ pub fn init_exception(i: &Rc<Instance>, args: &[V]) {
             None => V::None,
         });
         i.set(n::args, tuple(args[..2].to_vec()));
+    } else if args.len() == 5 && (class.is_builtin(k::UNICODE_DECODE_ERROR) || class.is_builtin(k::UNICODE_ENCODE_ERROR)) {
+        i.set(n::encoding, args[0].clone());
+        i.set(n::object, args[1].clone());
+        i.set(n::start, args[2].clone());
+        i.set(n::end, args[3].clone());
+        i.set(n::reason, args[4].clone());
     }
 }
 
@@ -920,7 +979,14 @@ pub fn type_name(v: &V) -> String {
             return "array.array".to_string();
         }
     }
-    class_of(v).name().as_str().to_string()
+    let class = class_of(v);
+    if let Some(V::Str(module)) = class.own(n::__module__) {
+        // What is written in C elsewhere shows the module.
+        if matches!(module.as_str(), "datetime" | "decimal") {
+            return format!("{}.{}", module.as_str(), class.name().as_str());
+        }
+    }
+    class.name().as_str().to_string()
 }
 
 // Functions
@@ -959,11 +1025,24 @@ pub fn function(sig: &'static Sig, defaults: Vec<V>, attrs: Vec<(u32, V)>, code:
     }))
 }
 
-static NATIVE: Sig = Sig { name: "builtin", params: &[], plain: -1, flags: 0, file: "", line: 0 };
+static NATIVE: Sig = Sig { name: "builtin", params: &[], plain: -1, flags: UNBOUND, file: "", line: 0 };
+static NATIVE_METHOD: Sig = Sig { name: "builtin", params: &[], plain: -1, flags: 0, file: "", line: 0 };
+
+// A function that an object of a class with it as an attribute gives as it is
+const UNBOUND: i64 = 1024;
 
 pub fn native(name: &str, code: Native) -> V {
+    native_with(&NATIVE, name, code)
+}
+
+// A function that becomes a method
+pub fn native_method(name: &str, code: Native) -> V {
+    native_with(&NATIVE_METHOD, name, code)
+}
+
+fn native_with(sig: &'static Sig, name: &str, code: Native) -> V {
     V::Func(Rc::new(Func {
-        sig: &NATIVE,
+        sig,
         defaults: RefCell::new(Vec::new()),
         code: Code::Native(code),
         attrs: RefCell::new(Names::of(vec![(n::__name__, V::Str(Str::new(name)))])),
@@ -989,7 +1068,7 @@ impl Func {
     }
 
     pub fn is_builtin(&self) -> bool {
-        matches!(self.code, Code::Native(_))
+        matches!(self.code, Code::Native(_)) || self.sig.flags & UNBOUND != 0
     }
 
     fn kwdefaults(&self) -> R<V> {
@@ -1399,6 +1478,7 @@ pub fn builtin_init(v: &V, args: &[V], kw: &[Kw], quiet: bool) -> R<()> {
 // What an attribute of a class becomes when an object asks for it
 fn bind_attr(found: &V, v: &V) -> R<V> {
     match found {
+        V::Func(f) if f.sig.flags & UNBOUND != 0 => Ok(found.clone()),
         V::Func(_) => Ok(V::Bound(Rc::new((found.clone(), v.clone())))),
         V::Property(p) => match &p.get {
             V::None => Err(raise(k::ATTRIBUTE_ERROR, "property has no getter")),
@@ -1539,11 +1619,18 @@ fn getattr_slow(v: &V, name: u32) -> R<V> {
     match v {
         V::Inst(_) => {
             // The class has __getattribute__.
-            let out = match call_special(v, n::__getattribute__, &[V::Str(name_text(name))])? {
-                Some(out) => return Ok(out),
-                None => Err(missing(v, name)),
-            };
-            out
+            match call_special(v, n::__getattribute__, &[V::Str(name_text(name))]) {
+                Ok(Some(out)) => Ok(out),
+                Ok(None) => Err(missing(v, name)),
+                Err(e) => {
+                    if class_of(v).flags() & HAS_GETATTR != 0 && e.is(k::ATTRIBUTE_ERROR) {
+                        if let Some(out) = call_special(v, n::__getattr__, &[V::Str(name_text(name))])? {
+                            return Ok(out);
+                        }
+                    }
+                    Err(e)
+                }
+            }
         }
         V::Obj(o) => {
             if let Some(own) = o.get(name)? {
@@ -1575,7 +1662,7 @@ fn getattr_slow(v: &V, name: u32) -> R<V> {
             match name {
                 n::__name__ => Ok(V::Str(f.name())),
                 n::__qualname__ => Ok(V::Str(f.qualname())),
-                n::__module__ => Ok(V::Str(Str::new("__main__"))),
+                n::__module__ => Ok(V::Str(Str::new(if f.is_builtin() { "builtins" } else { "__main__" }))),
                 n::__defaults__ => Ok(f.defaults()),
                 n::__doc__ | n::__closure__ => Ok(V::None),
                 n::__kwdefaults__ => f.kwdefaults(),
@@ -1594,6 +1681,10 @@ fn getattr_slow(v: &V, name: u32) -> R<V> {
                     })))
                 }
                 n::__call__ => Ok(v.clone()),
+                n::__reduce__ | n::__reduce_ex__ => {
+                    let f = v.clone();
+                    Ok(native("__reduce_ex__", Rc::new(move |_args: &[V], _kw: &[Kw]| reduce_plain(&f))))
+                }
                 _ => Err(missing(v, name)),
             }
         }
@@ -1609,10 +1700,15 @@ fn getattr_slow(v: &V, name: u32) -> R<V> {
             n::fget => Ok(p.get.clone()),
             n::fset => Ok(p.set.clone()),
             n::fdel => Ok(p.del.clone()),
-            n::__doc__ => match &p.get {
-                V::None => Ok(V::None),
-                get => getattr(get, n::__doc__),
-            },
+            n::__doc__ => {
+                if let Some(text) = &*p.doc.borrow() {
+                    return Ok(text.clone());
+                }
+                match &p.get {
+                    V::None => Ok(V::None),
+                    get => getattr(get, n::__doc__),
+                }
+            }
             n::__isabstractmethod__ => {
                 for f in [&p.get, &p.set, &p.del] {
                     if let Some(yes) = getattr_or(f, name, None)? {
@@ -1665,6 +1761,13 @@ fn class_attr(c: &Class, name: u32) -> R<V> {
         n::__class__ => return Ok(V::Class(class_of(&V::Class(c.clone())))),
         n::__dict__ => {
             let mut all = c.own_names();
+            for (name, v) in all.iter_mut() {
+                if let (V::Func(_), n::__new__) = (&*v, *name) {
+                    *v = V::Static(Rc::new(v.clone()));
+                } else if let (V::Func(_), n::__init_subclass__ | n::__class_getitem__) = (&*v, *name) {
+                    *v = V::ClassMethod(Rc::new(v.clone()));
+                }
+            }
             for name in builtin_names(c.id()) {
                 if let Some(f) = builtin_class_attr(c, name) {
                     all.push((name, f));
@@ -1848,8 +1951,16 @@ fn setattr_slow(v: &V, name: u32, x: &V) -> R<()> {
             }
             set_checked(v, name, x)
         }
+        V::Property(p) if name == n::__doc__ => {
+            *p.doc.borrow_mut() = Some(x.clone());
+            Ok(())
+        }
         V::Module(m) => {
             m.set(name, x)
+        }
+        V::File(f) if name == n::name => {
+            f.rename(x.clone());
+            Ok(())
         }
         V::Func(f) => {
             if name == n::__defaults__ {
@@ -1916,7 +2027,7 @@ pub fn call_method(name: u32, all: &[V], kw: &[Kw]) -> R<V> {
             if class.flags() & HAS_GETATTRIBUTE == 0 {
                 if let Some(V::Func(f)) = class.lookup(name) {
                     drop(class);
-                    if i.attrs.borrow().find(name).is_none() {
+                    if f.sig.flags & UNBOUND == 0 && i.attrs.borrow().find(name).is_none() {
                         return f.call(all, kw);
                     }
                 }

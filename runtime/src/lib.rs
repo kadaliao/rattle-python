@@ -34,6 +34,7 @@ mod shortest;
 mod support;
 mod system;
 mod text;
+mod textcodec;
 mod value;
 
 pub use array::*;
@@ -67,4 +68,5 @@ pub use shortest::*;
 pub use support::*;
 pub use system::*;
 pub use text::*;
+pub use textcodec::*;
 pub use value::*;

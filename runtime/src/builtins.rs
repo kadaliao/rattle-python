@@ -500,6 +500,21 @@ pub fn b_input(args: &[V], _kw: &[Kw]) -> R<V> {
     Ok(V::Str(input(prompt.as_str())?))
 }
 
+// The file objects and paths that os.open() gave numbers to
+pub fn open_files() -> V {
+    thread_local! {
+        static FILES: Cell<Option<&'static V>> = const { Cell::new(None) };
+    }
+    FILES.with(|slot| match slot.get() {
+        Some(all) => all.clone(),
+        None => {
+            let all: &'static V = Box::leak(Box::new(V::Dict(Dict::new())));
+            slot.set(Some(all));
+            all.clone()
+        }
+    })
+}
+
 pub fn b_open(args: &[V], kw: &[Kw]) -> R<V> {
     let part = |i: usize, name: &str| -> R<Option<Str>> {
         let named = keyword(kw, name);
@@ -516,6 +531,39 @@ pub fn b_open(args: &[V], kw: &[Kw]) -> R<V> {
         Some(v) => v,
         None => arg("open", args, 0)?.clone(),
     };
+    let file = match keyword(kw, "opener") {
+        Some(opener) if !matches!(opener, V::None) => {
+            // O_RDWR, O_WRONLY or O_RDONLY, with O_CREAT and O_TRUNC, O_APPEND or O_EXCL
+            let first = if mode.as_str().contains('w') { 0o1101 } else if mode.as_str().contains('a') { 0o2101 } else if mode.as_str().contains('x') { 0o301 } else { 0 };
+            let flags = if mode.as_str().contains('+') { (first & !3) | 2 } else { first };
+            call(&opener, &[file, V::Int(flags)], &[])?
+        }
+        _ => file,
+    };
+    if let V::Int(fd) = file {
+        // The number belongs to a file that os.open() made: what is open under the name goes on from here.
+        if fd < 0 || fd > 2 {
+            let found = match open_files() {
+                V::Dict(all) => all.take(&file)?,
+                _ => None,
+            };
+            let parts = match found {
+                Some(V::Tuple(parts)) if parts.len() == 2 => parts,
+                _ => return Err(raise_value(&new_exception(&builtin_class(k::OS_ERROR), &[V::Int(9), V::Str(Str::new("Bad file descriptor"))]))),
+            };
+            call_method(n::close, &[parts[0].clone()], &[])?;
+            let mut how = mode.as_str().to_string();
+            if how.contains('w') || how.contains('x') {
+                how = how.replace('w', "r").replace('x', "r").replace('+', "");
+                how.push('+');
+            }
+            if !path_exists(&parts[1])? {
+                // The program has removed the file already, as those for temporary files do.
+                return memory_file(how.contains('b'));
+            }
+            return open(&parts[1], &how, part(3, "encoding")?, part(4, "errors")?, part(5, "newline")?);
+        }
+    }
     open(&file, mode.as_str(), part(3, "encoding")?, part(4, "errors")?, part(5, "newline")?)
 }
 
@@ -533,7 +581,7 @@ pub const FUNCTIONS: &[(&str, Plain)] = &[
     ("iter", b_iter), ("next", b_next), ("getattr", b_getattr), ("hasattr", b_hasattr), ("setattr", b_setattr),
     ("delattr", b_delattr), ("callable", b_callable), ("aiter", b_aiter), ("anext", b_anext), ("id", b_id), ("hash", b_hash), ("ord", b_ord), ("chr", b_chr),
     ("hex", b_hex), ("oct", b_oct), ("bin", b_bin), ("format", b_format), ("dir", b_dir), ("vars", b_vars),
-    ("input", b_input), ("open", b_open), ("exit", b_exit),
+    ("input", b_input), ("open", b_open), ("exit", b_exit), ("__import__", b___import__),
 ];
 
 // A builtin by its name, as a value
@@ -865,7 +913,12 @@ pub fn construct_builtin(id: u32, args: &[V], kw: &[Kw]) -> R<V> {
                     None => V::None,
                 },
             };
-            property(&get(0, "fget"), &get(1, "fset"), &get(2, "fdel"))
+            let made = property(&get(0, "fget"), &get(1, "fset"), &get(2, "fdel"));
+            let doc = get(3, "doc");
+            if let (V::Property(p), true) = (&made, !matches!(doc, V::None)) {
+                *p.doc.borrow_mut() = Some(doc);
+            }
+            made
         }
         k::STATICMETHOD => V::Static(Rc::new(arg("staticmethod", args, 0)?.clone())),
         k::CLASSMETHOD => V::ClassMethod(Rc::new(arg("classmethod", args, 0)?.clone())),
@@ -903,4 +956,17 @@ fn make_from_type(args: &[V], kw: &[Kw]) -> R<V> {
     let ns = Dict::new();
     update_dict(&ns, &[args[2].clone()], &[])?;
     make_class(name.as_str(), &bases, &V::Dict(ns), kw)
+}
+
+// Gives a module that the program has already: a compiled program can't load others.
+pub fn b___import__(args: &[V], _kw: &[Kw]) -> R<V> {
+    let name = arg("__import__", args, 0)?;
+    let found = match sys_modules() {
+        V::Dict(all) => all.find(name)?,
+        _ => None,
+    };
+    match found {
+        Some(m) => Ok(m),
+        None => Err(raise(k::MODULE_NOT_FOUND_ERROR, &format!("No module named {}", repr(name)?.as_str()))),
+    }
 }

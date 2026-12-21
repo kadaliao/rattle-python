@@ -75,7 +75,7 @@ pub fn lru_make(f: &V, most: &V, typed: bool) -> R<V> {
     let cache = Rc::new(Cache { f: f.clone(), most, typed, known: Dict::new(), hits: Cell::new(0), misses: Cell::new(0) });
     let (one, two, three) = (cache.clone(), cache.clone(), cache);
     Ok(tuple(vec![
-        native("lru_cache", Rc::new(move |args: &[V], kw: &[Kw]| -> R<V> {
+        native_method("lru_cache", Rc::new(move |args: &[V], kw: &[Kw]| -> R<V> {
             if is_deep() {
                 return Err(too_deep());
             }

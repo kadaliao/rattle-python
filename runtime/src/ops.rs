@@ -1810,6 +1810,15 @@ pub fn show_plain(v: &V, out: &mut String) -> R<()> {
                 }
             }
         }
+        let decoding = class.is_builtin(k::UNICODE_DECODE_ERROR);
+        if decoding || class.is_builtin(k::UNICODE_ENCODE_ERROR) {
+            if let V::Inst(i) = v {
+                if let Some(text) = unicode_error_text(i, decoding)? {
+                    out.push_str(&text);
+                    return Ok(());
+                }
+            }
+        }
         if let V::Tuple(items) = getattr(v, n::args)? {
             if items.is_empty() {
                 return Ok(());

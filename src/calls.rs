@@ -30,6 +30,7 @@ const FUNCTIONS: &[&str] = &[
     "print", "len", "repr", "ascii", "isinstance", "issubclass", "min", "max", "sum", "any", "all", "sorted", "abs", "round", "pow",
     "divmod", "enumerate", "zip", "map", "filter", "reversed", "iter", "next", "getattr", "hasattr", "setattr", "delattr",
     "callable", "aiter", "anext", "id", "hash", "ord", "chr", "hex", "oct", "bin", "format", "dir", "vars", "input", "open", "exit",
+    "__import__",
 ];
 
 // Builtin functions of one argument that need no more than its value
@@ -439,6 +440,9 @@ impl Gen {
     // Calls
 
     pub fn call(&mut self, e: &Expr, f: &Expr, args: &Vec<Arg>) -> C<Val> {
+        if let Some((path, last)) = Gen::plain_import(f, args) {
+            return self.import_value(&path, last);
+        }
         match &f.k {
             Ex::Name(n) if self.body_var(*n).is_none() && self.lookup(*n).is_none() => {
                 let text = n.text();
@@ -1220,7 +1224,7 @@ impl Gen {
                 Ty::Int | Ty::Bool => Some(own(self.convert(&v, &Ty::Int)?, Ty::Int)),
                 Ty::Float => Some(own(self.q(&format!("float_int({})", self.owned(&v))), Ty::Int)),
                 Ty::Num => Some(own(self.q(&format!("float_int({}.float())", self.owned(&v))), Ty::Int)),
-                Ty::Str if !self.big_ints => Some(own(self.q(&format!("{}.to_int()", self.recv(&v))), Ty::Int)),
+                Ty::Str if !self.is_wide() => Some(own(self.q(&format!("{}.to_int()", self.recv(&v))), Ty::Int)),
                 _ => {
                     let v = self.dynamic_ref(&v)?;
                     Some(own(self.q(&format!("to_int_v({})", v)), Ty::Dyn))
@@ -1278,7 +1282,7 @@ impl Gen {
                     _ => return Ok(None),
                 };
                 let (name, from, ty) = match item {
-                    Ty::Int if !self.big_ints => ("sum_ints", "0i64", Ty::Int),
+                    Ty::Int if !self.is_wide() => ("sum_ints", "0i64", Ty::Int),
                     Ty::Float => ("sum_floats", "Num::I(0)", Ty::Num),
                     _ => return Ok(None),
                 };
@@ -1635,6 +1639,10 @@ impl Gen {
             }
             "vars" | "dir" | "globals" | "locals" => {
                 self.note_any_attr();
+                if name == "dir" && args.is_empty() {
+                    let code = self.globals_dict()?;
+                    return Ok(own(self.q(&format!("sorted_names(&{})", code)), Ty::Dyn));
+                }
                 if name == "globals" || name == "locals" {
                     let code = self.globals_dict()?;
                     return Ok(own(code, Ty::Dyn));

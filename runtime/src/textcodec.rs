@@ -1,0 +1,530 @@
+// Text from bytes, and back
+
+use crate::*;
+use std::rc::Rc;
+
+// The characters of the bytes from 128 on, U+FFFD for a byte that means nothing
+static TABLES: &[(&str, &str)] = &[
+    ("cp1250", "€�‚�„…†‡�‰Š‹ŚŤŽŹ�‘’“”•–—�™š›śťžź\u{a0}ˇ˘Ł¤Ą¦§¨©Ş«¬\u{ad}®Ż°±˛ł´µ¶·¸ąş»Ľ˝ľżŔÁÂĂÄĹĆÇČÉĘËĚÍÎĎĐŃŇÓÔŐÖ×ŘŮÚŰÜÝŢßŕáâăäĺćçčéęëěíîďđńňóôőö÷řůúűüýţ˙"),
+    ("cp1251", "ЂЃ‚ѓ„…†‡€‰Љ‹ЊЌЋЏђ‘’“”•–—�™љ›њќћџ\u{a0}ЎўЈ¤Ґ¦§Ё©Є«¬\u{ad}®Ї°±Ііґµ¶·ё№є»јЅѕїАБВГДЕЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯабвгдежзийклмнопрстуфхцчшщъыьэюя"),
+    ("cp1252", "€�‚ƒ„…†‡ˆ‰Š‹Œ�Ž��‘’“”•–—˜™š›œ�žŸ\u{a0}¡¢£¤¥¦§¨©ª«¬\u{ad}®¯°±²³´µ¶·¸¹º»¼½¾¿ÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖ×ØÙÚÛÜÝÞßàáâãäåæçèéêëìíîïðñòóôõö÷øùúûüýþÿ"),
+    ("cp1253", "€�‚ƒ„…†‡�‰�‹�����‘’“”•–—�™�›����\u{a0}΅Ά£¤¥¦§¨©�«¬\u{ad}®―°±²³΄µ¶·ΈΉΊ»Ό½ΎΏΐΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡ�ΣΤΥΦΧΨΩΪΫάέήίΰαβγδεζηθικλμνξοπρςστυφχψωϊϋόύώ�"),
+    ("cp1254", "€�‚ƒ„…†‡ˆ‰Š‹Œ����‘’“”•–—˜™š›œ��Ÿ\u{a0}¡¢£¤¥¦§¨©ª«¬\u{ad}®¯°±²³´µ¶·¸¹º»¼½¾¿ÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏĞÑÒÓÔÕÖ×ØÙÚÛÜİŞßàáâãäåæçèéêëìíîïğñòóôõö÷øùúûüışÿ"),
+    ("cp1255", "€�‚ƒ„…†‡ˆ‰�‹�����‘’“”•–—˜™�›����\u{a0}¡¢£₪¥¦§¨©×«¬\u{ad}®¯°±²³´µ¶·¸¹÷»¼½¾¿\u{5b0}\u{5b1}\u{5b2}\u{5b3}\u{5b4}\u{5b5}\u{5b6}\u{5b7}\u{5b8}\u{5b9}�\u{5bb}\u{5bc}\u{5bd}\u{5be}\u{5bf}\u{5c0}\u{5c1}\u{5c2}\u{5c3}\u{5f0}\u{5f1}\u{5f2}\u{5f3}\u{5f4}�������\u{5d0}\u{5d1}\u{5d2}\u{5d3}\u{5d4}\u{5d5}\u{5d6}\u{5d7}\u{5d8}\u{5d9}\u{5da}\u{5db}\u{5dc}\u{5dd}\u{5de}\u{5df}\u{5e0}\u{5e1}\u{5e2}\u{5e3}\u{5e4}\u{5e5}\u{5e6}\u{5e7}\u{5e8}\u{5e9}\u{5ea}��\u{200e}\u{200f}�"),
+    ("cp1256", "€\u{67e}‚ƒ„…†‡ˆ‰\u{679}‹Œ\u{686}\u{698}\u{688}\u{6af}‘’“”•–—\u{6a9}™\u{691}›œ\u{200c}\u{200d}\u{6ba}\u{a0}\u{60c}¢£¤¥¦§¨©\u{6be}«¬\u{ad}®¯°±²³´µ¶·¸¹\u{61b}»¼½¾\u{61f}\u{6c1}\u{621}\u{622}\u{623}\u{624}\u{625}\u{626}\u{627}\u{628}\u{629}\u{62a}\u{62b}\u{62c}\u{62d}\u{62e}\u{62f}\u{630}\u{631}\u{632}\u{633}\u{634}\u{635}\u{636}×\u{637}\u{638}\u{639}\u{63a}\u{640}\u{641}\u{642}\u{643}à\u{644}â\u{645}\u{646}\u{647}\u{648}çèéêë\u{649}\u{64a}îï\u{64b}\u{64c}\u{64d}\u{64e}ô\u{64f}\u{650}÷\u{651}ù\u{652}ûü\u{200e}\u{200f}\u{6d2}"),
+    ("cp1257", "€�‚�„…†‡�‰�‹�¨ˇ¸�‘’“”•–—�™�›�¯˛�\u{a0}�¢£¤�¦§Ø©Ŗ«¬\u{ad}®Æ°±²³´µ¶·ø¹ŗ»¼½¾æĄĮĀĆÄÅĘĒČÉŹĖĢĶĪĻŠŃŅÓŌÕÖ×ŲŁŚŪÜŻŽßąįāćäåęēčéźėģķīļšńņóōõö÷ųłśūüżž˙"),
+    ("cp1258", "€�‚ƒ„…†‡ˆ‰�‹Œ����‘’“”•–—˜™�›œ��Ÿ\u{a0}¡¢£¤¥¦§¨©ª«¬\u{ad}®¯°±²³´µ¶·¸¹º»¼½¾¿ÀÁÂĂÄÅÆÇÈÉÊË\u{300}ÍÎÏĐÑ\u{309}ÓÔƠÖ×ØÙÚÛÜƯ\u{303}ßàáâăäåæçèéêë\u{301}íîïđñ\u{323}óôơö÷øùúûüư₫ÿ"),
+    ("cp437", "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u{a0}"),
+    ("cp850", "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜø£Ø×ƒáíóúñÑªº¿®¬½¼¡«»░▒▓│┤ÁÂÀ©╣║╗╝¢¥┐└┴┬├─┼ãÃ╚╔╩╦╠═╬¤ðÐÊËÈıÍÎÏ┘┌█▄¦Ì▀ÓßÔÒõÕµþÞÚÛÙýÝ¯´\u{ad}±‗¾¶§÷¸°¨·¹³²■\u{a0}"),
+    ("cp852", "ÇüéâäůćçłëŐőîŹÄĆÉĹĺôöĽľŚśÖÜŤťŁ×čáíóúĄąŽžĘę¬źČş«»░▒▓│┤ÁÂĚŞ╣║╗╝Żż┐└┴┬├─┼Ăă╚╔╩╦╠═╬¤đĐĎËďŇÍÎě┘┌█▄ŢŮ▀ÓßÔŃńňŠšŔÚŕŰýÝţ´\u{ad}˝˛ˇ˘§÷¸°¨˙űŘř■\u{a0}"),
+    ("cp866", "АБВГДЕЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯабвгдежзийклмноп░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀рстуфхцчшщъыьэюяЁёЄєЇїЎў°∙·√№¤■\u{a0}"),
+    ("koi8-r", "─│┌┐└┘├┤┬┴┼▀▄█▌▐░▒▓⌠■∙√≈≤≥\u{a0}⌡°²·÷═║╒ё╓╔╕╖╗╘╙╚╛╜╝╞╟╠╡Ё╢╣╤╥╦╧╨╩╪╫╬©юабцдефгхийклмнопярстужвьызшэщчъЮАБЦДЕФГХИЙКЛМНОПЯРСТУЖВЬЫЗШЭЩЧЪ"),
+    ("koi8-u", "─│┌┐└┘├┤┬┴┼▀▄█▌▐░▒▓⌠■∙√≈≤≥\u{a0}⌡°²·÷═║╒ёє╔ії╗╘╙╚╛ґ╝╞╟╠╡ЁЄ╣ІЇ╦╧╨╩╪Ґ╬©юабцдефгхийклмнопярстужвьызшэщчъЮАБЦДЕФГХИЙКЛМНОПЯРСТУЖВЬЫЗШЭЩЧЪ"),
+    ("iso8859-2", "\u{80}\u{81}\u{82}\u{83}\u{84}\u{85}\u{86}\u{87}\u{88}\u{89}\u{8a}\u{8b}\u{8c}\u{8d}\u{8e}\u{8f}\u{90}\u{91}\u{92}\u{93}\u{94}\u{95}\u{96}\u{97}\u{98}\u{99}\u{9a}\u{9b}\u{9c}\u{9d}\u{9e}\u{9f}\u{a0}Ą˘Ł¤ĽŚ§¨ŠŞŤŹ\u{ad}ŽŻ°ą˛ł´ľśˇ¸šşťź˝žżŔÁÂĂÄĹĆÇČÉĘËĚÍÎĎĐŃŇÓÔŐÖ×ŘŮÚŰÜÝŢßŕáâăäĺćçčéęëěíîďđńňóôőö÷řůúűüýţ˙"),
+    ("iso8859-3", "\u{80}\u{81}\u{82}\u{83}\u{84}\u{85}\u{86}\u{87}\u{88}\u{89}\u{8a}\u{8b}\u{8c}\u{8d}\u{8e}\u{8f}\u{90}\u{91}\u{92}\u{93}\u{94}\u{95}\u{96}\u{97}\u{98}\u{99}\u{9a}\u{9b}\u{9c}\u{9d}\u{9e}\u{9f}\u{a0}Ħ˘£¤�Ĥ§¨İŞĞĴ\u{ad}�Ż°ħ²³´µĥ·¸ışğĵ½�żÀÁÂ�ÄĊĈÇÈÉÊËÌÍÎÏ�ÑÒÓÔĠÖ×ĜÙÚÛÜŬŜßàáâ�äċĉçèéêëìíîï�ñòóôġö÷ĝùúûüŭŝ˙"),
+    ("iso8859-4", "\u{80}\u{81}\u{82}\u{83}\u{84}\u{85}\u{86}\u{87}\u{88}\u{89}\u{8a}\u{8b}\u{8c}\u{8d}\u{8e}\u{8f}\u{90}\u{91}\u{92}\u{93}\u{94}\u{95}\u{96}\u{97}\u{98}\u{99}\u{9a}\u{9b}\u{9c}\u{9d}\u{9e}\u{9f}\u{a0}ĄĸŖ¤ĨĻ§¨ŠĒĢŦ\u{ad}Ž¯°ą˛ŗ´ĩļˇ¸šēģŧŊžŋĀÁÂÃÄÅÆĮČÉĘËĖÍÎĪĐŅŌĶÔÕÖ×ØŲÚÛÜŨŪßāáâãäåæįčéęëėíîīđņōķôõö÷øųúûüũū˙"),
+    ("iso8859-5", "\u{80}\u{81}\u{82}\u{83}\u{84}\u{85}\u{86}\u{87}\u{88}\u{89}\u{8a}\u{8b}\u{8c}\u{8d}\u{8e}\u{8f}\u{90}\u{91}\u{92}\u{93}\u{94}\u{95}\u{96}\u{97}\u{98}\u{99}\u{9a}\u{9b}\u{9c}\u{9d}\u{9e}\u{9f}\u{a0}ЁЂЃЄЅІЇЈЉЊЋЌ\u{ad}ЎЏАБВГДЕЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯабвгдежзийклмнопрстуфхцчшщъыьэюя№ёђѓєѕіїјљњћќ§ўџ"),
+    ("iso8859-6", "\u{80}\u{81}\u{82}\u{83}\u{84}\u{85}\u{86}\u{87}\u{88}\u{89}\u{8a}\u{8b}\u{8c}\u{8d}\u{8e}\u{8f}\u{90}\u{91}\u{92}\u{93}\u{94}\u{95}\u{96}\u{97}\u{98}\u{99}\u{9a}\u{9b}\u{9c}\u{9d}\u{9e}\u{9f}\u{a0}���¤�������\u{60c}\u{ad}�������������\u{61b}���\u{61f}�\u{621}\u{622}\u{623}\u{624}\u{625}\u{626}\u{627}\u{628}\u{629}\u{62a}\u{62b}\u{62c}\u{62d}\u{62e}\u{62f}\u{630}\u{631}\u{632}\u{633}\u{634}\u{635}\u{636}\u{637}\u{638}\u{639}\u{63a}�����\u{640}\u{641}\u{642}\u{643}\u{644}\u{645}\u{646}\u{647}\u{648}\u{649}\u{64a}\u{64b}\u{64c}\u{64d}\u{64e}\u{64f}\u{650}\u{651}\u{652}�������������"),
+    ("iso8859-7", "\u{80}\u{81}\u{82}\u{83}\u{84}\u{85}\u{86}\u{87}\u{88}\u{89}\u{8a}\u{8b}\u{8c}\u{8d}\u{8e}\u{8f}\u{90}\u{91}\u{92}\u{93}\u{94}\u{95}\u{96}\u{97}\u{98}\u{99}\u{9a}\u{9b}\u{9c}\u{9d}\u{9e}\u{9f}\u{a0}‘’£€₯¦§¨©ͺ«¬\u{ad}�―°±²³΄΅Ά·ΈΉΊ»Ό½ΎΏΐΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡ�ΣΤΥΦΧΨΩΪΫάέήίΰαβγδεζηθικλμνξοπρςστυφχψωϊϋόύώ�"),
+    ("iso8859-8", "\u{80}\u{81}\u{82}\u{83}\u{84}\u{85}\u{86}\u{87}\u{88}\u{89}\u{8a}\u{8b}\u{8c}\u{8d}\u{8e}\u{8f}\u{90}\u{91}\u{92}\u{93}\u{94}\u{95}\u{96}\u{97}\u{98}\u{99}\u{9a}\u{9b}\u{9c}\u{9d}\u{9e}\u{9f}\u{a0}�¢£¤¥¦§¨©×«¬\u{ad}®¯°±²³´µ¶·¸¹÷»¼½¾��������������������������������‗\u{5d0}\u{5d1}\u{5d2}\u{5d3}\u{5d4}\u{5d5}\u{5d6}\u{5d7}\u{5d8}\u{5d9}\u{5da}\u{5db}\u{5dc}\u{5dd}\u{5de}\u{5df}\u{5e0}\u{5e1}\u{5e2}\u{5e3}\u{5e4}\u{5e5}\u{5e6}\u{5e7}\u{5e8}\u{5e9}\u{5ea}��\u{200e}\u{200f}�"),
+    ("iso8859-9", "\u{80}\u{81}\u{82}\u{83}\u{84}\u{85}\u{86}\u{87}\u{88}\u{89}\u{8a}\u{8b}\u{8c}\u{8d}\u{8e}\u{8f}\u{90}\u{91}\u{92}\u{93}\u{94}\u{95}\u{96}\u{97}\u{98}\u{99}\u{9a}\u{9b}\u{9c}\u{9d}\u{9e}\u{9f}\u{a0}¡¢£¤¥¦§¨©ª«¬\u{ad}®¯°±²³´µ¶·¸¹º»¼½¾¿ÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏĞÑÒÓÔÕÖ×ØÙÚÛÜİŞßàáâãäåæçèéêëìíîïğñòóôõö÷øùúûüışÿ"),
+    ("iso8859-10", "\u{80}\u{81}\u{82}\u{83}\u{84}\u{85}\u{86}\u{87}\u{88}\u{89}\u{8a}\u{8b}\u{8c}\u{8d}\u{8e}\u{8f}\u{90}\u{91}\u{92}\u{93}\u{94}\u{95}\u{96}\u{97}\u{98}\u{99}\u{9a}\u{9b}\u{9c}\u{9d}\u{9e}\u{9f}\u{a0}ĄĒĢĪĨĶ§ĻĐŠŦŽ\u{ad}ŪŊ°ąēģīĩķ·ļđšŧž―ūŋĀÁÂÃÄÅÆĮČÉĘËĖÍÎÏÐŅŌÓÔÕÖŨØŲÚÛÜÝÞßāáâãäåæįčéęëėíîïðņōóôõöũøųúûüýþĸ"),
+    ("iso8859-13", "\u{80}\u{81}\u{82}\u{83}\u{84}\u{85}\u{86}\u{87}\u{88}\u{89}\u{8a}\u{8b}\u{8c}\u{8d}\u{8e}\u{8f}\u{90}\u{91}\u{92}\u{93}\u{94}\u{95}\u{96}\u{97}\u{98}\u{99}\u{9a}\u{9b}\u{9c}\u{9d}\u{9e}\u{9f}\u{a0}”¢£¤„¦§Ø©Ŗ«¬\u{ad}®Æ°±²³“µ¶·ø¹ŗ»¼½¾æĄĮĀĆÄÅĘĒČÉŹĖĢĶĪĻŠŃŅÓŌÕÖ×ŲŁŚŪÜŻŽßąįāćäåęēčéźėģķīļšńņóōõö÷ųłśūüżž’"),
+    ("iso8859-14", "\u{80}\u{81}\u{82}\u{83}\u{84}\u{85}\u{86}\u{87}\u{88}\u{89}\u{8a}\u{8b}\u{8c}\u{8d}\u{8e}\u{8f}\u{90}\u{91}\u{92}\u{93}\u{94}\u{95}\u{96}\u{97}\u{98}\u{99}\u{9a}\u{9b}\u{9c}\u{9d}\u{9e}\u{9f}\u{a0}Ḃḃ£ĊċḊ§Ẁ©ẂḋỲ\u{ad}®ŸḞḟĠġṀṁ¶ṖẁṗẃṠỳẄẅṡÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏŴÑÒÓÔÕÖṪØÙÚÛÜÝŶßàáâãäåæçèéêëìíîïŵñòóôõöṫøùúûüýŷÿ"),
+    ("iso8859-15", "\u{80}\u{81}\u{82}\u{83}\u{84}\u{85}\u{86}\u{87}\u{88}\u{89}\u{8a}\u{8b}\u{8c}\u{8d}\u{8e}\u{8f}\u{90}\u{91}\u{92}\u{93}\u{94}\u{95}\u{96}\u{97}\u{98}\u{99}\u{9a}\u{9b}\u{9c}\u{9d}\u{9e}\u{9f}\u{a0}¡¢£€¥Š§š©ª«¬\u{ad}®¯°±²³Žµ¶·ž¹º»ŒœŸ¿ÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖ×ØÙÚÛÜÝÞßàáâãäåæçèéêëìíîïðñòóôõö÷øùúûüýþÿ"),
+    ("iso8859-16", "\u{80}\u{81}\u{82}\u{83}\u{84}\u{85}\u{86}\u{87}\u{88}\u{89}\u{8a}\u{8b}\u{8c}\u{8d}\u{8e}\u{8f}\u{90}\u{91}\u{92}\u{93}\u{94}\u{95}\u{96}\u{97}\u{98}\u{99}\u{9a}\u{9b}\u{9c}\u{9d}\u{9e}\u{9f}\u{a0}ĄąŁ€„Š§š©Ș«Ź\u{ad}źŻ°±ČłŽ”¶·žčș»ŒœŸżÀÁÂĂÄĆÆÇÈÉÊËÌÍÎÏĐŃÒÓÔŐÖŚŰÙÚÛÜĘȚßàáâăäćæçèéêëìíîïđńòóôőöśűùúûüęțÿ"),
+    ("mac-roman", "ÄÅÇÉÑÖÜáàâäãåçéèêëíìîïñóòôöõúùûü†°¢£§•¶ß®©™´¨≠ÆØ∞±≤≥¥µ∂∑∏π∫ªºΩæø¿¡¬√ƒ≈∆«»…\u{a0}ÀÃÕŒœ–—“”‘’÷◊ÿŸ⁄€‹›ﬁﬂ‡·‚„‰ÂÊÁËÈÍÎÏÌÓÔ\u{f8ff}ÒÚÛÙıˆ˜¯˘˙˚¸˝˛ˇ"),
+];
+
+// The name of an encoding as this module knows it
+fn known(encoding: &str) -> R<&'static str> {
+    let mut key = String::new();
+    for c in encoding.chars() {
+        match c {
+            '_' | ' ' => key.push('-'),
+            _ => for c in c.to_lowercase() {
+                key.push(c);
+            },
+        }
+    }
+    Ok(match key.as_str() {
+        "utf-8" | "utf8" | "u8" | "utf" | "cp65001" => "utf-8",
+        "utf-8-sig" | "utf8-sig" => "utf-8-sig",
+        "ascii" | "us-ascii" | "646" | "ansi-x3.4-1968" => "ascii",
+        "latin-1" | "latin1" | "latin" | "iso-8859-1" | "iso8859-1" | "8859" | "cp819" | "l1" => "latin-1",
+        "utf-16" | "utf16" | "u16" => "utf-16",
+        "utf-16-le" | "utf-16le" | "utf16-le" => "utf-16-le",
+        "utf-16-be" | "utf-16be" | "utf16-be" => "utf-16-be",
+        "utf-32" | "utf32" | "u32" => "utf-32",
+        "utf-32-le" | "utf-32le" | "utf32-le" => "utf-32-le",
+        "utf-32-be" | "utf-32be" | "utf32-be" => "utf-32-be",
+        "unicode-escape" | "unicodeescape" => "unicodeescape",
+        "raw-unicode-escape" | "rawunicodeescape" => "rawunicodeescape",
+        "idna" => "idna",
+        other => {
+            let short = other.replace("windows-", "cp").replace("iso-8859-", "iso8859-").replace("ibm", "cp").replace("macroman", "mac-roman")
+                .replace("latin-2", "iso8859-2").replace("latin2", "iso8859-2").replace("latin9", "iso8859-15").replace("latin-9", "iso8859-15");
+            for (name, _) in TABLES.iter() {
+                if *name == short.as_str() || name.replace('-', "") == short {
+                    return Ok(name);
+                }
+            }
+            return Err(raise(k::LOOKUP_ERROR, &format!("unknown encoding: {}", encoding)));
+        }
+    })
+}
+
+fn table(name: &str) -> Vec<char> {
+    for (own, chars) in TABLES.iter() {
+        if *own == name {
+            return chars.chars().collect();
+        }
+    }
+    Vec::new()
+}
+
+fn failure(class: u32, name: &str, object: V, start: usize, end: usize, why: &str) -> Exc {
+    raise_value(&new_exception(&builtin_class(class), &[
+        V::Str(Str::new(name)), object, V::Int(start as i64), V::Int(end as i64), V::Str(Str::new(why)),
+    ]))
+}
+
+// What str() shows of such an error, or None when its parts are missing
+pub fn unicode_error_text(i: &Rc<Instance>, decoding: bool) -> R<Option<String>> {
+    let (name, object, start, end, why) = match (i.get(n::encoding), i.get(n::object), i.get(n::start), i.get(n::end), i.get(n::reason)) {
+        (Some(a), Some(b), Some(c), Some(d), Some(e)) => (text(&a)?, b, to_index(&c)?, to_index(&d)?, text(&e)?),
+        _ => return Ok(None),
+    };
+    let shown = if end == start + 1 {
+        match &object {
+            V::Str(s) if !decoding => match s.as_str().chars().nth(start as usize) {
+                Some(c) => format!("character '{}'", escaped(c)),
+                None => "character".to_string(),
+            },
+            object => {
+                let bytes = bytes_of(object)?;
+                format!("byte 0x{:02x}", if (start as usize) < bytes.len() { bytes[start as usize] } else { 0 })
+            }
+        }
+    } else {
+        (if decoding { "bytes" } else { "characters" }).to_string()
+    };
+    let place = if end == start + 1 { format!("position {}", start) } else { format!("position {}-{}", start, end - 1) };
+    Ok(Some(format!(
+        "'{}' codec can't {} {} in {}: {}", name.as_str(), if decoding { "decode" } else { "encode" }, shown, place, why.as_str())))
+}
+
+fn escaped(c: char) -> String {
+    let code = c as u32;
+    if code < 0x100 {
+        format!("\\x{:02x}", code)
+    } else if code < 0x10000 {
+        format!("\\u{:04x}", code)
+    } else {
+        format!("\\U{:08x}", code)
+    }
+}
+
+// Decoding
+
+// Deals with bytes that mean nothing.
+fn bad(out: &mut String, name: &str, bytes: &[u8], start: usize, end: usize, why: &str, errors: &str) -> R<()> {
+    match errors {
+        "ignore" => {}
+        "replace" => out.push('\u{fffd}'),
+        "backslashreplace" => {
+            let mut i = start;
+            while i < end && i < bytes.len() {
+                out.push_str(&format!("\\x{:02x}", bytes[i]));
+                i += 1;
+            }
+        }
+        "strict" | "surrogateescape" | "surrogatepass" => {
+            return Err(failure(k::UNICODE_DECODE_ERROR, name, V::Bytes(Rc::new(bytes.to_vec())), start, end, why));
+        }
+        _ => return Err(raise(k::LOOKUP_ERROR, &format!("unknown error handler name '{}'", errors))),
+    }
+    Ok(())
+}
+
+pub fn decode(bytes: &[u8], encoding: &str, errors: &str) -> R<Str> {
+    if encoding == "utf-8" {
+        return decode_utf8(bytes, errors);
+    }
+    let name = known(encoding)?;
+    let mut out = String::new();
+    match name {
+        "utf-8" => return decode_utf8(bytes, errors),
+        "utf-8-sig" => return decode_utf8(if bytes.starts_with(&[0xef, 0xbb, 0xbf]) { &bytes[3..] } else { bytes }, errors),
+        "ascii" | "idna" => {
+            let mut i = 0;
+            for b in bytes.iter() {
+                if *b < 128 {
+                    out.push(*b as char);
+                } else {
+                    bad(&mut out, "ascii", bytes, i, i + 1, "ordinal not in range(128)", errors)?;
+                }
+                i += 1;
+            }
+        }
+        "latin-1" => out = bytes.iter().map(|b| *b as char).collect(),
+        "utf-16" | "utf-16-le" | "utf-16-be" => decode_utf16(bytes, name, errors, &mut out)?,
+        "utf-32" | "utf-32-le" | "utf-32-be" => decode_utf32(bytes, name, errors, &mut out)?,
+        "unicodeescape" => decode_escapes(bytes, false, errors, &mut out)?,
+        "rawunicodeescape" => decode_escapes(bytes, true, errors, &mut out)?,
+        _ => {
+            let table = table(name);
+            let mut i = 0;
+            for b in bytes.iter() {
+                if *b < 128 {
+                    out.push(*b as char);
+                } else {
+                    let c = table[*b as usize - 128];
+                    if c == '\u{fffd}' {
+                        bad(&mut out, "charmap", bytes, i, i + 1, "character maps to <undefined>", errors)?;
+                    } else {
+                        out.push(c);
+                    }
+                }
+                i += 1;
+            }
+        }
+    }
+    Ok(Str::from(out))
+}
+
+fn decode_utf8(bytes: &[u8], errors: &str) -> R<Str> {
+    if let Ok(s) = std::str::from_utf8(bytes) {
+        return Ok(Str::new(s));
+    }
+    let mut out = String::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        // How many bytes follow, and between which the first of them must be
+        let (more, low, high) = match b {
+            0..=0x7f => {
+                out.push(b as char);
+                i += 1;
+                continue;
+            }
+            0xc2..=0xdf => (1, 0x80, 0xbf),
+            0xe0 => (2, 0xa0, 0xbf),
+            0xed => (2, 0x80, 0x9f),
+            0xe1..=0xef => (2, 0x80, 0xbf),
+            0xf0 => (3, 0x90, 0xbf),
+            0xf1..=0xf3 => (3, 0x80, 0xbf),
+            0xf4 => (3, 0x80, 0x8f),
+            _ => {
+                bad(&mut out, "utf-8", bytes, i, i + 1, "invalid start byte", errors)?;
+                i += 1;
+                continue;
+            }
+        };
+        let mut good = 0;
+        while good < more && i + 1 + good < bytes.len() {
+            let c = bytes[i + 1 + good];
+            let fits = if good == 0 { c >= low && c <= high } else { c >= 0x80 && c <= 0xbf };
+            if !fits {
+                break;
+            }
+            good += 1;
+        }
+        let end = i + 1 + good;
+        if good == more {
+            if let Ok(s) = std::str::from_utf8(&bytes[i..end]) {
+                out.push_str(s);
+            }
+        } else {
+            let why = if end >= bytes.len() { "unexpected end of data" } else { "invalid continuation byte" };
+            bad(&mut out, "utf-8", bytes, i, end, why, errors)?;
+        }
+        i = end;
+    }
+    Ok(Str::from(out))
+}
+
+fn decode_utf16(bytes: &[u8], name: &str, errors: &str, out: &mut String) -> R<()> {
+    let mut i = 0;
+    let mut big = name == "utf-16-be";
+    if name == "utf-16" && bytes.len() >= 2 {
+        if bytes[0] == 0xfe && bytes[1] == 0xff {
+            big = true;
+            i = 2;
+        } else if bytes[0] == 0xff && bytes[1] == 0xfe {
+            i = 2;
+        }
+    }
+    let shown = if big { "utf-16-be" } else { "utf-16-le" };
+    let unit = |at: usize| if big { (bytes[at] as u32) << 8 | bytes[at + 1] as u32 } else { (bytes[at + 1] as u32) << 8 | bytes[at] as u32 };
+    while i < bytes.len() {
+        if i + 1 >= bytes.len() {
+            return bad(out, shown, bytes, i, i + 1, "truncated data", errors);
+        }
+        let mut code = unit(i);
+        let mut len = 2;
+        if code >= 0xd800 && code < 0xdc00 {
+            if i + 3 >= bytes.len() {
+                return bad(out, shown, bytes, i, bytes.len(), "unexpected end of data", errors);
+            }
+            let low = unit(i + 2);
+            if low >= 0xdc00 && low < 0xe000 {
+                code = 0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00);
+                len = 4;
+            }
+        }
+        match char::from_u32(code) {
+            Some(c) => out.push(c),
+            None => bad(out, shown, bytes, i, i + 2, if code < 0xdc00 { "illegal UTF-16 surrogate" } else { "illegal encoding" }, errors)?,
+        }
+        i += len;
+    }
+    Ok(())
+}
+
+fn decode_utf32(bytes: &[u8], name: &str, errors: &str, out: &mut String) -> R<()> {
+    let mut i = 0;
+    let mut big = name == "utf-32-be";
+    if name == "utf-32" && bytes.len() >= 4 {
+        if bytes[..4] == [0, 0, 0xfe, 0xff] {
+            big = true;
+            i = 4;
+        } else if bytes[..4] == [0xff, 0xfe, 0, 0] {
+            i = 4;
+        }
+    }
+    let shown = if big { "utf-32-be" } else { "utf-32-le" };
+    while i < bytes.len() {
+        if i + 3 >= bytes.len() {
+            return bad(out, shown, bytes, i, bytes.len(), "truncated data", errors);
+        }
+        let mut code: u32 = 0;
+        for j in 0..4 {
+            code = code << 8 | bytes[i + if big { j } else { 3 - j }] as u32;
+        }
+        match char::from_u32(code) {
+            Some(c) => out.push(c),
+            None => bad(out, shown, bytes, i, i + 4, if code < 0x110000 {
+                "code point in surrogate code point range(0xd800, 0xe000)"
+            } else {
+                "code point not in range(0x110000)"
+            }, errors)?,
+        }
+        i += 4;
+    }
+    Ok(())
+}
+
+fn decode_escapes(bytes: &[u8], raw: bool, errors: &str, out: &mut String) -> R<()> {
+    let shown = if raw { "rawunicodeescape" } else { "unicodeescape" };
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'\\' {
+            out.push(bytes[i] as char);
+            i += 1;
+            continue;
+        }
+        let start = i;
+        i += 1;
+        if i >= bytes.len() {
+            if raw {
+                out.push('\\');
+                return Ok(());
+            }
+            return bad(out, shown, bytes, start, i, "\\ at end of string", errors);
+        }
+        let c = bytes[i];
+        i += 1;
+        if raw && c != b'u' && c != b'U' {
+            out.push('\\');
+            out.push(c as char);
+            continue;
+        }
+        let digits = match c {
+            b'x' => 2,
+            b'u' => 4,
+            b'U' => 8,
+            _ => 0,
+        };
+        if digits > 0 {
+            let mut code: u32 = 0;
+            let mut seen = 0;
+            while seen < digits && i < bytes.len() {
+                match (bytes[i] as char).to_digit(16) {
+                    Some(d) => code = code.wrapping_mul(16) + d,
+                    None => break,
+                }
+                seen += 1;
+                i += 1;
+            }
+            if seen < digits {
+                let why = match c {
+                    b'x' => "truncated \\xXX escape",
+                    b'u' => if raw { "truncated \\uXXXX escape" } else { "truncated \\uXXXX escape" },
+                    _ => "truncated \\UXXXXXXXX escape",
+                };
+                bad(out, shown, bytes, start, i, why, errors)?;
+                continue;
+            }
+            match char::from_u32(code) {
+                Some(c) => out.push(c),
+                None => bad(out, shown, bytes, start, i, "illegal Unicode character", errors)?,
+            }
+            continue;
+        }
+        match c {
+            b'\n' => {}
+            b'\\' | b'\'' | b'"' => out.push(c as char),
+            b'a' => out.push('\u{7}'),
+            b'b' => out.push('\u{8}'),
+            b'f' => out.push('\u{c}'),
+            b'n' => out.push('\n'),
+            b'r' => out.push('\r'),
+            b't' => out.push('\t'),
+            b'v' => out.push('\u{b}'),
+            b'0'..=b'7' => {
+                let mut code = (c - b'0') as u32;
+                let mut seen = 1;
+                while seen < 3 && i < bytes.len() && bytes[i] >= b'0' && bytes[i] <= b'7' {
+                    code = code * 8 + (bytes[i] - b'0') as u32;
+                    seen += 1;
+                    i += 1;
+                }
+                if let Some(c) = char::from_u32(code) {
+                    out.push(c);
+                }
+            }
+            b'N' => {
+                let mut end = i;
+                while end < bytes.len() && bytes[end] != b'}' {
+                    end += 1;
+                }
+                bad(out, shown, bytes, start, end, "unknown Unicode character name", errors)?;
+                i = if end < bytes.len() { end + 1 } else { end };
+            }
+            _ => {
+                out.push('\\');
+                out.push(c as char);
+            }
+        }
+    }
+    Ok(())
+}
+
+// Encoding
+
+pub fn encode(text: &Str, encoding: &str, errors: &str) -> R<Vec<u8>> {
+    if encoding == "utf-8" {
+        return Ok(text.as_bytes().to_vec());
+    }
+    let name = known(encoding)?;
+    let mut out: Vec<u8> = Vec::new();
+    let most = match name {
+        "utf-8" => return Ok(text.as_bytes().to_vec()),
+        "utf-8-sig" => {
+            out.extend_from_slice(&[0xef, 0xbb, 0xbf]);
+            out.extend_from_slice(text.as_bytes());
+            return Ok(out);
+        }
+        "utf-16" | "utf-16-le" | "utf-16-be" => {
+            let big = name == "utf-16-be";
+            let mut push = |u: u32| if big {
+                out.extend_from_slice(&[(u >> 8) as u8, u as u8]);
+            } else {
+                out.extend_from_slice(&[u as u8, (u >> 8) as u8]);
+            };
+            if name == "utf-16" {
+                push(0xfeff);
+            }
+            for c in text.as_str().chars() {
+                let code = c as u32;
+                if code >= 0x10000 {
+                    push(0xd800 + ((code - 0x10000) >> 10));
+                    push(0xdc00 + ((code - 0x10000) & 0x3ff));
+                } else {
+                    push(code);
+                }
+            }
+            return Ok(out);
+        }
+        "utf-32" | "utf-32-le" | "utf-32-be" => {
+            if name == "utf-32" {
+                out.extend_from_slice(&[0xff, 0xfe, 0, 0]);
+            }
+            for c in text.as_str().chars() {
+                let code = c as u32;
+                let parts = [code as u8, (code >> 8) as u8, (code >> 16) as u8, (code >> 24) as u8];
+                for j in 0..4 {
+                    out.push(parts[if name == "utf-32-be" { 3 - j } else { j }]);
+                }
+            }
+            return Ok(out);
+        }
+        "unicodeescape" | "rawunicodeescape" => {
+            for c in text.as_str().chars() {
+                let code = c as u32;
+                if name == "rawunicodeescape" {
+                    if code < 0x100 {
+                        out.push(code as u8);
+                    } else {
+                        out.extend_from_slice(escaped(c).as_bytes());
+                    }
+                    continue;
+                }
+                match c {
+                    '\\' => out.extend_from_slice(b"\\\\"),
+                    '\n' => out.extend_from_slice(b"\\n"),
+                    '\r' => out.extend_from_slice(b"\\r"),
+                    '\t' => out.extend_from_slice(b"\\t"),
+                    _ if code >= 32 && code < 127 => out.push(code as u8),
+                    _ => out.extend_from_slice(escaped(c).as_bytes()),
+                }
+            }
+            return Ok(out);
+        }
+        "ascii" | "idna" => 128,
+        "latin-1" => 256,
+        _ => 128,
+    };
+    let shown = if matches!(name, "ascii" | "latin-1") { name } else if name == "idna" { "idna" } else { "charmap" };
+    let table = if shown == "charmap" { table(name) } else { Vec::new() };
+    let find = |c: char| -> Option<u8> {
+        if (c as u32) < most {
+            return Some(c as u8);
+        }
+        match table.iter().position(|x| *x == c) {
+            Some(i) if c != '\u{fffd}' => Some((i + 128) as u8),
+            _ => None,
+        }
+    };
+    let chars: Vec<char> = text.as_str().chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if let Some(b) = find(chars[i]) {
+            out.push(b);
+            i += 1;
+            continue;
+        }
+        let mut end = i + 1;
+        while end < chars.len() && find(chars[end]).is_none() {
+            end += 1;
+        }
+        for c in chars[i..end].iter() {
+            match errors {
+                "replace" => out.push(b'?'),
+                "ignore" => {}
+                "xmlcharrefreplace" => out.extend_from_slice(format!("&#{};", *c as u32).as_bytes()),
+                "backslashreplace" | "namereplace" => out.extend_from_slice(escaped(*c).as_bytes()),
+                "strict" | "surrogateescape" | "surrogatepass" => {
+                    // A table looks at one character at a time.
+                    let end = if shown == "charmap" { i + 1 } else { end };
+                    let why = if shown == "charmap" { "character maps to <undefined>".to_string() } else { format!("ordinal not in range({})", most) };
+                    return Err(failure(k::UNICODE_ENCODE_ERROR, shown, V::Str(text.clone()), i, end, &why));
+                }
+                _ => return Err(raise(k::LOOKUP_ERROR, &format!("unknown error handler name '{}'", errors))),
+            }
+        }
+        i = end;
+    }
+    Ok(out)
+}

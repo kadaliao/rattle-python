@@ -60,3 +60,28 @@ def file_digest(fileobj, digest, /):
         if not data:
             return out
         out.update(data)
+
+def pbkdf2_hmac(hash_name, password, salt, iterations, dklen=None):
+    import hmac
+    if iterations < 1:
+        raise ValueError("iteration value must be great than 0.")
+    base = hmac.new(password, None, hash_name)
+    if dklen is None:
+        dklen = base.digest_size
+    if dklen < 1:
+        raise ValueError("key length must be greater than 0.")
+    out = b""
+    block = 1
+    while len(out) < dklen:
+        h = base.copy()
+        h.update(salt + block.to_bytes(4, "big"))
+        u = h.digest()
+        total = int.from_bytes(u, "big")
+        for _ in range(iterations - 1):
+            h = base.copy()
+            h.update(u)
+            u = h.digest()
+            total ^= int.from_bytes(u, "big")
+        out += total.to_bytes(base.digest_size, "big")
+        block += 1
+    return out[:dklen]

@@ -477,23 +477,6 @@ fn decode_error_at(what: &str, text: &str, place: i64) -> Exc {
     }
 }
 
-fn utf32(bytes: &[u8], big: bool) -> R<Str> {
-    let mut out = String::new();
-    for part in bytes.chunks(4) {
-        let mut code = 0u32;
-        let mut i = 0;
-        while i < part.len() {
-            code = (code << 8) | part[if big { i } else { part.len() - 1 - i }] as u32;
-            i += 1;
-        }
-        match char::from_u32(code) {
-            Some(c) if part.len() == 4 => out.push(c),
-            _ => return Err(raise(k::UNICODE_DECODE_ERROR, "'utf-32' codec can't decode the bytes")),
-        }
-    }
-    Ok(Str::from(out))
-}
-
 // The text of a document in bytes, whose first ones show the encoding
 fn text_of(bytes: &[u8]) -> R<Str> {
     let at = |i: usize| match bytes.get(i) {
@@ -501,20 +484,20 @@ fn text_of(bytes: &[u8]) -> R<Str> {
         None => false,
     };
     if bytes.starts_with(&[0, 0, 0xfe, 0xff]) {
-        return utf32(&bytes[4..], true);
+        return decode(&bytes[4..], "utf-32-be", "strict");
     }
     if bytes.starts_with(&[0xff, 0xfe, 0, 0]) {
-        return utf32(&bytes[4..], false);
+        return decode(&bytes[4..], "utf-32-le", "strict");
     }
     if bytes.starts_with(&[0xfe, 0xff]) || bytes.starts_with(&[0xff, 0xfe]) {
         return decode(bytes, "utf-16", "strict");
     }
     if bytes.len() >= 4 {
         if !at(0) {
-            return if at(1) { decode(bytes, "utf-16-be", "strict") } else { utf32(bytes, true) };
+            return if at(1) { decode(bytes, "utf-16-be", "strict") } else { decode(bytes, "utf-32-be", "strict") };
         }
         if !at(1) {
-            return if at(2) || at(3) { decode(bytes, "utf-16-le", "strict") } else { utf32(bytes, false) };
+            return if at(2) || at(3) { decode(bytes, "utf-16-le", "strict") } else { decode(bytes, "utf-32-le", "strict") };
         }
     } else if bytes.len() == 2 && !(at(0) && at(1)) {
         return decode(bytes, if at(0) { "utf-16-le" } else { "utf-16-be" }, "strict");

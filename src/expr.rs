@@ -133,7 +133,21 @@ impl Gen {
                 Some(c) => self.class_value(c)?,
                 None => self.throw("undefined(\"__class__\")"),
             },
-            _ => self.builtin_name(&text)?,
+            "globals" => {
+                self.note_any_attr();
+                self.fun.errs.push(String::new());
+                let code = self.globals_dict();
+                self.fun.errs.pop();
+                let code = code?;
+                quiet(format!("native(\"globals\", Rc::new(|_: &[V], _: &[Kw]| -> R<V> {{ let g: G = globals(); Ok({}) }}))", code), Ty::Dyn)
+            }
+            _ => {
+                // An imported part of a package is a name in it.
+                if let Some((_, part)) = self.modules[module].parts.iter().find(|(p, _)| *p == n) {
+                    return Ok(quiet("()".to_string(), Ty::Module(*part)));
+                }
+                self.builtin_name(&text)?
+            }
         })
     }
 
@@ -1049,7 +1063,25 @@ impl Gen {
                 return Ok(own(format!("({} {} {})", self.owned(a), op, self.owned(b)), Ty::Bool));
             }
             let (x, y) = (self.convert(a, &Ty::Int)?, self.convert(b, &Ty::Int)?);
-            if self.big_ints && matches!(op, "+" | "-" | "*" | "<<") {
+            // A constant that needs more than 64 bits
+            if let (Some(p), Some(q)) = (literal_int(&x), literal_int(&y)) {
+                let known = match op {
+                    "**" if q >= 0 => Some(if q <= 64 { p.checked_pow(q as u32) } else { None }),
+                    "<<" if q >= 0 => Some(if q < 63 { (1i64 << q).checked_mul(p) } else { None }),
+                    "*" => Some(p.checked_mul(q)),
+                    "+" => Some(p.checked_add(q)),
+                    "-" => Some(p.checked_sub(q)),
+                    _ => None,
+                };
+                match known {
+                    Some(Some(n)) => return Ok(quiet(int_literal(n), Ty::Int)),
+                    Some(None) => {
+                        return Ok(own(self.q(&format!("binary({}, &V::Int({}), &V::Int({}))", op_name(op), x, y)), Ty::Dyn));
+                    }
+                    None => {}
+                }
+            }
+            if self.is_wide() && matches!(op, "+" | "-" | "*" | "<<") {
                 let name = match op {
                     "+" => "add_v",
                     "-" => "sub_v",
@@ -1071,7 +1103,7 @@ impl Gen {
                     if b.code.starts_with("(-") && is_plain_code(b.code[2..].trim_end_matches(')')) {
                         return Ok(own(self.q(&format!("float_power({} as f64, {} as f64)", x, y)), Ty::Float));
                     }
-                    if is_plain_code(&b.code) && !self.big_ints {
+                    if is_plain_code(&b.code) && !self.is_wide() {
                         return Ok(own(self.q(&format!("power({}, {})", x, y)), Ty::Int));
                     }
                     return Ok(own(self.q(&format!("binary(Op::Pow, &V::Int({}), &V::Int({}))", x, y)), Ty::Dyn));
@@ -1216,6 +1248,11 @@ impl Gen {
 
     fn index(&mut self, e: &Expr, obj: &Expr, i: &Expr) -> C<Val> {
         let _ = e;
+        if crate::scope::is_name(i, "__name__") && matches!(crate::scope::dotted(obj), Some(p) if p.as_str() == "sys.modules") {
+            let m = self.units[self.fun.unit].module;
+            let code = self.module_value(m)?;
+            return Ok(own(code, Ty::Dyn));
+        }
         if let Ex::Slice(a, b, c) = &i.k {
             let v = self.expr(obj)?;
             let v = self.unwrap(v, "[]");
@@ -2162,5 +2199,14 @@ fn pattern_of(t: &Expr, out: &mut Vec<Sym>) {
         }
         Ex::Star(x) => pattern_of(x, out),
         _ => {}
+    }
+}
+
+// The value of an int that the code gives as it is
+fn literal_int(code: &str) -> Option<i64> {
+    let code = code.strip_prefix('(').and_then(|c| c.strip_suffix(')')).unwrap_or(code);
+    match code.strip_suffix("i64") {
+        Some(digits) => digits.parse::<i64>().ok(),
+        None => None,
     }
 }

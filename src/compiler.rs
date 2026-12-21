@@ -610,7 +610,12 @@ impl Gen {
         match t {
             Ty::Func(u) => {
                 let unit = self.vars[v].unit;
+                // Whoever calls it needs what it takes from outside and the values of its defaults.
                 self.units[*u].given.iter().all(|c| self.sees(unit, self.vars[*c].unit))
+                    && self.units[*u].defaults.iter().all(|d| match d {
+                        Some(c) => self.vars[*c].global || self.sees(unit, self.vars[*c].unit),
+                        None => true,
+                    })
             }
             _ => true,
         }
@@ -797,6 +802,9 @@ impl Gen {
                 self.owned(&v)
             }
             (Ty::Class(c), Ty::Dyn) => {
+                if self.may_be_patched(*c) {
+                    return self.make_dynamic(*c);
+                }
                 self.escape(from);
                 let v = self.class_value(*c)?;
                 self.owned(&v)
@@ -1282,7 +1290,7 @@ impl Gen {
         }
         let qual = self.units[u].qual.clone();
         let mut attrs = vec![format!("(n::__qualname__, V::Str(Str::new({})))", quote(&qual))];
-        let module = self.modules[self.units[u].module].name.clone();
+        let module = self.shown_module(self.units[u].module);
         attrs.push(format!("(n::__module__, V::Str(Str::new({})))", quote(&module)));
         if let Some(text) = doc_of(&def.body) {
             attrs.push(format!("(n::__doc__, V::Str(Str::new({})))", quote(&text)));
@@ -1517,6 +1525,10 @@ impl Gen {
     pub fn compile(&mut self, main: usize) -> C<String> {
         let unit = self.modules[main].unit;
         self.reach(unit);
+        // These look for the tests in the program itself.
+        if self.modules.iter().any(|m| m.library && matches!(m.name.as_str(), "unittest.main" | "doctest")) {
+            self.modules[main].as_value = true;
+        }
         let mut rounds = 0;
         let functions = loop {
             self.changed = false;
@@ -1618,6 +1630,9 @@ impl Gen {
                 };
             }
             flags |= if self.units[u].is_agen { 512 } else if def.is_async { 128 } else if self.units[u].is_gen { 32 } else { 0 };
+            if self.is_loose(u) {
+                flags |= 1024;
+            }
             let file = self.modules[self.units[u].module].file.clone();
             out.push_str(&format!(
                 "static SIG_{}: Sig = Sig {{ name: {}, params: &[{}], plain: {}, flags: {}, file: {}, line: {} }};\n",
@@ -1682,8 +1697,8 @@ impl Gen {
         }
         let call = if self.units[main].uses_g { "g" } else { "" };
         out.push_str(&format!(
-            "fn program() -> R<()> {{\nlet g = make_globals();\nf_{}({})?;\nOk(())\n}}\n\nfn main() {{\nstart(&NAMES, program);\n}}\n",
-            self.unit_name(main), call));
+            "fn program() -> R<()> {{\nlet g = make_globals();\n{}f_{}({})?;\nOk(())\n}}\n\nfn main() {{\nstart(&NAMES, program);\n}}\n",
+            if self.modules[0].as_value { "note_module(&value_of_0(g)?)?;\n" } else { "" }, self.unit_name(main), call));
         Ok(indent(&out))
     }
 }

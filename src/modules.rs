@@ -122,6 +122,14 @@ pub const NATIVES: &[(&str, &str, &str, &str)] = &[
     ("os_rmdir", "os_rmdir", "v", "n"),
     ("os_remove", "os_remove", "v", "n"),
     ("os_rename", "os_rename", "vv", "n"),
+    ("os_symlink", "os_symlink", "vv", "n"),
+    ("find_class", "find_class", "vv", "v"),
+    ("open_files", "open_files", "", "V"),
+    ("sys_modules", "sys_modules", "", "V"),
+    ("os_link", "os_link", "vv", "n"),
+    ("os_readlink", "os_readlink", "v", "v"),
+    ("os_chmod", "os_chmod", "vi", "n"),
+    ("os_utime", "os_utime", "vi", "n"),
     ("os_getpid", "os_getpid", "", "I"),
     ("os_urandom", "os_urandom", "i", "v"),
     ("copy_table", "copy_table", "v", "N"),
@@ -189,7 +197,7 @@ fn parent_of(name: &str) -> Option<&str> {
     }
 }
 
-fn prefixes(path: &str) -> Vec<String> {
+pub fn prefixes(path: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for part in path.split('.') {
         let next = match out.last() {
@@ -561,6 +569,13 @@ impl Gen {
                             }, v, false)?;
                             continue;
                         }
+                        None if self.units[unit].names.contains_key(&sym("__getattr__")) => {
+                            self.note_get(*n);
+                            self.note_get(sym("__getattr__"));
+                            let object = self.module_value(m)?;
+                            let id = self.name_id(*n);
+                            own(self.q(&format!("from_module(&{}, {})", object, id)), Ty::Dyn)
+                        }
                         None => {
                             let message = format!("cannot import name '{}' from '{}' ({})", n.text(), full, self.modules[m].file);
                             let code = self.fail(&format!("raise(k::IMPORT_ERROR, {})", quote(&message)));
@@ -626,6 +641,7 @@ impl Gen {
                         self.dyn_gets.push(name);
                         self.change("a name of a module that may come later");
                     }
+                    self.note_get(sym("__getattr__"));
                     let object = self.module_value(m)?;
                     let id = self.name_id(name);
                     return Ok(own(self.q(&format!("getattr(&{}, {})", object, id)), Ty::Dyn));
@@ -649,7 +665,11 @@ impl Gen {
             if matches!(ty, Ty::Module(_) | Ty::Native(_)) {
                 return Ok("None".to_string());
             }
-            return Ok(format!("Some({})", self.dynamic(&quiet("()".to_string(), ty))?));
+            // A function or a class that isn't made yet has no value.
+            self.fun.errs.push(String::new());
+            let code = self.dynamic(&quiet("()".to_string(), ty));
+            self.fun.errs.pop();
+            return Ok(format!("(|| -> R<V> {{ Ok({}) }})().ok()", code?));
         }
         self.escape(&ty);
         let g = self.g();
@@ -681,6 +701,62 @@ impl Gen {
         Ok(self.q(&format!("names_dict(vec![{}])", parts.join(", "))))
     }
 
+    // `importlib.import_module("m")` and `__import__("m")`: the name, and whether it gives the last part of it
+    pub fn plain_import(f: &Expr, args: &Vec<Arg>) -> Option<(String, bool)> {
+        let last = match dotted(f) {
+            Some(p) if p.as_str() == "__import__" => false,
+            Some(p) if p.as_str() == "import_module" || p.as_str() == "importlib.import_module" => true,
+            _ => return None,
+        };
+        match args.first() {
+            Some(Arg { kind: ArgKind::Pos, value }) => match &value.k {
+                Ex::Str(s) if !s.is_empty() && !s.starts_with('.') => Some((s.to_string(), last)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    pub fn import_value(&mut self, path: &str, last: bool) -> C<Val> {
+        let m = match self.run_module(path)? {
+            Some(m) => m,
+            None => return Ok(quiet("V::None".to_string(), Ty::Dyn)),
+        };
+        let m = if last { m } else {
+            match self.module_named(crate::scope::first_part(path)) {
+                Some(m) => m,
+                None => m,
+            }
+        };
+        Ok(quiet("()".to_string(), Ty::Module(m)))
+    }
+
+    // Whether a function belongs to a module that is written in C elsewhere: it never becomes a method.
+    pub fn is_loose(&self, u: usize) -> bool {
+        let m = &self.modules[self.units[u].module];
+        m.library && self.units[u].class.is_none() && matches!(m.name.as_str(), "time" | "math" | "operator" | "heapq" | "bisect"
+            | "itertools" | "binascii" | "zlib" | "struct" | "hashlib" | "random" | "_csv" | "cmath")
+    }
+
+    // The module that functions and classes say they are from
+    pub fn shown_module(&self, m: usize) -> String {
+        let name = self.modules[m].name.as_str();
+        match name {
+            "_pydatetime" | "_pydecimal" if self.modules[m].library => name[3..].to_string(),
+            _ => name.to_string(),
+        }
+    }
+
+    // Whether the ints here have no limit: the program asked for it, or it's a library module that needs it.
+    pub fn is_wide(&self) -> bool {
+        if self.big_ints {
+            return true;
+        }
+        let m = &self.modules[self.units[self.fun.unit].module];
+        m.library && matches!(m.name.as_str(), "ipaddress" | "fractions" | "decimal" | "_pydecimal" | "numbers" | "statistics"
+            | "secrets" | "uuid" | "pickle" | "colorsys" | "hashlib")
+    }
+
     pub fn globals_dict(&mut self) -> C<String> {
         let m = self.units[self.fun.unit].module;
         self.names_of(m)
@@ -702,8 +778,9 @@ impl Gen {
             let unit = self.modules[m].unit;
             if self.modules[m].used && m != 0 {
                 let call = if self.units[unit].uses_g { "g" } else { "" };
+                let note = if self.modules[m].as_value { format!("note_module(&value_of_{}(g)?)?;\n", m) } else { String::new() };
                 out.push_str(&format!(
-                    "fn start_{}(g: G) -> R<()> {{\ng.started_{}.set(true);\nf_{}({})?;\nOk(())\n}}\n\n", m, m, self.unit_name(unit), call));
+                    "fn start_{}(g: G) -> R<()> {{\ng.started_{}.set(true);\n{}f_{}({})?;\nOk(())\n}}\n\n", m, m, note, self.unit_name(unit), call));
             }
             if !self.modules[m].as_value {
                 continue;

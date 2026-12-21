@@ -186,6 +186,8 @@ pub struct FileData {
     // How much of a file open for appending is on the disk
     written: Cell<usize>,
     closed: Cell<bool>,
+    // What the program set as its name
+    label: RefCell<Option<V>>,
 }
 
 // A file, and whether it takes and gives bytes
@@ -194,6 +196,13 @@ pub struct File(Rc<FileData>, bool);
 impl Clone for File {
     fn clone(&self) -> File {
         File(self.0.clone(), self.1)
+    }
+}
+
+impl File {
+    pub fn rename(&self, name: V) {
+        let old = self.0.label.borrow_mut().replace(name);
+        drop(old);
     }
 }
 
@@ -234,7 +243,7 @@ fn make(kind: Kind, name: &str, mode: &str, bytes: Vec<u8>, how: (Option<Str>, O
         written: Cell::new(bytes.len()),
         bytes: RefCell::new(bytes),
         dirty: Cell::new(false),
-        closed: Cell::new(false),
+        closed: Cell::new(false), label: RefCell::new(None),
     }), has('b'))
 }
 
@@ -301,6 +310,14 @@ pub fn text_view(file: &V, encoding: Option<&V>, kw: &[Kw]) -> R<V> {
         }
         _ => Err(type_error(&format!("TextIOWrapper() needs a file, not {}", type_name(file)))),
     }
+}
+
+pub fn path_exists(name: &V) -> R<bool> {
+    Ok(fs::symlink_metadata(path_text(name)?.as_str()).is_ok())
+}
+
+pub fn memory_file(binary: bool) -> R<V> {
+    Ok(V::File(make(Kind::Memory, "", if binary { "r+b" } else { "r+" }, Vec::new(), (None, None, Some(Str::new("\n"))))))
 }
 
 pub fn open(name: &V, mode: &str, encoding: Option<Str>, errors: Option<Str>, newline: Option<Str>) -> R<V> {
@@ -779,7 +796,10 @@ impl File {
 
     pub fn data(&self, name: u32) -> Option<V> {
         match name {
-            n::name => Some(V::Str(self.0.name.clone())),
+            n::name => Some(match &*self.0.label.borrow() {
+                Some(v) => v.clone(),
+                None => V::Str(self.0.name.clone()),
+            }),
             n::mode => Some(V::Str(self.0.mode.clone())),
             n::closed => Some(V::Bool(self.0.closed.get())),
             n::encoding if !self.1 => Some(V::Str(match &self.0.encoding {
@@ -796,158 +816,4 @@ impl File {
             },
         }
     }
-}
-
-// Text from bytes, and back
-
-pub fn decode(bytes: &[u8], encoding: &str, errors: &str) -> R<Str> {
-    let kind = encoding.to_lowercase().replace('_', "-");
-    match kind.as_str() {
-        "utf-8" | "utf8" | "u8" | "utf-8-sig" => {
-            let bytes = if kind == "utf-8-sig" && bytes.starts_with(&[0xef, 0xbb, 0xbf]) { &bytes[3..] } else { bytes };
-            if let Ok(s) = std::str::from_utf8(bytes) {
-                return Ok(Str::new(s));
-            }
-            decode_broken(bytes, errors)
-        }
-        "ascii" | "us-ascii" => {
-            let mut out = String::new();
-            let mut i = 0;
-            for b in bytes.iter() {
-                if *b < 128 {
-                    out.push(*b as char);
-                } else if errors == "strict" {
-                    return Err(bad_byte("ascii", *b, i, "ordinal not in range(128)"));
-                } else if errors == "replace" {
-                    out.push('\u{fffd}');
-                }
-                i += 1;
-            }
-            Ok(Str::from(out))
-        }
-        "latin-1" | "latin1" | "iso-8859-1" | "iso8859-1" | "l1" | "cp1252" => Ok(Str::from(bytes.iter().map(|b| *b as char).collect())),
-        "utf-16-le" | "utf-16le" | "utf-16" | "utf-16-be" | "utf-16be" => {
-            let big = kind.ends_with("be") || (kind == "utf-16" && bytes.starts_with(&[0xfe, 0xff]));
-            let mut units = Vec::new();
-            for part in bytes.chunks(2) {
-                if part.len() == 2 {
-                    units.push(if big { (part[0] as u32) << 8 | part[1] as u32 } else { (part[1] as u32) << 8 | part[0] as u32 });
-                }
-            }
-            let mut out = String::new();
-            let mut i = if kind == "utf-16" && !units.is_empty() && units[0] == 0xfeff { 1 } else { 0 };
-            while i < units.len() {
-                let mut code = units[i];
-                if code >= 0xd800 && code < 0xdc00 && i + 1 < units.len() {
-                    code = 0x10000 + ((code - 0xd800) << 10) + (units[i + 1].wrapping_sub(0xdc00) & 0x3ff);
-                    i += 1;
-                }
-                out.push(match char::from_u32(code) {
-                    Some(c) => c,
-                    None => '\u{fffd}',
-                });
-                i += 1;
-            }
-            Ok(Str::from(out))
-        }
-        _ => Err(raise(k::LOOKUP_ERROR, &format!("unknown encoding: {}", encoding))),
-    }
-}
-
-fn bad_byte(encoding: &str, b: u8, at: usize, why: &str) -> Exc {
-    raise(k::UNICODE_DECODE_ERROR, &format!("'{}' codec can't decode byte 0x{:02x} in position {}: {}", encoding, b, at, why))
-}
-
-fn decode_broken(bytes: &[u8], errors: &str) -> R<Str> {
-    let mut out = String::new();
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
-        let len = if b < 0x80 { 1 } else if b >= 0xc2 && b < 0xe0 { 2 } else if b >= 0xe0 && b < 0xf0 { 3 } else if b >= 0xf0 && b < 0xf5 { 4 } else { 0 };
-        let end = if i + len < bytes.len() { i + len } else { bytes.len() };
-        if len > 0 && end - i == len {
-            if let Ok(s) = std::str::from_utf8(&bytes[i..end]) {
-                out.push_str(s);
-                i = end;
-                continue;
-            }
-        }
-        match errors {
-            "strict" => return Err(bad_byte("utf-8", b, i, if len == 0 {
-                "invalid start byte"
-            } else if end - i < len {
-                "unexpected end of data"
-            } else {
-                "invalid continuation byte"
-            })),
-            "replace" => out.push('\u{fffd}'),
-            "backslashreplace" => out.push_str(&format!("\\x{:02x}", b)),
-            _ => {}
-        }
-        i += 1;
-    }
-    Ok(Str::from(out))
-}
-
-pub fn encode(text: &Str, encoding: &str, errors: &str) -> R<Vec<u8>> {
-    let kind = encoding.to_lowercase().replace('_', "-");
-    let most = match kind.as_str() {
-        "utf-8" | "utf8" | "u8" => return Ok(text.as_bytes().to_vec()),
-        "utf-8-sig" => {
-            let mut out = vec![0xef, 0xbb, 0xbf];
-            out.extend_from_slice(text.as_bytes());
-            return Ok(out);
-        }
-        "utf-16-le" | "utf-16le" | "utf-16" | "utf-16-be" | "utf-16be" => {
-            let mut units = Vec::new();
-            if kind == "utf-16" {
-                units.push(0xfeff);
-            }
-            for c in text.as_str().chars() {
-                let code = c as u32;
-                if code >= 0x10000 {
-                    units.push(0xd800 + ((code - 0x10000) >> 10));
-                    units.push(0xdc00 + ((code - 0x10000) & 0x3ff));
-                } else {
-                    units.push(code);
-                }
-            }
-            let mut out = Vec::new();
-            for u in units {
-                if kind.ends_with("be") {
-                    out.push((u >> 8) as u8);
-                    out.push(u as u8);
-                } else {
-                    out.push(u as u8);
-                    out.push((u >> 8) as u8);
-                }
-            }
-            return Ok(out);
-        }
-        "ascii" | "us-ascii" => 128,
-        "latin-1" | "latin1" | "iso-8859-1" | "iso8859-1" | "l1" | "cp1252" => 256,
-        _ => return Err(raise(k::LOOKUP_ERROR, &format!("unknown encoding: {}", encoding))),
-    };
-    let mut out = Vec::new();
-    let mut i = 0;
-    for c in text.as_str().chars() {
-        let code = c as u32;
-        if code < most {
-            out.push(code as u8);
-        } else {
-            match errors {
-                "replace" => out.push(b'?'),
-                "ignore" => {}
-                "xmlcharrefreplace" => out.extend_from_slice(format!("&#{};", code).as_bytes()),
-                "backslashreplace" => out.extend_from_slice(escape_text(Str::of_char(c).as_str()).as_bytes()),
-                _ => {
-                    return Err(raise(k::UNICODE_ENCODE_ERROR, &format!(
-                        "'{}' codec can't encode character '{}' in position {}: ordinal not in range({})", encoding,
-                        escape_text(Str::of_char(c).as_str()), i, most)));
-                }
-            }
-        }
-        i += 1;
-    }
-    Ok(out)
 }

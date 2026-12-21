@@ -102,6 +102,7 @@ pub struct Property {
     pub get: V,
     pub set: V,
     pub del: V,
+    pub doc: RefCell<Option<V>>,
 }
 
 // The objects of the program's own structs

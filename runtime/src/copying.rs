@@ -93,6 +93,33 @@ fn items_of(v: &V) -> (V, V) {
 
 // object.__reduce_ex__
 pub fn reduce_plain(v: &V) -> R<V> {
+    let class = V::Class(class_of(v));
+    let list = |items: Vec<V>| V::Iter(Iter::new(List::of(items).iter()));
+    let whole = |i: i64| V::Int(i);
+    match v {
+        V::Range(r) => return Ok(tuple(vec![class, tuple(vec![whole(r.start), whole(r.stop), whole(r.step)])])),
+        V::Slice(s) => return Ok(tuple(vec![class, tuple(vec![s.0.clone(), s.1.clone(), s.2.clone()])])),
+        V::Dict(d) if d.kind() != k::DICT => {
+            let args = match d.factory() {
+                Some(f) => vec![f],
+                None => Vec::new(),
+            };
+            let pairs = d.pairs().iter().map(|(k, x)| tuple(vec![k.clone(), x.clone()])).collect();
+            return Ok(tuple(vec![class, tuple(args), V::None, V::None, list(pairs)]));
+        }
+        V::Deque(d) => {
+            let args = match d.most {
+                Some(most) => vec![tuple(Vec::new()), whole(most as i64)],
+                None => Vec::new(),
+            };
+            return Ok(tuple(vec![class, tuple(args), V::None, list(d.items.borrow().iter().map(|x| x.clone()).collect())]));
+        }
+        V::Bytes(b) => return Ok(tuple(vec![class, tuple(vec![list(b.iter().map(|x| V::Int(*x as i64)).collect())])])),
+        V::Complex(c) => return Ok(tuple(vec![class, tuple(vec![V::Float(c.0), V::Float(c.1)])])),
+        V::Func(f) => return Ok(V::Str(f.qualname())),
+        V::Bound(b) => return Ok(tuple(vec![builtin("getattr")?, tuple(vec![b.1.clone(), getattr(&b.0, n::__name__)?])])),
+        _ => {}
+    }
     if let V::Inst(i) = v {
         if i.class().is_builtin(k::BASE_EXCEPTION) {
             let args = i.get(n::args).unwrap_or(tuple(Vec::new()));
