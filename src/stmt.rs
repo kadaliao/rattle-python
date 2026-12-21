@@ -446,7 +446,11 @@ impl Gen {
             Ex::Attr(obj, name) => {
                 let mut lets = String::new();
                 let val = if val.quiet && is_still(obj) { val } else { self.settle(val, &mut lets) };
+                let on = obj;
                 let obj = self.expr(obj)?;
+                if obj.ty == Ty::Dyn {
+                    self.note_class_set(on, *name);
+                }
                 self.line("{");
                 if !lets.is_empty() {
                     self.line(&lets);

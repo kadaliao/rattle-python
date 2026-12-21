@@ -13,6 +13,14 @@ use std::rc::Rc;
 // Results: f, i, s, b as above, n nothing and v a value. A capital says that the function can't fail.
 // The parameters `C` say that it is a class of the runtime, and the function is then its number.
 pub const NATIVES: &[(&str, &str, &str, &str)] = &[
+    ("decimal_part", "decimal_part", "s", "v"),
+    ("decimal_getcontext", "decimal_getcontext", "", "V"),
+    ("decimal_setcontext", "decimal_setcontext", "v", "n"),
+    ("fraction_class", "fraction_class", "", "V"),
+    ("stat_sums", "stat_sums", "vb", "v"),
+    ("stat_root", "stat_root", "v", "f"),
+    ("stat_products", "stat_products", "vv", "v"),
+    ("normal_inverse", "normal_inverse", "fff", "F"),
     ("sqrt", "sqrt", "f", "f"),
     ("exp", "exp", "f", "f"),
     ("expm1", "expm1", "f", "f"),

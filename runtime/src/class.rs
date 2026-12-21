@@ -771,12 +771,18 @@ pub struct Instance {
     dict: RefCell<Option<Dict<V, V>>>,
     // The list, dict and so on of an object whose class comes from a builtin one
     base: RefCell<V>,
+    // The hash of the tuple in it, or -1 before anybody has asked for it
+    hash: Cell<i64>,
 }
 
 impl Instance {
+    pub fn kept_hash(&self) -> &Cell<i64> {
+        &self.hash
+    }
+
     pub fn new(class: &Class, base: V) -> Rc<Instance> {
         Rc::new(Instance { class: RefCell::new(class.clone()), attrs: RefCell::new(Names::new()), dict: RefCell::new(None),
-            base: RefCell::new(base) })
+            base: RefCell::new(base), hash: Cell::new(-1) })
     }
 
     pub fn class(&self) -> Class {
@@ -789,6 +795,7 @@ impl Instance {
 
     pub fn set_base(&self, v: V) {
         *self.base.borrow_mut() = v;
+        self.hash.set(-1);
     }
 
     #[inline]
@@ -2062,11 +2069,18 @@ pub fn call_special(v: &V, name: u32, args: &[V]) -> R<Option<V>> {
             if is_deep() {
                 return Err(too_deep());
             }
-            let mut all = Vec::with_capacity(args.len() + 1);
-            all.push(v.clone());
-            all.extend_from_slice(args);
-            if let Some(out) = o.call(name, &all, &[])? {
-                return Ok(Some(out));
+            let out = match args.len() {
+                0 => o.call(name, std::slice::from_ref(v), &[])?,
+                1 => o.call(name, &[v.clone(), args[0].clone()], &[])?,
+                _ => {
+                    let mut all = Vec::with_capacity(args.len() + 1);
+                    all.push(v.clone());
+                    all.extend_from_slice(args);
+                    o.call(name, &all, &[])?
+                }
+            };
+            if out.is_some() {
+                return Ok(out);
             }
             o.class()
         }

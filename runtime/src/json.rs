@@ -976,7 +976,7 @@ impl<'a> Writer<'a> {
             }
         }
         if let V::None = self.default {
-            return Err(type_error(&format!("Object of type {} is not JSON serializable", type_name(v))));
+            return Err(type_error(&format!("Object of type {} is not JSON serializable", class_of(v).name().as_str())));
         }
         self.enter(identity(v))?;
         let made = call(self.default, &[v.clone()], &[])?;

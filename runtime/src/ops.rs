@@ -85,6 +85,9 @@ pub fn mul_v(a: &V, b: &V) -> R<V> {
 #[inline(never)]
 pub fn binary(op: Op, a: &V, b: &V) -> R<V> {
     if is_object(a) || is_object(b) {
+        if let Some(out) = exact_binary(op, a, b)? {
+            return Ok(out);
+        }
         if let Some(out) = object_binary(op, a, b)? {
             return Ok(out);
         }
@@ -548,6 +551,11 @@ pub fn in_place(op: Op, a: &mut V, b: &V) -> R<()> {
 
 #[inline(never)]
 fn in_place_slow(op: Op, a: &V, b: &V) -> R<V> {
+    if let V::Obj(_) = a {
+        if let Some(out) = exact_binary(op, a, b)? {
+            return Ok(out);
+        }
+    }
     match (op, a) {
         (Op::Add, V::List(l)) => {
             l.0.borrow_mut().extend(match b {
@@ -619,6 +627,9 @@ fn in_place_slow(op: Op, a: &V, b: &V) -> R<V> {
         _ => {}
     }
     if is_object(a) || is_object(b) {
+        if let Some(out) = exact_binary(op, a, b)? {
+            return Ok(out);
+        }
         if let Some(out) = object_binary(op, a, b)? {
             return Ok(out);
         }
@@ -636,6 +647,21 @@ pub fn power_mod(a: &V, b: &V, m: &V) -> R<V> {
     }
     if let (Some(x), Some(y), Some(z)) = (small(a), small(b), small(m)) {
         return Ok(V::Int(power_modulo(x, y, z)?));
+    }
+    for (v, name, other) in [(a, n::__pow__, b), (b, n::__rpow__, a)] {
+        if let Some(out) = call_special(v, name, &[other.clone(), m.clone()])? {
+            if !matches!(out, V::NotImplemented) {
+                return Ok(out);
+            }
+        }
+    }
+    let is_int = |v: &V| matches!(plain(v), V::Int(_) | V::Big(_) | V::Bool(_));
+    if [a, b, m].iter().any(|v| matches!(plain(v), V::Float(_))) {
+        return Err(type_error("pow() 3rd argument not allowed unless all arguments are integers"));
+    }
+    if !is_int(a) || !is_int(b) || !is_int(m) {
+        return Err(type_error(&format!(
+            "unsupported operand type(s) for ** or pow(): '{}', '{}', '{}'", type_name(a), type_name(b), type_name(m))));
     }
     let (x, y, z) = (big_of(a)?, big_of(b)?, big_of(m)?);
     if z.is_zero() {
@@ -861,6 +887,9 @@ pub fn eq(a: &V, b: &V) -> R<bool> {
 
 fn eq_slow(a: &V, b: &V) -> R<bool> {
     if is_object(a) || is_object(b) {
+        if let Some(out) = exact_order("==", a, b)? {
+            return Ok(out);
+        }
         // As CPython, which takes an object as equal to itself
         if identity(a) == identity(b) && matches!(a, V::Inst(_) | V::Obj(_)) && !has_special(a, n::__eq__) {
             return Ok(true);
@@ -1006,7 +1035,15 @@ pub fn ne(a: &V, b: &V) -> R<bool> {
         (V::Int(x), V::Int(y)) => Ok(*x != *y),
         (V::Str(x), V::Str(y)) => Ok(!x.same(y)),
         (V::None, V::None) => Ok(false),
-        _ => if is_object(a) || is_object(b) { truth(&rich_eq(a, b, true)?) } else { Ok(!eq_slow(a, b)?) },
+        _ => {
+            if !is_object(a) && !is_object(b) {
+                return Ok(!eq_slow(a, b)?);
+            }
+            match exact_order("!=", a, b)? {
+                Some(out) => Ok(out),
+                None => truth(&rich_eq(a, b, true)?),
+            }
+        }
     }
 }
 
@@ -1022,7 +1059,10 @@ fn holds(op: &str, order: f64) -> bool {
 
 fn compare_slow(op: &str, a: &V, b: &V) -> R<bool> {
     if is_object(a) || is_object(b) {
-        return truth(&rich(op, a, b)?);
+        return match exact_order(op, a, b)? {
+            Some(out) => Ok(out),
+            None => truth(&rich(op, a, b)?),
+        };
     }
     compare_builtin(op, a, b)
 }
@@ -1073,6 +1113,9 @@ pub fn rich(op: &str, a: &V, b: &V) -> R<V> {
             "!=" => !eq(a, b)?,
             _ => compare_builtin(op, a, b)?,
         }));
+    }
+    if let Some(out) = exact_order(op, a, b)? {
+        return Ok(V::Bool(out));
     }
     let (name, back) = match op {
         "==" => return rich_eq(a, b, false),
@@ -1135,6 +1178,14 @@ pub fn hash_v(v: &V) -> R<i64> {
         V::List(_) | V::Dict(_) | V::Set(_) | V::ByteArray(_) | V::Deque(_) => return Err(unhashable(&type_name(v))),
         V::Bound(b) => hash_v(&b.0)? ^ (identity(&b.1) >> 4) as i64,
         V::Inst(_) | V::Obj(_) | V::Class(_) => {
+            if let V::Inst(i) = v {
+                if i.kept_hash().get() != -1 {
+                    return Ok(i.kept_hash().get());
+                }
+            }
+            if let Some(h) = exact_hash(v)? {
+                return Ok(h);
+            }
             if let Some(out) = call_special(v, n::__hash__, &[])? {
                 return match &out {
                     V::Int(i) => Ok(if *i == -1 { -2 } else { *i }),
@@ -1149,7 +1200,13 @@ pub fn hash_v(v: &V) -> R<i64> {
             }
             match plain(v) {
                 V::Inst(_) | V::Obj(_) | V::Class(_) => at(v),
-                base => return hash_v(&base),
+                base => {
+                    let h = hash_v(&base)?;
+                    if let (V::Inst(i), V::Tuple(_)) = (v, &base) {
+                        i.kept_hash().set(h);
+                    }
+                    return Ok(h);
+                }
             }
         }
         _ => at(v),
@@ -1775,6 +1832,10 @@ pub fn show_v(v: &V, out: &mut String) -> R<()> {
     match v {
         V::Str(s) => out.push_str(s.as_str()),
         V::Inst(_) | V::Obj(_) => {
+            if let Some(text) = decimal_text(v) {
+                out.push_str(text.as_str());
+                return Ok(());
+            }
             if let Some(text) = call_special(v, n::__str__, &[])? {
                 return match plain(&text) {
                     V::Str(s) => {

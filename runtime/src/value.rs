@@ -125,6 +125,20 @@ pub trait Object: 'static {
     fn as_array(&self) -> Option<&Array> {
         None
     }
+    // What an object of the module `decimal` is: a number, a context, or the flags or traps of one
+    fn decimal(&self) -> Option<&Dec> {
+        None
+    }
+    fn fraction(&self) -> Option<&Frac> {
+        None
+    }
+    fn context(&self) -> Option<&Ctx> {
+        None
+    }
+    fn signals(&self) -> Option<u32> {
+        None
+    }
+    fn set_signals(&self, _bits: u32) {}
 }
 
 pub trait Typed: Object + Sized {
@@ -147,6 +161,12 @@ pub trait Value: Clone + 'static {
     fn repr(&self, out: &mut String) -> R<()>;
     fn show(&self, out: &mut String) -> R<()> {
         self.repr(out)
+    }
+    // str()
+    fn to_text(&self) -> R<Str> {
+        let mut out = String::new();
+        self.show(&mut out)?;
+        Ok(Str::from(out))
     }
     fn equal(&self, other: &Self) -> R<bool>;
     fn less(&self, other: &Self) -> R<bool>;
@@ -232,6 +252,9 @@ impl Value for V {
     }
     fn show(&self, out: &mut String) -> R<()> {
         show_v(self, out)
+    }
+    fn to_text(&self) -> R<Str> {
+        str_of(self)
     }
     fn equal(&self, other: &V) -> R<bool> {
         eq(self, other)
@@ -647,9 +670,7 @@ pub fn tuple(items: Vec<V>) -> V {
 }
 
 pub fn text<T: Value>(v: &T) -> R<Str> {
-    let mut out = String::new();
-    v.show(&mut out)?;
-    Ok(Str::from(out))
+    v.to_text()
 }
 
 pub fn repr<T: Value>(v: &T) -> R<Str> {
@@ -658,11 +679,21 @@ pub fn repr<T: Value>(v: &T) -> R<Str> {
     Ok(Str::from(out))
 }
 
+fn shown(v: &V) -> R<Str> {
+    let mut out = String::new();
+    show_v(v, &mut out)?;
+    Ok(Str::from(out))
+}
+
 // str() of a value, which is the string itself for one
 pub fn str_of(v: &V) -> R<Str> {
     match v {
         V::Str(s) => Ok(s.clone()),
-        _ => text(v),
+        V::Obj(_) => match decimal_text(v) {
+            Some(s) => Ok(s),
+            None => shown(v),
+        },
+        _ => shown(v),
     }
 }
 

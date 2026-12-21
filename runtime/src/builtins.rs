@@ -475,7 +475,10 @@ pub fn b_bin(args: &[V], _kw: &[Kw]) -> R<V> {
 
 pub fn b_format(args: &[V], _kw: &[Kw]) -> R<V> {
     let spec = match args.get(1) {
-        Some(v) => str_of(v)?,
+        Some(v) => match plain(v) {
+            V::Str(s) => s,
+            _ => return Err(type_error(&format!("format() argument 2 must be str, not {}", type_name(v)))),
+        },
         None => Str::new(""),
     };
     Ok(V::Str(format_v(arg("format", args, 0)?, spec.as_str())?))

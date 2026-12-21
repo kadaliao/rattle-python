@@ -117,6 +117,7 @@ impl Gen {
     pub fn note_any_attr(&mut self) {
         let module = self.units[self.fun.unit].module;
         if !self.any_attr && !self.modules[module].library {
+            if std::env::var("WHY").is_ok() { eprintln!("any_attr line {} of {}", self.line, self.modules[module].name); }
             self.any_attr = true;
             self.change("an attribute by any name");
         }
@@ -127,6 +128,7 @@ impl Gen {
         if !self.any_set {
             self.any_set = true;
             self.any_attr = true;
+            if std::env::var("WHY").is_ok() { eprintln!("any_set line {} of {}", self.line, self.modules[self.units[self.fun.unit].module].name); }
             self.change("a write to an attribute by any name");
         }
     }
@@ -753,7 +755,40 @@ impl Gen {
     // Whether code that has the class only as a value may put another method in it
     pub fn may_be_patched(&self, c: usize) -> bool {
         let info = &self.classes[c];
-        info.fixed && (self.any_set || self.dyn_sets.iter().any(|(n, _)| info.members.iter().any(|(m, _)| *m == *n)))
+        info.fixed && (self.any_class_set || self.class_sets.iter().any(|n| info.members.iter().any(|(m, _)| *m == *n)))
+    }
+
+    // Whether what an attribute is set on may be a class, as far as its name tells
+    pub fn may_be_class(&self, e: &Expr) -> bool {
+        let m = &self.modules[self.units[self.fun.unit].module];
+        if m.library && !matches!(m.name.as_str(), "unittest.mock" | "dataclasses") {
+            return false;
+        }
+        match &e.k {
+            Ex::Name(n) => !n.is("self") && !only_made(&self.units[self.fun.unit].def.body, *n),
+            _ => true,
+        }
+    }
+
+    // Whether a variable of the function only ever holds new objects of classes that aren't structs
+    pub fn holds_made(&self, name: Sym) -> bool {
+        let unit = &self.units[self.fun.unit];
+        if !only_made(&unit.def.body, name) || !unit.names.contains_key(&name) || unit.params.contains(&unit.names[&name]) {
+            return false;
+        }
+        let mut found = Vec::new();
+        makers(&unit.def.body, name, &mut found);
+        found.iter().all(|n| match self.lookup(*n) {
+            Some(v) => self.vars[v].sets < 2 && self.classes.iter().any(|c| c.name == *n && !c.fixed && c.unit == self.vars[v].unit),
+            None => false,
+        })
+    }
+
+    pub fn note_class_set(&mut self, e: &Expr, name: Sym) {
+        if self.may_be_class(e) && !self.class_sets.contains(&name) {
+            self.class_sets.push(name);
+            self.change("a write to an attribute of a class");
+        }
     }
 
     pub fn class_value(&mut self, c: usize) -> C<Val> {
@@ -791,7 +826,9 @@ impl Gen {
                 Ok(own(self.wrap(&lets, &out.code), out.ty))
             }
             Ty::Dyn | Ty::Bot | Ty::Opt(_) | Ty::Num | Ty::Iter(_) => {
-                if !self.only_compared && !self.any_class {
+                // The library only asks classes for their names and the like, and doesn't call them.
+                let library = self.modules[self.units[self.fun.unit].module].library;
+                if !self.only_compared && !self.any_class && !library {
                     self.any_class = true;
                     self.change("the class of a dynamic value");
                 }
@@ -1180,6 +1217,15 @@ impl Gen {
             }
             if !escapes && !as_value {
                 continue;
+            }
+            if std::env::var("WHY").is_ok() {
+                let i_ = &self.classes[i];
+                for (n, m) in i_.members.iter() {
+                    if self.is_listed(i, *n, m) {
+                        eprintln!("free {}.{} as_value {} any_attr {} any_set {} gets {} calls {}", i_.qual, n.text(), as_value, self.any_attr, self.any_set,
+                            self.dyn_gets.contains(n), self.dyn_calls.iter().any(|(k, _)| k == n));
+                    }
+                }
             }
             for (name, m) in self.classes[i].members.clone() {
                 let listed = self.is_listed(i, name, &m);
@@ -1662,5 +1708,72 @@ pub fn type_text(e: &Expr) -> String {
             Some(t) => t,
             None => "object".to_string(),
         },
+    }
+}
+
+// Whether all that the statements put in a variable are objects that they make with a plain call of a class
+fn only_made(body: &Vec<Stmt>, name: Sym) -> bool {
+    let mut found = false;
+    made_in(body, name, &mut found) && found
+}
+
+fn made_in(body: &Vec<Stmt>, name: Sym, found: &mut bool) -> bool {
+    let is = |t: &Expr| matches!(&t.k, Ex::Name(n) if *n == name);
+    for s in body.iter() {
+        let good = match &s.k {
+            St::Assign(targets, value) => {
+                if targets.iter().any(|t| is(t)) {
+                    *found = true;
+                    // Classes have names like this one.
+                    matches!(&value.k, Ex::Call(f, _) if match &f.k {
+                        Ex::Name(n) | Ex::Attr(_, n) => n.text().starts_with(|c: char| c.is_ascii_uppercase()),
+                        _ => false,
+                    })
+                } else {
+                    true
+                }
+            }
+            St::If(_, a, b) | St::While(_, a, b) => made_in(a, name, found) && made_in(b, name, found),
+            St::For(t, _, a, b, _) => !is(t) && made_in(a, name, found) && made_in(b, name, found),
+            St::With(items, a, _) => !items.iter().any(|(_, t)| matches!(t, Some(t) if is(t))) && made_in(a, name, found),
+            St::Try(a, handlers, b, c) => made_in(a, name, found) && handlers.iter().all(|h| made_in(&h.body, name, found))
+                && made_in(b, name, found) && made_in(c, name, found),
+            _ => true,
+        };
+        if !good {
+            return false;
+        }
+    }
+    true
+}
+
+// The names of what makes the objects that a variable holds
+fn makers(body: &Vec<Stmt>, name: Sym, found: &mut Vec<Sym>) {
+    for s in body.iter() {
+        match &s.k {
+            St::Assign(targets, value) if targets.iter().any(|t| matches!(&t.k, Ex::Name(n) if *n == name)) => {
+                found.push(match &value.k {
+                    Ex::Call(f, _) => match &f.k {
+                        Ex::Name(n) => *n,
+                        _ => sym(""),
+                    },
+                    _ => sym(""),
+                });
+            }
+            St::If(_, a, b) | St::While(_, a, b) | St::For(_, _, a, b, _) => {
+                makers(a, name, found);
+                makers(b, name, found);
+            }
+            St::With(_, a, _) => makers(a, name, found),
+            St::Try(a, handlers, b, c) => {
+                makers(a, name, found);
+                for h in handlers.iter() {
+                    makers(&h.body, name, found);
+                }
+                makers(b, name, found);
+                makers(c, name, found);
+            }
+            _ => {}
+        }
     }
 }

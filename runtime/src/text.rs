@@ -17,6 +17,60 @@ pub enum Str {
 
 const SHORT: usize = 22;
 
+// Text that is put together from ASCII or other UTF-8 parts, and that needs no memory of its own while it is short
+pub struct Builder {
+    bytes: [u8; SHORT],
+    len: usize,
+    long: Vec<u8>,
+}
+
+impl Builder {
+    #[inline]
+    pub fn new() -> Builder {
+        Builder { bytes: [0; SHORT], len: 0, long: Vec::new() }
+    }
+
+    #[inline]
+    pub fn add(&mut self, part: &[u8]) {
+        let end = self.len + part.len();
+        if end > SHORT {
+            return self.add_long(part);
+        }
+        self.bytes[self.len..end].copy_from_slice(part);
+        self.len = end;
+    }
+
+    // From the first part on that doesn't fit, `len` is over the limit.
+    #[inline(never)]
+    fn add_long(&mut self, part: &[u8]) {
+        if self.len <= SHORT {
+            self.long.reserve(2 * SHORT + part.len());
+            self.long.extend_from_slice(&self.bytes[..self.len]);
+            self.len = SHORT + 1;
+        }
+        self.long.extend_from_slice(part);
+    }
+
+    pub fn fill(&mut self, c: char, count: usize) {
+        let mut code = [0; 4];
+        let part = c.encode_utf8(&mut code).as_bytes();
+        for _ in 0..count {
+            self.add(part);
+        }
+    }
+
+    #[inline]
+    pub fn end(self) -> Str {
+        if self.len <= SHORT {
+            return Str::Short(self.len as u8, self.bytes);
+        }
+        match String::from_utf8(self.long) {
+            Ok(s) => Str::from(s),
+            Err(_) => Str::new(""),
+        }
+    }
+}
+
 pub fn first_char(s: &str) -> char {
     match s.chars().next() {
         Some(c) => c,

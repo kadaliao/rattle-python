@@ -125,6 +125,11 @@ pub struct Gen {
     pub dyn_gets: Vec<Sym>,
     pub dyn_sets: Vec<(Sym, Ty)>,
     pub dyn_calls: Vec<(Sym, Option<Vec<Ty>>)>,
+    // Whether the next dynamic call goes to a method of super(), which no class with structs has
+    pub above: bool,
+    // The attributes that may be set on classes that only the runtime knows, and whether that is any attribute
+    pub class_sets: Vec<Sym>,
+    pub any_class_set: bool,
     pub any_attr: bool,
     // Whether the program writes attributes whose names only turn up when it runs
     pub any_set: bool,
@@ -281,6 +286,9 @@ impl Gen {
             dyn_gets: Vec::new(),
             dyn_sets: Vec::new(),
             dyn_calls: Vec::new(),
+            above: false,
+            class_sets: Vec::new(),
+            any_class_set: false,
             any_attr: false,
             any_set: false,
             module_sets: Vec::new(),

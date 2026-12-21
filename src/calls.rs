@@ -546,11 +546,16 @@ impl Gen {
             return Ok(out);
         }
         let args = self.args(args)?;
+        let above = v.ty == Ty::Dyn && matches!(&obj.k, Ex::Call(f, _) if crate::scope::is_name(f, "super")) && self.lookup(sym("super")).is_none();
         if args.lets.is_empty() {
-            return self.method_val(v, name, &args);
+            self.above = above;
+            let out = self.method_val(v, name, &args);
+            self.above = false;
+            return out;
         }
         let mut lets = String::new();
         let v = self.settle(v, &mut lets);
+        self.above = above;
         let out = self.method_val(v, name, &args)?;
         Ok(if lets.is_empty() { out } else { own(self.wrap(&lets, &self.owned(&out)), out.ty.clone()) })
     }
@@ -858,7 +863,9 @@ impl Gen {
         if self.is_open(&v) {
             return Ok(v);
         }
-        if args.odd || !args.kw.is_empty() {
+        let library = self.modules[self.units[self.fun.unit].module].library;
+        if std::mem::replace(&mut self.above, false) || library && name.is("__init__") {
+        } else if args.odd || !args.kw.is_empty() {
             self.note_call(name, None);
         } else {
             let tys: Vec<Ty> = args.pos.iter().map(|x| x.ty.clone()).collect();
@@ -1621,6 +1628,9 @@ impl Gen {
                     }
                     if name == "setattr" {
                         let x = self.expr(&args[2].value)?;
+                        if v.ty == Ty::Dyn {
+                            self.note_class_set(&args[0].value, attr);
+                        }
                         let code = self.capture(&mut |g: &mut Gen| g.set_attr(v.clone(), attr, x.clone()))?;
                         return Ok(own(format!("({{ {} }})", code), Ty::None));
                     }
@@ -1630,8 +1640,14 @@ impl Gen {
                     if let Ty::Inst(c) = &v.ty {
                         return self.make_dynamic(*c);
                     }
-                    if !self.is_open(&v) {
+                    // The objects of a class that isn't a struct can take it without a change elsewhere.
+                    let known = matches!(&args[0].value.k, Ex::Name(n) if self.holds_made(*n));
+                    if !self.is_open(&v) && !known {
                         self.note_any_set();
+                        if self.may_be_class(&args[0].value) && !self.any_class_set {
+                            self.any_class_set = true;
+                            self.change("a write to a class");
+                        }
                     }
                 } else {
                     self.note_any_attr();

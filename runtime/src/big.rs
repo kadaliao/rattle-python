@@ -240,7 +240,124 @@ fn divmod_digits(a: &[u32], b: &[u32]) -> (Vec<u32>, Vec<u32>) {
     (q, shr_digits(&a, shift))
 }
 
+// The greatest common divisor by Lehmer's method: the first 62 bits of both numbers tell many steps of
+// Euclid's algorithm at once.
+fn gcd_digits(a: Vec<u32>, b: Vec<u32>) -> Vec<u32> {
+    let (mut a, mut b) = if compare_digits(&a, &b) == Ordering::Less { (b, a) } else { (a, b) };
+    while a.len() > 2 {
+        if b.is_empty() {
+            return a;
+        }
+        let shift = 32 * a.len() - 62 - a[a.len() - 1].leading_zeros() as usize;
+        let (mut x, mut y) = (bits_from(&a, shift) as i64, bits_from(&b, shift) as i64);
+        // The numbers after the steps are p * a - q * b and s * b - r * a, or the opposite if `odd`.
+        let (mut p, mut q, mut r, mut s) = (1i64, 0i64, 0i64, 1i64);
+        let mut odd = false;
+        while y != r {
+            let times = (x + (p - 1)) / (y - r);
+            let next = q + times * s;
+            let rest = x - times * y;
+            if next > rest {
+                break;
+            }
+            (x, y) = (y, rest);
+            (p, q, r, s) = (s, r, next, p + times * r);
+            odd = !odd;
+        }
+        if r == 0 {
+            let rest = divmod_digits(&a, &b).1;
+            a = b;
+            b = rest;
+            continue;
+        }
+        let (next_a, next_b) = if odd {
+            (combine(&b, p, &a, q), combine(&a, s, &b, r))
+        } else {
+            (combine(&a, p, &b, q), combine(&b, s, &a, r))
+        };
+        a = next_a;
+        b = next_b;
+    }
+    let size = |d: &[u32]| d.iter().rev().fold(0u64, |acc, x| acc << 32 | *x as u64);
+    Big::from_u64(gcd_64(size(&a), size(&b)), false).digits
+}
+
+// The 62 bits from a place on
+fn bits_from(a: &[u32], shift: usize) -> u64 {
+    let (at, by) = (shift / 32, shift % 32);
+    let mut out = 0u128;
+    for i in 0..3 {
+        if let Some(d) = a.get(at + i) {
+            out |= (*d as u128) << (32 * i);
+        }
+    }
+    (out >> by) as u64 & ((1 << 62) - 1)
+}
+
+// a * x - b * y, which isn't negative
+fn combine(a: &[u32], x: i64, b: &[u32], y: i64) -> Vec<u32> {
+    let len = a.len().max(b.len());
+    let mut out = Vec::with_capacity(len);
+    let mut carry = 0i128;
+    for i in 0..len {
+        let (d, e) = (a.get(i).copied().unwrap_or(0), b.get(i).copied().unwrap_or(0));
+        carry += d as i128 * x as i128 - e as i128 * y as i128;
+        out.push(carry as u32);
+        carry >>= 32;
+    }
+    trim(&mut out);
+    out
+}
+
 impl Big {
+    pub fn gcd(&self, other: &Big) -> Big {
+        Big::make(false, gcd_digits(self.digits.clone(), other.digits.clone()))
+    }
+
+    pub fn scaled(&self, by: i64) -> Big {
+        let size = by.unsigned_abs() as u128;
+        let mut out = Vec::with_capacity(self.digits.len() + 2);
+        let mut carry = 0u128;
+        for d in self.digits.iter() {
+            carry += *d as u128 * size;
+            out.push(carry as u32);
+            carry >>= 32;
+        }
+        out.push(carry as u32);
+        out.push((carry >> 32) as u32);
+        trim(&mut out);
+        Big::make(self.negative != (by < 0), out)
+    }
+
+    // What is left when the size is divided by a number, which isn't zero
+    pub fn rest_of(&self, by: u64) -> u64 {
+        if by >> 32 == 0 {
+            return self.digits.iter().rev().fold(0, |rest, d| (rest << 32 | *d as u64) % by);
+        }
+        self.digits.iter().rev().fold(0, |rest, d| (((rest as u128) << 32 | *d as u128) % by as u128) as u64)
+    }
+
+    // Divides by a positive number, of which this is a multiple.
+    pub fn shrunk(&self, by: i64) -> Big {
+        let by = by.unsigned_abs();
+        let mut out = self.digits.clone();
+        let mut rest = 0u64;
+        for d in out.iter_mut().rev() {
+            if by >> 32 == 0 {
+                let part = rest << 32 | *d as u64;
+                *d = (part / by) as u32;
+                rest = part % by;
+            } else {
+                let part = (rest as u128) << 32 | *d as u128;
+                let q = (part / by as u128) as u32;
+                rest = (part - q as u128 * by as u128) as u64;
+                *d = q;
+            }
+        }
+        trim(&mut out);
+        Big::make(self.negative, out)
+    }
+
     pub fn from_i64(v: i64) -> Big {
         let size = v.unsigned_abs();
         let mut digits = vec![size as u32, (size >> 32) as u32];
@@ -252,6 +369,27 @@ impl Big {
         let mut digits = vec![size as u32, (size >> 32) as u32];
         trim(&mut digits);
         Big { negative, digits }
+    }
+
+    pub fn from_i128(v: i128) -> Big {
+        let size = v.unsigned_abs();
+        let mut digits = vec![size as u32, (size >> 32) as u32, (size >> 64) as u32, (size >> 96) as u32];
+        trim(&mut digits);
+        Big { negative: v < 0, digits }
+    }
+
+    // From the digits in base 2^32, the lowest first
+    pub fn from_digits(negative: bool, digits: Vec<u32>) -> Big {
+        let mut digits = digits;
+        trim(&mut digits);
+        Big::make(negative, digits)
+    }
+
+    pub fn trailing_zeros(&self) -> usize {
+        match self.digits.iter().position(|d| *d != 0) {
+            Some(i) => 32 * i + self.digits[i].trailing_zeros() as usize,
+            None => 0,
+        }
     }
 
     fn make(negative: bool, digits: Vec<u32>) -> Big {

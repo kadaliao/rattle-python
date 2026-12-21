@@ -228,6 +228,9 @@ pub fn fsum<I: Steps<Item = f64>>(items: I) -> R<f64> {
             x = hi;
             i += 1;
         }
+        if !is_finite(x) {
+            return Err(raise(k::OVERFLOW_ERROR, "intermediate overflow in fsum"));
+        }
         partials.truncate(n);
         partials.push(x);
     }

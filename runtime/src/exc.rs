@@ -80,6 +80,7 @@ pub mod k {
     pub const DICT_KEYS: u32 = 27;
     pub const BASE_EXCEPTION: u32 = 30;
     pub const EXCEPTION: u32 = 31;
+    pub const ARITHMETIC_ERROR: u32 = 32;
     pub const ASSERTION_ERROR: u32 = 33;
     pub const ATTRIBUTE_ERROR: u32 = 34;
     pub const EOF_ERROR: u32 = 36;

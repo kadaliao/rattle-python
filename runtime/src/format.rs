@@ -429,6 +429,9 @@ pub fn format_v(v: &V, spec: &str) -> R<Str> {
             Ok(Str::from(format!("{}{}{}j", re.as_str(), sign, im.as_str())))
         }
         V::Inst(_) | V::Obj(_) | V::Class(_) => {
+            if let Some(out) = decimal_format(v, spec) {
+                return out;
+            }
             if let Some(out) = call_special(v, n::__format__, &[V::Str(Str::new(spec))])? {
                 return match out {
                     V::Str(s) => Ok(s),

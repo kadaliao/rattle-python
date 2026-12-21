@@ -1,6 +1,6 @@
 // Written by scripts/library.py: the modules that come with the compiler.
 
-pub const LIBRARY: [(&str, &str); 128] = [
+pub const LIBRARY: [(&str, &str); 132] = [
     ("__future__", include_str!("../lib/__future__.py")),
     ("_collections_abc", include_str!("../lib/cpython/_collections_abc.py")),
     ("_compat_pickle", include_str!("../lib/cpython/_compat_pickle.py")),
@@ -39,12 +39,14 @@ pub const LIBRARY: [(&str, &str); 128] = [
     ("csv", include_str!("../lib/cpython/csv.py")),
     ("dataclasses", include_str!("../lib/dataclasses.py")),
     ("datetime", include_str!("../lib/datetime.py")),
+    ("decimal", include_str!("../lib/decimal.py")),
     ("difflib", include_str!("../lib/cpython/difflib.py")),
     ("enum", include_str!("../lib/cpython/enum.py")),
     ("errno", include_str!("../lib/errno.py")),
     ("filecmp", include_str!("../lib/cpython/filecmp.py")),
     ("fileinput", include_str!("../lib/cpython/fileinput.py")),
     ("fnmatch", include_str!("../lib/cpython/fnmatch.py")),
+    ("fractions", include_str!("../lib/fractions.py")),
     ("functools", include_str!("../lib/functools.py")),
     ("gc", include_str!("../lib/gc.py")),
     ("genericpath", include_str!("../lib/cpython/genericpath.py")),
@@ -74,6 +76,7 @@ pub const LIBRARY: [(&str, &str); 128] = [
     ("math", include_str!("../lib/math.py")),
     ("mimetypes", include_str!("../lib/cpython/mimetypes.py")),
     ("ntpath", include_str!("../lib/cpython/ntpath.py")),
+    ("numbers", include_str!("../lib/numbers.py")),
     ("operator", include_str!("../lib/operator.py")),
     ("optparse", include_str!("../lib/cpython/optparse.py")),
     ("os", include_str!("../lib/os.py")),
@@ -97,6 +100,7 @@ pub const LIBRARY: [(&str, &str); 128] = [
     ("shutil", include_str!("../lib/shutil.py")),
     ("signal", include_str!("../lib/signal.py")),
     ("stat", include_str!("../lib/cpython/stat.py")),
+    ("statistics", include_str!("../lib/statistics.py")),
     ("string", include_str!("../lib/cpython/string.py")),
     ("struct", include_str!("../lib/struct.py")),
     ("sys", include_str!("../lib/sys.py")),
