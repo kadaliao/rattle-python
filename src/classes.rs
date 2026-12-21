@@ -1277,6 +1277,10 @@ impl Gen {
             let is_var = self.classes[i].members.iter().any(|(m, x)| *m == n && matches!(x, Member::Var(_)));
             if let (Some(x), true) = (names.get(&n), is_var) {
                 let val = self.expr(v)?;
+                if val.ty == Ty::Dyn && self.has_descriptors() {
+                    // It may have __get__ or __set__, which a struct doesn't ask.
+                    return self.make_dynamic(i);
+                }
                 self.set_var(*x, &val)?;
             }
         }
@@ -1292,6 +1296,12 @@ impl Gen {
             self.write_class_value(i, def)?;
         }
         self.set_name(def.name, quiet("()".to_string(), Ty::Class(i)), false)
+    }
+
+    // Whether the program uses a class whose objects have a say in how they are read as attributes
+    fn has_descriptors(&self) -> bool {
+        self.classes.iter().any(|c| !c.fixed && (!self.modules[c.module].library || self.vars[c.value].wanted)
+            && c.def.body.iter().any(|s| matches!(&s.k, St::Def(d) if d.name.is("__get__") || d.name.is("__set__") || d.name.is("__set_name__"))))
     }
 
     // Whether the running program may look the member up by its name

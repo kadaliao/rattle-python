@@ -47,10 +47,16 @@ impl Gen {
         let mut out = plain_args(Vec::new());
         let odd = args.iter().any(|a| matches!(a.kind, ArgKind::Star | ArgKind::DStar));
         let mut kinds = Vec::new();
+        let mut vals = Vec::new();
         for a in args.iter() {
-            let v = self.expr(&a.value)?;
-            // A keyword may have another place than its parameter, so what has effects or may fail runs first.
-            let v = if odd || args.iter().any(|a| matches!(a.kind, ArgKind::Kw(_))) && !(if args.len() > 1 { is_idle(&v) } else { v.quiet }) {
+            vals.push(self.expr(&a.value)?);
+        }
+        // A keyword may have another place than its parameter, so what has effects or may fail runs first.
+        // So it does if a value would be left out, as its type says all.
+        let first = args.iter().any(|a| matches!(a.kind, ArgKind::Kw(_)))
+            || vals.iter().any(|v| (is_single(&v.ty) || v.ty == Ty::Bot) && !is_idle(v));
+        for (a, v) in args.iter().zip(vals.into_iter()) {
+            let v = if odd || first && !(if args.len() > 1 { is_idle(&v) } else { v.quiet && v.ty != Ty::Bot }) {
                 let mut lets = String::new();
                 let v = if odd { self.settle(v, &mut lets) } else { self.settle_all(v, &mut lets) };
                 out.lets.push_str(&lets);
@@ -588,7 +594,13 @@ impl Gen {
             }
         }
         let args = Args { direct, ..self.args(args)? };
-        self.call_val(f, &args)
+        if args.lets.is_empty() || is_idle(&f) {
+            return self.call_val(f, &args);
+        }
+        let mut lets = String::new();
+        let f = self.settle_all(f, &mut lets);
+        let out = self.call_val(f, &args)?;
+        Ok(self.after(&lets, &out))
     }
 
     // The first parameter of the method around, and the class of that method
@@ -671,7 +683,7 @@ impl Gen {
             return out;
         }
         let mut lets = String::new();
-        let v = self.settle(v, &mut lets);
+        let v = self.settle_all(v, &mut lets);
         self.above = above;
         let out = self.method_val(v, name, &args)?;
         Ok(if lets.is_empty() { out } else { own(self.wrap(&lets, &self.owned(&out)), out.ty.clone()) })
