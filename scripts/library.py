@@ -3,8 +3,8 @@
 
 usage: library.py [CPYTHON_LIB_DIR]
 
-With a folder, copies the modules named here to lib/cpython, with the changes that they need. Always writes
-src/library.rs, which puts all modules of lib/ and lib/cpython/ into the compiler."""
+With a folder, copies the modules named here to src/lib/cpython, with the changes that they need. Always writes
+src/library.rs, which puts all modules of src/lib/ and src/lib/cpython/ into the compiler."""
 import pathlib
 import sys
 
@@ -150,7 +150,7 @@ TAKEN = {
 }
 
 def take(folder):
-    out = ROOT / "lib/cpython"
+    out = ROOT / "src/lib/cpython"
     out.mkdir(exist_ok=True)
     for name, changes in TAKEN.items():
         path = name.replace(".", "/")
@@ -173,8 +173,8 @@ def take(folder):
 def write_list():
     found = {}
     for folder in ("lib/cpython", "lib"):
-        for path in (ROOT / folder).glob("*.py"):
-            found[path.stem] = f"../{folder}/{path.name}"
+        for path in (ROOT / "src" / folder).glob("*.py"):
+            found[path.stem] = f"{folder}/{path.name}"
     lines = ["// Written by scripts/library.py: the modules that come with the compiler.", "",
              f"pub const LIBRARY: [(&str, &str); {len(found)}] = ["]
     lines += [f'    ("{name}", include_str!("{path}")),' for name, path in sorted(found.items())]

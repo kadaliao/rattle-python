@@ -14,7 +14,18 @@ thread_local! {
     // What the program put in sys.stdout
     static STDOUT: Cell<Option<&'static V>> = const { Cell::new(None) };
     // Files that still have something to write
-    static OPEN: RefCell<Vec<File>> = const { RefCell::new(Vec::new()) };
+    static OPEN: Cell<Option<&'static RefCell<Vec<File>>>> = const { Cell::new(None) };
+}
+
+fn open_files() -> &'static RefCell<Vec<File>> {
+    OPEN.with(|slot| match slot.get() {
+        Some(all) => all,
+        None => {
+            let all: &'static RefCell<Vec<File>> = Box::leak(Box::new(RefCell::new(Vec::new())));
+            slot.set(Some(all));
+            all
+        }
+    })
 }
 
 // Runs the program on a thread with a large stack, for deep recursion.
@@ -55,7 +66,7 @@ thread_local! {
 }
 
 pub fn at_end(last: Box<dyn Fn() -> Vec<V>>) {
-    AT_END.with(|slot| slot.set(Some(Box::leak(last))));
+    AT_END.with(|slot| slot.set(Some(Box::leak(Box::new(last)))));
 }
 
 // The list of the functions to call at the end
@@ -130,7 +141,7 @@ pub fn flush_output() {
 
 fn finish_output() {
     flush_output();
-    let open = OPEN.with(|o| o.replace(Vec::new()));
+    let open = open_files().replace(Vec::new());
     for f in open.iter() {
         if f.flush().is_err() {
             eprintln!("cannot write {}", f.0.name.as_str());
@@ -624,7 +635,7 @@ impl File {
                 self.0.at.set(at + bytes.len());
                 if matches!(self.0.kind, Kind::Disk) && !self.0.dirty.get() {
                     self.0.dirty.set(true);
-                    OPEN.with(|o| o.borrow_mut().push(self.clone()));
+                    open_files().borrow_mut().push(self.clone());
                 }
             }
         }
@@ -659,7 +670,7 @@ impl File {
                 } else {
                     fs::write(name, part)
                 };
-                OPEN.with(|o| o.borrow_mut().retain(|f| f.address() != self.address()));
+                open_files().borrow_mut().retain(|f| f.address() != self.address());
                 if let Err(e) = done {
                     return Err(os_error(&e, name));
                 }

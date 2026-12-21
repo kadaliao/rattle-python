@@ -15,7 +15,7 @@ struct Interned {
 type Table2 = Dict<Str, i64>;
 
 thread_local! {
-    static INTERNED: RefCell<Option<Interned>> = const { RefCell::new(None) };
+    static INTERNED: Cell<Option<&'static RefCell<Interned>>> = const { Cell::new(None) };
     static BUILTINS: Cell<Option<&'static Vec<Class>>> = const { Cell::new(None) };
     static VERSION: Cell<u32> = const { Cell::new(1) };
     static NEXT_CLASS: Cell<u32> = const { Cell::new(1000) };
@@ -23,11 +23,14 @@ thread_local! {
     static CLASSES: Cell<Option<&'static Dict<V, V>>> = const { Cell::new(None) };
     static MODULES: Cell<Option<&'static V>> = const { Cell::new(None) };
     // Starts the modules that the program may import by name
-    static IMPORTER: Cell<Option<fn(&str) -> R<Option<V>>>> = const { Cell::new(None) };
+    static IMPORTER: Cell<Option<Importer>> = const { Cell::new(None) };
 }
 
+#[derive(Clone, Copy)]
+struct Importer(fn(&str) -> R<Option<V>>);
+
 pub fn set_importer(f: fn(&str) -> R<Option<V>>) {
-    IMPORTER.with(|slot| slot.set(Some(f)));
+    IMPORTER.with(|slot| slot.set(Some(Importer(f))));
 }
 
 // importlib.import_module(name)
@@ -38,7 +41,7 @@ pub fn import_by_name(name: &V) -> R<V> {
         }
     }
     let text = str_of(name)?;
-    if let Some(f) = IMPORTER.with(|slot| slot.get()) {
+    if let Some(Importer(f)) = IMPORTER.with(|slot| slot.get()) {
         if let Some(m) = f(text.as_str())? {
             return Ok(m);
         }
@@ -126,16 +129,14 @@ pub fn note_module(m: &V) -> R<()> {
 
 // Registers the names that the program uses, after those of the runtime.
 pub fn start_names(names: &[&str]) {
-    INTERNED.with(|slot| {
-        let mut table = Interned { texts: Vec::new(), numbers: Dict::new() };
-        for name in NAME_TEXTS.iter() {
-            table.add(Str::new(name));
-        }
-        for name in names.iter() {
-            table.add(Str::new(name));
-        }
-        *slot.borrow_mut() = Some(table);
-    });
+    let mut table = Interned { texts: Vec::new(), numbers: Dict::new() };
+    for name in NAME_TEXTS.iter() {
+        table.add(Str::new(name));
+    }
+    for name in names.iter() {
+        table.add(Str::new(name));
+    }
+    INTERNED.with(|slot| slot.set(Some(Box::leak(Box::new(RefCell::new(table))))));
 }
 
 impl Interned {
@@ -154,23 +155,26 @@ pub fn intern(name: &str) -> u32 {
 }
 
 pub fn intern_str(name: &Str) -> u32 {
-    INTERNED.with(|slot| match &mut *slot.borrow_mut() {
-        Some(table) => match table.numbers.find(name) {
-            Ok(Some(i)) => i as u32,
-            _ => table.add(name.clone()),
-        },
+    match INTERNED.with(|slot| slot.get()) {
+        Some(table) => {
+            let mut table = table.borrow_mut();
+            match table.numbers.find(name) {
+                Ok(Some(i)) => i as u32,
+                _ => table.add(name.clone()),
+            }
+        }
         None => 0,
-    })
+    }
 }
 
 pub fn name_text(name: u32) -> Str {
-    INTERNED.with(|slot| match &*slot.borrow() {
-        Some(table) => match table.texts.get(name as usize) {
+    match INTERNED.with(|slot| slot.get()) {
+        Some(table) => match table.borrow().texts.get(name as usize) {
             Some(s) => s.clone(),
             None => Str::new("?"),
         },
         None => Str::new("?"),
-    })
+    }
 }
 
 // Attributes by name, in the order they came in

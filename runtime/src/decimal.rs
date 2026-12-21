@@ -43,6 +43,7 @@ pub const R_HALF_EVEN: u8 = 6;
 pub const R_05UP: u8 = 7;
 
 pub const MOST_PREC: i64 = 999_999_999_999_999_999;
+pub const LEAST_EXP: i64 = -999_999_999_999_999_999;
 
 // What a context says about results
 #[derive(Clone, Copy)]
@@ -55,7 +56,7 @@ pub struct Par {
 }
 
 // The largest context, for exact results
-pub const WIDEST: Par = Par { prec: MOST_PREC, emin: -MOST_PREC, emax: MOST_PREC, round: R_HALF_EVEN, clamp: false };
+pub const WIDEST: Par = Par { prec: MOST_PREC, emin: LEAST_EXP, emax: MOST_PREC, round: R_HALF_EVEN, clamp: false };
 
 impl Par {
     // The lowest exponent of a number that isn't zero, and the highest of one with all its digits
