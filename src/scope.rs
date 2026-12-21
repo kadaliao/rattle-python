@@ -210,6 +210,10 @@ pub fn any_in(body: &Vec<Stmt>, test: &dyn Fn(&Expr) -> bool) -> bool {
     body.iter().any(|s| stmt_exprs(s).iter().any(|e| any_expr(e, test)) || stmt_blocks(s).iter().any(|b| any_in(b, test)))
 }
 
+pub fn any_stmt(body: &Vec<Stmt>, test: &dyn Fn(&Stmt) -> bool) -> bool {
+    body.iter().any(|s| test(s) || stmt_blocks(s).iter().any(|b| any_stmt(b, test)))
+}
+
 fn add(out: &mut Vec<Sym>, name: Sym) {
     if !out.contains(&name) {
         out.push(name);
@@ -429,6 +433,9 @@ impl Gen {
             parent,
             is_gen: false,
             is_agen: false,
+            direct: false,
+            made: false,
+            tidy: false,
             def,
             fors: None,
             item: None,
@@ -597,7 +604,16 @@ impl Gen {
         }
     }
 
+    fn note_slices(&mut self) {
+        if !self.modules[self.units[self.scan.unit].module].library {
+            self.has_slices = true;
+        }
+    }
+
     fn use_name(&mut self, name: Sym) {
+        if name.is("slice") {
+            self.note_slices();
+        }
         if let Some(v) = self.lookup(name) {
             self.use_var(v);
             // In the body of a class, a name that isn't set yet is one from outside.
@@ -653,6 +669,11 @@ impl Gen {
             }
             Ex::Star(x) => self.scan_target(x)?,
             _ => {
+                if let Ex::Attr(on, attr) = &t.k {
+                    if let Ex::Name(n) = &on.k {
+                        self.late_class_var(*n, *attr);
+                    }
+                }
                 for x in children(t) {
                     self.scan_expr(x)?;
                 }
@@ -669,7 +690,11 @@ impl Gen {
                     self.late_names.push(s.to_string());
                 }
             }
+            Ex::Imag(_) => self.any_complex = true,
             Ex::Name(n) => {
+                if n.is("complex") && !self.modules[self.units[self.scan.unit].module].library {
+                    self.any_complex = true;
+                }
                 if n.is("super") || n.is("__class__") {
                     if let Some(c) = self.class_around(self.scan.unit) {
                         let v = self.classes[c].value;
@@ -1026,6 +1051,9 @@ impl Gen {
                 }
             }
             St::Def(def) => {
+                if def.name.is("__getitem__") || def.name.is("__setitem__") || def.name.is("__delitem__") {
+                    self.note_slices();
+                }
                 for d in def.decorators.iter() {
                     self.scan_expr(d)?;
                 }
@@ -1280,7 +1308,7 @@ impl Gen {
                 St::Expr(e) if matches!(e.k, Ex::Str(_) | Ex::Ellipsis) => {}
                 St::Def(d) => {
                     let name = d.name.text();
-                    if matches!(name.as_str(), "__getattr__" | "__getattribute__" | "__setattr__" | "__delattr__" | "__new__"
+                    if matches!(name.as_str(), "__getattr__" | "__getattribute__" | "__setattr__" | "__delattr__" | "__new__" | "__del__"
                         | "__init_subclass__" | "__class_getitem__" | "__set_name__" | "__get__" | "__set__" | "__delete__"
                         | "__prepare__" | "__mro_entries__" | "__instancecheck__" | "__subclasscheck__" | "__getstate__"
                         | "__reduce__" | "__reduce_ex__" | "__dir__" | "__copy__" | "__deepcopy__" | "__await__" | "__aiter__") {
@@ -1381,7 +1409,14 @@ impl Gen {
             needs_value: false,
             as_value: false,
             made: false,
+            mixed: false,
         };
+        let fits = match fits {
+            Some(None) => Some(self.mixed_base(module, c.name)),
+            _ => fits,
+        };
+        let i = self.classes.len();
+        info.family = i;
         if let Some(Some(b)) = fits {
             info.base = Some(b);
             info.family = self.classes[b].family;
@@ -1393,6 +1428,20 @@ impl Gen {
         if fits.is_some() {
             self.scan_fixed(i, c)?;
         } else {
+            for s in c.body.iter() {
+                let name = match &s.k {
+                    St::Def(d) => Some(d.name),
+                    St::Assign(targets, _) => match &targets[0].k {
+                        Ex::Name(n) => Some(*n),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                match name {
+                    Some(n) if crate::classes::is_special(&n.text()) => self.dyn_defs.push((module, n)),
+                    _ => {}
+                }
+            }
             self.scan_body(c)?;
         }
         self.open_classes.pop();
@@ -1403,6 +1452,39 @@ impl Gen {
             self.vars[v].class = if self.vars[v].sets == 1 && fits.is_some() && plain { Some(i) } else { None };
         }
         Ok(())
+    }
+
+    // The class above a class that the program uses together with others that have no common base
+    fn mixed_base(&mut self, module: usize, name: Sym) -> Option<usize> {
+        let at = self.unions.iter().position(|u| u.contains(&(module, name)))?;
+        if let Some(i) = self.mixed.get(&at) {
+            return Some(*i);
+        }
+        let i = self.classes.len();
+        let value = self.hidden(&format!("%mixed{}", i));
+        self.vars[value].ty = Ty::Dyn;
+        self.classes.push(ClassInfo {
+            name: sym("object"),
+            qual: "object".to_string(),
+            module,
+            def: Rc::new(Class { name: sym("object"), line: 0, id: 0, bases: Vec::new(), decorators: Vec::new(), body: Vec::new() }),
+            unit: self.scan.unit,
+            fixed: true,
+            family: i,
+            base: None,
+            below: Vec::new(),
+            members: Vec::new(),
+            names: HashMap::new(),
+            value,
+            fields: Vec::new(),
+            escapes: false,
+            needs_value: false,
+            as_value: false,
+            made: false,
+            mixed: true,
+        });
+        self.mixed.insert(at, i);
+        Some(i)
     }
 
     // The body of a class whose objects are structs
@@ -1501,6 +1583,26 @@ impl Gen {
             self.add_data_methods(i, c)?;
         }
         Ok(())
+    }
+
+    // `C.name = value` after the class gives it a variable that it doesn't have so far.
+    fn late_class_var(&mut self, class: Sym, name: Sym) {
+        let c = match self.lookup(class) {
+            Some(v) => match self.vars[v].class {
+                Some(c) if self.classes[c].fixed => c,
+                _ => return,
+            },
+            None => return,
+        };
+        if crate::classes::is_special(&name.text()) || self.find_member(c, name).is_some() {
+            return;
+        }
+        let v = self.new_var(name, self.classes[c].unit);
+        self.vars[v].comp = true;
+        self.vars[v].global = true;
+        self.vars[v].sets = 2;
+        self.vars[v].used = true;
+        self.classes[c].members.push((name, Member::Var(v)));
     }
 
     fn add_class_var(&mut self, i: usize, name: Sym) {
@@ -1742,6 +1844,15 @@ impl Gen {
 
     // Once all is scanned: which variables functions share through a cell
     pub fn find_shared(&mut self) {
+        if self.has_finalizers() {
+            // The variables of the modules live until the program has ended.
+            for v in 0..self.vars.len() {
+                let unit = self.vars[v].unit;
+                if !self.vars[v].comp && self.units[unit].kind == UnitKind::Module && !self.modules[self.units[unit].module].library {
+                    self.vars[v].global = true;
+                }
+            }
+        }
         for v in self.vars.iter_mut() {
             if v.captured && !v.global {
                 v.shared = v.sets > 1 || v.looped && !v.param || v.first_use <= v.first_set || (v.flagged && !v.param);
@@ -1821,6 +1932,11 @@ impl Gen {
                 }
             }
         }
+    }
+
+    // Whether a class of the program has a `__del__`
+    pub fn has_finalizers(&self) -> bool {
+        self.dyn_defs.iter().any(|(m, n)| !self.modules[*m].library && n.is("__del__"))
     }
 
     fn module_var(&self, name: Sym) -> Option<usize> {

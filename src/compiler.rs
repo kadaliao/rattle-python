@@ -108,7 +108,23 @@ pub struct Gen {
     pub scanned_module: usize,
     pub open_classes: Vec<usize>,
     pub plain_modules: Vec<usize>,
-    pub dynamic_names: Vec<(usize, Sym)>,
+    pub dynamic_names: Vec<ClassKey>,
+    // Classes without a common base whose objects meet in one place. They share a struct, as if they had a
+    // base. `mixed` has the class that stands for all of one group; `united` tells that there is a new group.
+    pub unions: Vec<Vec<ClassKey>>,
+    pub mixed: HashMap<usize, usize>,
+    pub united: bool,
+    // The classes whose objects may have a field, by its name
+    pub owners: HashMap<Sym, Vec<usize>>,
+    // The methods of classes that aren't structs, with their module
+    pub dyn_defs: Vec<(usize, Sym)>,
+    // The call that something waits for, and whether its code does that itself
+    pub direct: Option<usize>,
+    pub awaited: bool,
+    // The modules that import datetime
+    pub timed: Vec<usize>,
+    // Whether the program may have complex numbers
+    pub any_complex: bool,
     // Whether the program uses functions that look into the objects of dataclasses
     pub dataclass_tools: bool,
     pub added: Vec<(usize, usize)>,
@@ -137,6 +153,8 @@ pub struct Gen {
     pub module_sets: Vec<Sym>,
     // Whether it asks dynamic values for their class
     pub any_class: bool,
+    // Whether the program may have slices as values: it says `slice`, or has a class with items
+    pub has_slices: bool,
     // Whether the class that is asked for now is only compared
     pub only_compared: bool,
     // The fields that __init__ sets for certain, for each class
@@ -257,6 +275,11 @@ pub fn all_dataclasses() -> (usize, Sym) {
     (usize::MAX, sym("dataclass"))
 }
 
+// The class and field that an error about a value names: a text, or the code of one if it starts with "label_"
+pub fn shown_field(name: &str) -> String {
+    if name.starts_with("label_") { name.to_string() } else { quote(name) }
+}
+
 impl Gen {
     pub fn new(search: Vec<String>, library: Vec<(String, String)>) -> Gen {
         Gen {
@@ -279,6 +302,15 @@ impl Gen {
             open_classes: Vec::new(),
             plain_modules: Vec::new(),
             dynamic_names: Vec::new(),
+            unions: Vec::new(),
+            mixed: HashMap::new(),
+            united: false,
+            owners: HashMap::new(),
+            dyn_defs: Vec::new(),
+            direct: None,
+            awaited: false,
+            timed: Vec::new(),
+            any_complex: false,
             dataclass_tools: false,
             added: Vec::new(),
             search,
@@ -299,6 +331,7 @@ impl Gen {
             any_set: false,
             module_sets: Vec::new(),
             any_class: false,
+            has_slices: false,
             only_compared: false,
             sure_sets: HashMap::new(),
             names: Vec::new(),
@@ -367,7 +400,7 @@ impl Gen {
             return true;
         }
         match t {
-            Ty::List(a) | Ty::Set(a) | Ty::Iter(a) => {
+            Ty::List(a) | Ty::Set(a) | Ty::Iter(a) | Ty::Row(a) | Ty::Frozen(a) => {
                 self.root(*a) == s || self.mentions(&self.slot(*a), s, depth + 1)
             }
             Ty::Dict(a, b) => {
@@ -375,7 +408,7 @@ impl Gen {
                     || self.mentions(&self.slot(*b), s, depth + 1)
             }
             Ty::Tuple(items) => items.iter().any(|x| self.mentions(x, s, depth + 1)),
-            Ty::Opt(x) => self.mentions(x, s, depth + 1),
+            Ty::Opt(x) | Ty::Method(x, _) => self.mentions(x, s, depth + 1),
             _ => false,
         }
     }
@@ -383,7 +416,12 @@ impl Gen {
     // What a value of the type is kept as in a container, a field or a result. A function or class
     // there is a dynamic value.
     pub fn kept(&mut self, t: &Ty) -> Ty {
-        if is_single(t) {
+        let is_method = match t {
+            Ty::Method(_, _) => true,
+            Ty::Opt(x) => matches!(**x, Ty::Method(_, _)),
+            _ => false,
+        };
+        if is_method || is_single(t) {
             self.escape(t);
             return Ty::Dyn;
         }
@@ -399,6 +437,7 @@ impl Gen {
         }
         if self.mentions(&t, s, 0) {
             if old != Ty::Dyn {
+                self.why("holds itself", &old, &t);
                 self.slots[s] = Link::Is(Ty::Dyn);
                 self.change("a type that holds itself");
                 self.escape(&old);
@@ -412,6 +451,7 @@ impl Gen {
         if !self.same_ty(&self.slot(s), &new) {
             let new = if self.mentions(&new, s, 0) { Ty::Dyn } else { new };
             if new == Ty::Dyn {
+                self.why("slot", &old, &t);
                 self.slots[s] = Link::Is(Ty::Dyn);
                 self.escape(&old);
                 self.escape(&t);
@@ -419,6 +459,12 @@ impl Gen {
                 self.slots[s] = Link::Is(new);
             }
             self.change("a slot");
+        }
+    }
+
+    pub fn why(&self, what: &str, a: &Ty, b: &Ty) {
+        if std::env::var("WHY").is_ok() && !self.modules[self.units[self.fun.unit].module].library {
+            eprintln!("{} line {} {}: {} | {}", what, self.line, self.units[self.fun.unit].name.text(), self.rty(a), self.rty(b));
         }
     }
 
@@ -449,12 +495,14 @@ impl Gen {
 
     pub fn same_ty(&self, a: &Ty, b: &Ty) -> bool {
         match (a, b) {
-            (Ty::List(x), Ty::List(y)) | (Ty::Set(x), Ty::Set(y)) | (Ty::Iter(x), Ty::Iter(y)) => self.root(*x) == self.root(*y),
+            (Ty::List(x), Ty::List(y)) | (Ty::Set(x), Ty::Set(y)) | (Ty::Iter(x), Ty::Iter(y)) | (Ty::Row(x), Ty::Row(y))
+            | (Ty::Frozen(x), Ty::Frozen(y)) => self.root(*x) == self.root(*y),
             (Ty::Dict(x, v), Ty::Dict(y, w)) => self.root(*x) == self.root(*y) && self.root(*v) == self.root(*w),
             (Ty::Tuple(x), Ty::Tuple(y)) => {
                 x.len() == y.len() && x.iter().zip(y.iter()).all(|(x, y)| self.same_ty(x, y))
             }
             (Ty::Opt(x), Ty::Opt(y)) => self.same_ty(x, y),
+            (Ty::Method(x, n), Ty::Method(y, m)) => n == m && self.same_ty(x, y),
             _ => a == b,
         }
     }
@@ -481,7 +529,8 @@ impl Gen {
             (Ty::Opt(x), Ty::Opt(y)) => opt(self.join(x, y)),
             (Ty::Opt(x), y) | (y, Ty::Opt(x)) => opt(self.join(x, y)),
             (Ty::Int | Ty::Float | Ty::Num, Ty::Int | Ty::Float | Ty::Num) => if a == b { a.clone() } else { Ty::Num },
-            (Ty::List(x), Ty::List(y)) | (Ty::Set(x), Ty::Set(y)) | (Ty::Iter(x), Ty::Iter(y)) => {
+            (Ty::List(x), Ty::List(y)) | (Ty::Set(x), Ty::Set(y)) | (Ty::Iter(x), Ty::Iter(y)) | (Ty::Row(x), Ty::Row(y))
+            | (Ty::Frozen(x), Ty::Frozen(y)) => {
                 self.unify(*x, *y);
                 a.clone()
             }
@@ -498,6 +547,12 @@ impl Gen {
                 tuple_of(out)
             }
             (Ty::Inst(c), Ty::Inst(d)) if self.classes[*c].family == self.classes[*d].family => Ty::Inst(self.common(*c, *d)),
+            (Ty::Inst(c), Ty::Inst(d)) if self.unite(*c, *d) => Ty::Dyn,
+            (Ty::Method(x, n), Ty::Method(y, m)) if n == m && match (&**x, &**y) {
+                (Ty::List(_), Ty::List(_)) | (Ty::Set(_), Ty::Set(_)) | (Ty::Dict(_, _), Ty::Dict(_, _)) | (Ty::Str, Ty::Str) => true,
+                (Ty::Inst(c), Ty::Inst(d)) => self.classes[*c].family == self.classes[*d].family,
+                _ => false,
+            } => Ty::Method(Rc::new(self.join(x, y)), *n),
             _ => {
                 if a == b {
                     return a.clone();
@@ -507,6 +562,48 @@ impl Gen {
                 Ty::Dyn
             }
         }
+    }
+
+    // The class of a family as the next run finds it: the one at the top that the program has
+    pub fn class_keys(&self, c: usize) -> Vec<ClassKey> {
+        let f = self.classes[c].family;
+        let tops = if self.classes[f].mixed { self.classes[f].below.clone() } else { vec![f] };
+        tops.iter().map(|i| (self.classes[*i].module, self.classes[*i].name)).collect()
+    }
+
+    // Puts two families of classes together for the next run, unless that gets too large.
+    fn unite(&mut self, c: usize, d: usize) -> bool {
+        let (c, d) = (self.classes[c].family, self.classes[d].family);
+        for f in [c, d] {
+            if self.modules[self.classes[f].module].library {
+                return false;
+            }
+        }
+        let count = self.classes.iter().filter(|x| x.fixed && (x.family == c || x.family == d)).count();
+        if count > 24 || self.classes[c].fields.len() + self.classes[d].fields.len() > 40 {
+            return false;
+        }
+        let mut all = self.class_keys(c);
+        all.extend(self.class_keys(d));
+        let mut rest: Vec<Vec<ClassKey>> = Vec::new();
+        for u in self.unions.iter() {
+            if u.iter().any(|k| all.contains(k)) {
+                for k in u.iter() {
+                    if !all.contains(k) {
+                        all.push(*k);
+                    }
+                }
+            } else {
+                rest.push(u.clone());
+            }
+        }
+        if all.len() < 2 {
+            return false;
+        }
+        rest.push(all);
+        self.unions = rest;
+        self.united = true;
+        true
     }
 
     pub fn is_below(&self, c: usize, above: usize) -> bool {
@@ -539,7 +636,7 @@ impl Gen {
                 self.make_dyn(*a);
                 self.make_dyn(*b);
             }
-            Ty::Iter(a) => {
+            Ty::Iter(a) | Ty::Row(a) | Ty::Frozen(a) => {
                 let t = self.slot(*a);
                 self.escape(&t);
             }
@@ -549,9 +646,14 @@ impl Gen {
                 }
             }
             Ty::Opt(x) => self.escape(x),
+            Ty::Method(x, n) => {
+                self.note_get(*n);
+                self.escape(x);
+            }
             Ty::Inst(c) => {
                 let f = self.classes[*c].family;
                 if !self.classes[f].escapes {
+                    self.why("escape", t, &Ty::Dyn);
                     self.classes[f].escapes = true;
                     self.change("an object becomes dynamic");
                 }
@@ -572,6 +674,7 @@ impl Gen {
         let s = self.root(s);
         let old = self.slot(s);
         if old != Ty::Dyn {
+            self.why("make_dyn", &old, &Ty::Dyn);
             self.slots[s] = Link::Is(Ty::Dyn);
             self.change("a container becomes dynamic");
             self.escape(&old);
@@ -617,6 +720,9 @@ impl Gen {
         };
         if !self.same_ty(&old, &new) {
             let name = self.vars[v].name.text();
+            if new == Ty::Dyn {
+                self.why(&format!("var {}", name), &old, t);
+            }
             self.change(&name);
             self.vars[v].ty = new;
         }
@@ -669,6 +775,8 @@ impl Gen {
             Ty::Range => "Range".to_string(),
             Ty::List(a) => format!("List<{}>", self.rty(&self.slot(*a))),
             Ty::Set(a) => format!("Set<{}>", self.rty(&self.slot(*a))),
+            Ty::Row(a) => format!("Row<{}>", self.rty(&self.slot(*a))),
+            Ty::Frozen(a) => format!("Frozen<{}>", self.rty(&self.slot(*a))),
             Ty::Dict(a, b) => format!("Dict<{}, {}>", self.rty(&self.slot(*a)), self.rty(&self.slot(*b))),
             Ty::Iter(a) => format!("Iter<{}>", self.rty(&self.slot(*a))),
             Ty::Tuple(items) => {
@@ -677,6 +785,7 @@ impl Gen {
             }
             Ty::Inst(c) => format!("Rc<{}>", self.class_name(*c)),
             Ty::Opt(x) => format!("Option<{}>", self.rty(x)),
+            Ty::Method(x, _) => format!("Method<{}>", self.rty(x)),
         }
     }
 
@@ -691,6 +800,8 @@ impl Gen {
             Ty::Range => "range".to_string(),
             Ty::List(_) => "list".to_string(),
             Ty::Set(_) => "set".to_string(),
+            Ty::Row(_) => "tuple".to_string(),
+            Ty::Frozen(_) => "frozenset".to_string(),
             Ty::Dict(_, _) => "dict".to_string(),
             Ty::Iter(_) => "generator".to_string(),
             Ty::Tuple(_) => "tuple".to_string(),
@@ -750,7 +861,7 @@ impl Gen {
             How::Own => v.code.clone(),
             How::Place => if is_copy(&v.ty) { v.code.clone() } else { format!("{}.clone()", v.code) },
             How::Ref => if is_copy(&v.ty) { format!("(*{})", v.code) } else { format!("{}.clone()", v.code) },
-            How::Held => self.q(&format!("load(&{}, {})", v.code, quote(&v.name))),
+            How::Held => self.q(&format!("load(&{}, {})", v.code, shown_field(&v.name))),
         }
     }
 
@@ -774,7 +885,7 @@ impl Gen {
     // A reference that lasts only while nothing else of the program runs
     pub fn peek(&self, v: &Val) -> String {
         match v.how {
-            How::Held => self.q(&format!("seen(&{}.borrow(), {})", v.code, quote(&v.name))),
+            How::Held => self.q(&format!("seen(&{}.borrow(), {})", v.code, shown_field(&v.name))),
             _ => self.recv(v),
         }
     }
@@ -783,6 +894,11 @@ impl Gen {
     // and a later pass knows more.
     pub fn is_open(&self, v: &Val) -> bool {
         !self.settled && v.ty == Ty::Bot
+    }
+
+    // The same for a value that something is asked of which None doesn't have: another value may still come.
+    pub fn is_unset(&self, v: &Val) -> bool {
+        !self.settled && matches!(v.ty, Ty::Bot | Ty::None)
     }
 
     // Ends the borrows that `peek` made right after the code, so that what follows may change the values.
@@ -814,6 +930,8 @@ impl Gen {
             }
             (Ty::List(k), Ty::Dyn) if self.slot(*k) == Ty::Dyn => format!("V::List({})", code),
             (Ty::Set(k), Ty::Dyn) if self.slot(*k) == Ty::Dyn => format!("V::Set({})", code),
+            (Ty::Row(k), Ty::Dyn) if self.slot(*k) == Ty::Dyn => format!("V::Tuple({}.0)", code),
+            (Ty::Frozen(k), Ty::Dyn) if self.slot(*k) == Ty::Dyn => format!("V::Frozen({}.0)", code),
             (Ty::Func(u), Ty::Dyn) => {
                 self.free(*u);
                 let v = self.func_value(*u)?;
@@ -826,6 +944,12 @@ impl Gen {
                 self.escape(from);
                 let v = self.class_value(*c)?;
                 self.owned(&v)
+            }
+            (Ty::Method(x, n), Ty::Dyn) => {
+                self.escape(from);
+                let object = self.cast(format!("{}.object", code), x, &Ty::Dyn)?;
+                let id = self.name_id(*n);
+                self.q(&format!("getattr(&{}, {})", object, id))
             }
             (Ty::Module(m), Ty::Dyn) => self.module_value(*m)?,
             (Ty::Native(i), Ty::Dyn) => self.native_value(*i)?,
@@ -870,6 +994,7 @@ impl Gen {
             (Ty::Inst(_), Ty::Inst(_)) => code,
             (Ty::Dyn, _) => self.q(&format!("<{}>::from_v(&{})", self.rty(to), code)),
             (Ty::List(_), Ty::List(_)) | (Ty::Set(_), Ty::Set(_)) | (Ty::Dict(_, _), Ty::Dict(_, _)) | (Ty::Iter(_), Ty::Iter(_))
+            | (Ty::Row(_), Ty::Row(_)) | (Ty::Frozen(_), Ty::Frozen(_)) | (Ty::Method(_, _), Ty::Method(_, _))
                 if self.rty(from) == self.rty(to) => code,
             _ => {
                 if !self.changed && self.settled {
@@ -886,11 +1011,24 @@ impl Gen {
         self.cast(code, &v.ty, to)
     }
 
-    fn has_dict(&self, t: &Ty) -> bool {
+    pub fn has_dict(&self, t: &Ty) -> bool {
         match t {
             Ty::Dict(_, _) => true,
             Ty::Tuple(items) => items.iter().any(|x| self.has_dict(x)),
             Ty::Opt(x) => self.has_dict(x),
+            Ty::Method(_, _) => true,
+            Ty::Row(a) => self.has_dict(&self.slot(*a)),
+            _ => false,
+        }
+    }
+
+    fn holds_dyn(&self, t: &Ty) -> bool {
+        match t {
+            Ty::Dyn => true,
+            Ty::List(a) | Ty::Set(a) | Ty::Row(a) | Ty::Frozen(a) => self.holds_dyn(&self.slot(*a)),
+            Ty::Dict(a, b) => self.slot(*a) == Ty::Dyn && self.slot(*b) == Ty::Dyn,
+            Ty::Tuple(items) => items.iter().all(|x| !self.has_dict(x)) && items.iter().any(|x| self.holds_dyn(x)),
+            Ty::Opt(x) => self.holds_dyn(x),
             _ => false,
         }
     }
@@ -933,7 +1071,7 @@ impl Gen {
     // Like `escape`, but the containers in the value are only copied.
     pub fn look(&mut self, t: &Ty) {
         match t {
-            Ty::List(a) | Ty::Set(a) | Ty::Iter(a) => {
+            Ty::List(a) | Ty::Set(a) | Ty::Iter(a) | Ty::Row(a) | Ty::Frozen(a) => {
                 let t = self.slot(*a);
                 self.look(&t);
             }
@@ -1230,18 +1368,29 @@ impl Gen {
 
     // Calls a unit. `args` has the code of each parameter that isn't single.
     pub fn unit_call(&mut self, u: usize, given: Vec<String>, args: Vec<String>) -> String {
+        if !self.units[u].made {
+            self.units[u].made = true;
+            self.change("a call");
+        }
+        self.unit_call_as(u, given, args, false)
+    }
+
+    pub fn unit_call_as(&mut self, u: usize, given: Vec<String>, args: Vec<String>, direct: bool) -> String {
         self.reach(u);
         let from = self.fun.unit;
         if !self.units[from].calls.contains(&u) {
             self.units[from].calls.push(u);
         }
         let mut all = Vec::new();
+        if direct {
+            all.push("&co".to_string());
+        }
         if self.units[u].uses_g {
             all.push(self.g());
         }
         all.extend(given);
         all.extend(args);
-        format!("f_{}({})", self.unit_name(u), all.join(", "))
+        format!("{}_{}({})", if direct { "d" } else { "f" }, self.unit_name(u), all.join(", "))
     }
 
     // The type of what a call of the unit gives, and whether the call may fail
@@ -1296,16 +1445,7 @@ impl Gen {
         let result = self.convert(&result, &Ty::Dyn)?;
         self.fun.errs.pop();
         let def = self.units[u].def.clone();
-        let mut defaults = Vec::new();
-        for (i, p) in def.params.iter().enumerate() {
-            if let Some(d) = &p.default {
-                let val = match self.units[u].defaults[i] {
-                    Some(v) => self.read_var(v),
-                    None => self.expr(d)?,
-                };
-                defaults.push(self.dynamic(&val)?);
-            }
-        }
+        let defaults = self.default_values(u)?;
         let qual = self.units[u].qual.clone();
         let mut attrs = vec![format!("(n::__qualname__, V::Str(Str::new({})))", quote(&qual))];
         let module = self.shown_module(self.units[u].module);
@@ -1333,6 +1473,22 @@ impl Gen {
         Ok(format!(
             "({{ {}function(&SIG_{}, vec![{}], vec![{}], Rc::new(move |a: &[V]| -> R<V> {{ Ok({}) }})) }})",
             lets, u, defaults.join(", "), attrs.join(", "), result))
+    }
+
+    // The defaults of a function's parameters as dynamic values
+    pub fn default_values(&mut self, u: usize) -> C<Vec<String>> {
+        let def = self.units[u].def.clone();
+        let mut out = Vec::new();
+        for (i, p) in def.params.iter().enumerate() {
+            if let Some(d) = &p.default {
+                let val = match self.units[u].defaults[i] {
+                    Some(v) => self.read_var(v),
+                    None => self.expr(d)?,
+                };
+                out.push(self.dynamic(&val)?);
+            }
+        }
+        Ok(out)
     }
 
     // The number of a name that the running program looks up
@@ -1445,18 +1601,54 @@ impl Gen {
         let name = format!("f_{}", self.unit_name(u));
         let falls = if kind == UnitKind::Gen { true } else { self.units[u].falls };
         if is_gen {
-            if falls {
-                let ret = self.units[u].ret.clone();
-                let _ = ret;
-            }
             let maker = if self.units[u].is_agen {
                 let s = self.units[u].yields;
                 self.flow_slot(s, &Ty::Dyn);
                 "async_generator"
             } else if self.units[u].def.is_async { "coroutine" } else { "generator" };
+            // Dropping it halfway runs what `finally` and `with` have to do.
+            let tidy = crate::scope::any_stmt(&self.units[u].def.body, &|s| matches!(&s.k, St::Try(_, _, _, _) | St::With(_, _, _)));
+            if tidy && !self.units[u].tidy {
+                self.units[u].tidy = true;
+                self.change("a finally in a generator");
+            }
+            let maker = if self.units[u].tidy && maker != "async_generator" { format!("tidy_{}", maker) } else { maker.to_string() };
             let item = self.rty(&self.slot(self.units[u].yields));
-            let keeps = if self.fun.keeps_ret { "let mut ret: Option<V> = None;\n" } else { "" };
-            let end = if falls { "Ok(V::None)\n" } else if ends { "" } else { "Err(no_value())\n" };
+            let is_coro = self.units[u].def.is_async && !self.units[u].is_agen && kind != UnitKind::Gen;
+            if is_coro && falls {
+                self.flow_ret(u, &Ty::None);
+            }
+            let ret = if is_coro { self.units[u].ret.clone() } else { Ty::Dyn };
+            let shown = self.rty(&ret);
+            let keeps = if self.fun.keeps_ret { format!("let mut ret: Option<{}> = None;\n", shown) } else { String::new() };
+            let end = if falls {
+                format!("Ok({})\n", self.cast("()".to_string(), &Ty::None, &ret)?)
+            } else if ends {
+                String::new()
+            } else {
+                "Err(no_value())\n".to_string()
+            };
+            if self.units[u].direct || is_coro {
+                let mut out = format!(
+                    "fn d_{}(co: &Co<{}>{}{}) -> Pin<Box<dyn Future<Output = R<{}>>>> {{\n{}{}let co: Co<{}> = co.clone();\n\
+                     Box::pin(async move {{\nif is_deep() {{ return Err(too_deep()); }}\n{}{}{}{}{}}})\n}}\n",
+                    self.unit_name(u), item, if params.is_empty() { "" } else { ", " }, params.join(", "), shown, clones, head, item, once, locals,
+                    keeps, body, end);
+                if self.units[u].made {
+                    let mut names = vec!["&co".to_string()];
+                    for p in params.iter() {
+                        names.push(p.split(':').next().unwrap_or("").to_string());
+                    }
+                    let mut run = format!("d_{}({})", self.unit_name(u), names.join(", "));
+                    if ret != Ty::Dyn {
+                        let v = self.cast("v".to_string(), &ret, &Ty::Dyn)?;
+                        run = format!("{{ let body = {}; Box::pin(async move {{ let v = body.await?; Ok({}) }}) }}", run, v);
+                    }
+                    out.push_str(&format!("\nfn {}({}) -> Iter<{}> {{\nlet co: Co<{}> = Co::new();\n{}(&co, {})\n}}\n",
+                        name, params.join(", "), item, item, maker, run));
+                }
+                return Ok(out);
+            }
             return Ok(format!(
                 "fn {}({}) -> Iter<{}> {{\n{}{}let co: Co<{}> = Co::new();\nlet channel = co.clone();\n\
                  {}(&channel, Box::pin(async move {{\n{}{}{}{}{}}}))\n}}\n",
@@ -1561,6 +1753,9 @@ impl Gen {
                 self.dynamic_names.push(all_dataclasses());
                 return Err(crate::classes::RESTART.to_string());
             }
+            if self.united {
+                return Err(crate::classes::RESTART.to_string());
+            }
             self.settle_needs(rounds > 60);
             rounds += 1;
             if std::env::var("WHY").is_ok() { eprintln!("round {} {}", rounds, self.why); }
@@ -1629,7 +1824,7 @@ impl Gen {
         let mut out = String::new();
         out.push_str("// Compiled from ");
         out.push_str(&self.modules[0].file.clone());
-        out.push_str(".\n\n#![allow(warnings)]\n\nuse rt::*;\nuse std::cell::{Cell, RefCell};\nuse std::rc::{Rc, Weak};\n\n");
+        out.push_str(".\n\n#![allow(warnings)]\n\nuse rt::*;\nuse std::cell::{Cell, RefCell};\nuse std::rc::{Rc, Weak};\nuse std::future::Future;\nuse std::pin::Pin;\n\n");
         out.push_str("macro_rules! t {\n    ($l:lifetime, $e:expr) => {\n        match $e {\n            Ok(v) => v,\n            Err(e) => break $l e,\n        }\n    };\n}\n\n");
         // Names
         let texts: Vec<String> = self.names.iter().map(|n| quote(&n.text())).collect();
@@ -1730,6 +1925,19 @@ impl Gen {
         }
         let call = if self.units[main].uses_g { "g" } else { "" };
         let mut first = String::new();
+        if self.has_finalizers() {
+            // The objects that are still there at the end
+            let mut lines = String::new();
+            for v in 0..self.vars.len() {
+                let var = &self.vars[v];
+                if var.global && var.used && !self.modules[self.units[var.unit].module].library && self.holds_dyn(&var.ty) {
+                    let code = self.var_code(v);
+                    let value = if self.is_static(v) { format!("g.{}.get().cloned()", code) } else { format!("g.{}.borrow().clone()", code) };
+                    lines.push_str(&format!("if let Some(v) = {} {{ all.push(v.to_v()); }}\n", value));
+                }
+            }
+            first.push_str(&format!("at_end(Box::new(move || {{\nlet mut all: Vec<V> = Vec::new();\n{}all\n}}));\n", lines));
+        }
         if !self.late_modules.is_empty() {
             let mut arms = String::new();
             for m in self.late_modules.clone() {

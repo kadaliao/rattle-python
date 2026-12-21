@@ -41,6 +41,40 @@ pub fn defined<T>(v: Option<T>, name: &str) -> R<T> {
     }
 }
 
+// A method with its object, where the compiler knows the type of the object
+#[derive(Clone)]
+pub struct Method<T> {
+    pub object: T,
+    pub name: u32,
+}
+
+impl<T: Value> Value for Method<T> {
+    fn to_v(&self) -> V {
+        match getattr(&self.object.to_v(), self.name) {
+            Ok(v) => v,
+            Err(_) => V::None,
+        }
+    }
+    fn from_v(_v: &V) -> R<Method<T>> {
+        Err(raise(k::SYSTEM_ERROR, "the compiled program expected a method"))
+    }
+    fn repr(&self, out: &mut String) -> R<()> {
+        getattr(&self.object.to_v(), self.name)?.repr(out)
+    }
+    fn equal(&self, other: &Method<T>) -> R<bool> {
+        Ok(self.name == other.name && self.object.equal(&other.object)?)
+    }
+    fn less(&self, _other: &Method<T>) -> R<bool> {
+        Err(no_order("<", "method", "method"))
+    }
+    fn hash(&self) -> R<i64> {
+        getattr(&self.object.to_v(), self.name)?.hash()
+    }
+    fn truth(&self) -> R<bool> {
+        Ok(true)
+    }
+}
+
 // The old value goes only once the new one is there: its `__del__` may look.
 #[inline]
 pub fn store<T>(to: &RefCell<Option<T>>, v: T) {

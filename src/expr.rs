@@ -65,6 +65,70 @@ enum Applied {
     Itself,
 }
 
+// The parts of a text for `%`: what comes before a value, how the value is shown as in format(), and its kind,
+// which is `%` for the end. None if only the runtime can tell.
+fn percent_parts(text: &str) -> Option<Vec<(String, String, char)>> {
+    let c: Vec<char> = text.chars().collect();
+    let mut out = Vec::new();
+    let mut lit = String::new();
+    let mut i = 0;
+    while i < c.len() {
+        if c[i] != '%' {
+            lit.push(c[i]);
+            i += 1;
+            continue;
+        }
+        i += 1;
+        if i < c.len() && c[i] == '%' {
+            lit.push('%');
+            i += 1;
+            continue;
+        }
+        let (mut left, mut sign, mut alternate, mut zero) = (false, "", "", "");
+        while i < c.len() && matches!(c[i], '-' | '+' | ' ' | '#' | '0') {
+            match c[i] {
+                '-' => left = true,
+                '+' => sign = "+",
+                ' ' => if sign.is_empty() {
+                    sign = " ";
+                },
+                '#' => alternate = "#",
+                _ => zero = "0",
+            }
+            i += 1;
+        }
+        let mut size = String::new();
+        while i < c.len() && (c[i].is_ascii_digit() || c[i] == '.') {
+            size.push(c[i]);
+            i += 1;
+        }
+        let kind = *c.get(i)?;
+        let kind = if matches!(kind, 'i' | 'u') { 'd' } else { kind };
+        let odd = !sign.is_empty() || !alternate.is_empty() || !zero.is_empty();
+        if !matches!(kind, 's' | 'r' | 'd' | 'x' | 'X' | 'o' | 'f' | 'F' | 'e' | 'E' | 'g' | 'G' | 'c') || matches!(kind, 's' | 'r' | 'c') && odd
+            || size.ends_with('.') || size.starts_with('.') && matches!(kind, 'd' | 'x' | 'X' | 'o') || !alternate.is_empty()
+        {
+            return None;
+        }
+        i += 1;
+        let spec = format!("{}{}{}{}", if left { "<" } else { "" }, sign, if left { "" } else { zero }, size);
+        out.push((std::mem::replace(&mut lit, String::new()), spec, kind));
+    }
+    if !lit.is_empty() {
+        out.push((lit, String::new(), '%'));
+    }
+    Some(out)
+}
+
+fn set_operation(op: &str) -> &'static str {
+    match op {
+        "|" => "union",
+        "&" => "intersection",
+        "-" => "difference",
+        _ => "symmetric_difference",
+    }
+}
+
 impl Gen {
     // A value that never comes, since the code leaves with an error first
     pub fn throw(&self, exc: &str) -> Val {
@@ -276,6 +340,19 @@ impl Gen {
                 }
                 own(self.q(&format!("Dict::of(vec![{}])", parts.join(", "))), ty)
             }
+            Ex::Bin(a, "%", b) if matches!(&a.k, Ex::Str(_)) => {
+                let text = match &a.k {
+                    Ex::Str(s) => s.to_string(),
+                    _ => String::new(),
+                };
+                match self.percent_text(&text, b)? {
+                    Some(v) => v,
+                    None => {
+                        let (a, b) = (self.expr(a)?, self.expr(b)?);
+                        self.binary("%", a, b)?
+                    }
+                }
+            }
             Ex::Bin(a, op, b) => {
                 if let (Ex::Int(x), "**", Ex::Int(y)) = (&a.k, *op, &b.k) {
                     if *y >= 0 && *y < 64 {
@@ -333,8 +410,14 @@ impl Gen {
             Ex::Call(f, args) => self.call(e, f, args)?,
             Ex::Star(_) => return self.err("a starred expression can't be here"),
             Ex::Attr(obj, name) => {
-                let obj = self.expr(obj)?;
-                self.get_attr(obj, *name)?
+                let label = if name.is("__name__") { self.class_label(obj)? } else { None };
+                match label {
+                    Some(v) => v,
+                    None => {
+                        let obj = self.expr(obj)?;
+                        self.get_attr(obj, *name)?
+                    }
+                }
             }
             Ex::Index(obj, i) => self.index(e, obj, i)?,
             Ex::Slice(a, b, c) => {
@@ -386,14 +469,14 @@ impl Gen {
                 };
                 self.give(&v)?
             }
-            Ex::YieldFrom(v) => {
-                let v = self.expr(v)?;
-                self.give_all(v)?
-            }
-            Ex::Await(v) => {
-                let v = self.expr(v)?;
-                self.await_val(v)?
-            }
+            Ex::YieldFrom(v) => match self.waited(v)? {
+                (v, true) => v,
+                (v, false) => self.give_all(v)?,
+            },
+            Ex::Await(v) => match self.waited(v)? {
+                (v, true) => v,
+                (v, false) => self.await_val(v)?,
+            },
             Ex::Walrus(n, v) => {
                 let v = self.expr(v)?;
                 let v2 = v.clone();
@@ -581,7 +664,7 @@ impl Gen {
             Ty::Int => format!("({} != 0)", self.owned(v)),
             Ty::Float => format!("({} != 0.0)", self.owned(v)),
             Ty::None => if v.quiet { "false".to_string() } else { format!("({{ let _ = {}; false }})", v.code) },
-            Ty::Str | Ty::List(_) | Ty::Set(_) | Ty::Dict(_, _) => self.brief(&[v], format!("(!{}.is_empty())", self.peek(v))),
+            Ty::Str | Ty::List(_) | Ty::Set(_) | Ty::Dict(_, _) | Ty::Row(_) | Ty::Frozen(_) => self.brief(&[v], format!("(!{}.is_empty())", self.peek(v))),
             Ty::Tuple(_) => if v.quiet { "true".to_string() } else { format!("({{ let _ = {}; true }})", v.code) },
             Ty::Func(_) | Ty::Class(_) | Ty::Module(_) | Ty::Native(_) => "true".to_string(),
             Ty::Opt(x) => {
@@ -597,11 +680,15 @@ impl Gen {
                 if self.always_true(&v.ty) {
                     return Ok(if v.quiet { "true".to_string() } else { format!("({{ let _ = {}; true }})", v.code) });
                 }
+                let parts = self.split(v, &["__bool__", "__len__"], &mut |g: &mut Gen, v: &Val| Ok(own(g.truthy(v)?, Ty::Bool)))?;
+                if let Some(out) = parts {
+                    return Ok(out.code);
+                }
                 let name = if self.any_member(*c, sym("__bool__")) { "__bool__" } else { "__len__" };
                 let out = self.method_of(v.clone(), sym(name), Vec::new())?;
                 self.truthy(&out)?
             }
-            Ty::Iter(_) => format!("({{ let _ = {}; true }})", self.by_ref(v)),
+            Ty::Iter(_) | Ty::Method(_, _) => format!("({{ let _ = {}; true }})", self.by_ref(v)),
             Ty::Num | Ty::Range => self.q(&format!("{}.truth()", self.recv(v))),
             Ty::Dyn | Ty::Bot => self.q(&format!("truth({})", self.by_ref(v))),
         })
@@ -722,8 +809,8 @@ impl Gen {
     // Whether comparing or hashing values of the type may run code of the program
     pub fn runs_code(&self, t: &Ty) -> bool {
         match t {
-            Ty::Dyn | Ty::Inst(_) | Ty::Bot | Ty::Class(_) => true,
-            Ty::List(a) | Ty::Set(a) | Ty::Iter(a) => self.runs_code(&self.slot(*a)),
+            Ty::Dyn | Ty::Inst(_) | Ty::Bot | Ty::Class(_) | Ty::Method(_, _) => true,
+            Ty::List(a) | Ty::Set(a) | Ty::Iter(a) | Ty::Row(a) | Ty::Frozen(a) => self.runs_code(&self.slot(*a)),
             Ty::Dict(a, b) => self.runs_code(&self.slot(*a)) || self.runs_code(&self.slot(*b)),
             Ty::Tuple(items) => items.iter().any(|x| self.runs_code(x)),
             Ty::Opt(x) => self.runs_code(x),
@@ -748,14 +835,40 @@ impl Gen {
         self.convert(v, &Ty::Num)
     }
 
+    // An operation on two values where only some of the classes of one of them have the method for it
+    fn split_pair(&mut self, a: &Val, b: &Val, name: &str, other: &str, run: &mut dyn FnMut(&mut Gen, &Val, &Val) -> C<Val>) -> C<Option<Val>> {
+        if let Some(out) = self.split(a, &[name], &mut |g: &mut Gen, a: &Val| run(g, a, b))? {
+            return Ok(Some(out));
+        }
+        let c = match &b.ty {
+            Ty::Inst(c) if self.is_partial(*c, sym(other)) => *c,
+            _ => return Ok(None),
+        };
+        let _ = c;
+        let mut lets = String::new();
+        let a = self.settle(a.clone(), &mut lets);
+        let out = self.split(b, &[other], &mut |g: &mut Gen, b: &Val| run(g, &a, b))?;
+        Ok(out.map(|out| Val { code: self.wrap(&lets, &out.code), ..out }))
+    }
+
     pub fn compare(&mut self, op: &str, a: &Val, b: &Val) -> C<String> {
+        if self.is_open(a) || self.is_open(b) {
+            return Ok("false".to_string());
+        }
+        if !op.starts_with("is") && (matches!(a.ty, Ty::Inst(_)) || matches!(b.ty, Ty::Inst(_))) {
+            let (name, other) = special(if op == "!=" { "==" } else { op });
+            let out = self.split_pair(a, b, name, other, &mut |g: &mut Gen, a: &Val, b: &Val| Ok(own(g.compare(op, a, b)?, Ty::Bool)))?;
+            if let Some(out) = out {
+                return Ok(out.code);
+            }
+        }
         match op {
             "is" => return self.is_same(a, b),
             "is not" => return Ok(format!("(!{})", self.is_same(a, b)?)),
             "==" => return self.equals(a, b),
             "!=" => {
                 if let Ty::Inst(c) = &a.ty {
-                    if self.any_member(*c, sym("__ne__")) {
+                    if self.has_member(*c, sym("__ne__")) {
                         let out = self.method_of(a.clone(), sym("__ne__"), vec![b.clone()])?;
                         return self.truthy(&out);
                     }
@@ -787,7 +900,12 @@ impl Gen {
                 let test = self.q(&format!("{}.is_subset({})", self.recv(l), self.by_ref(r)));
                 return Ok(if op.ends_with('=') { test } else { format!("({} && {}.len() < {}.len())", test, self.recv(l), self.recv(r)) });
             }
-            (Ty::List(_), Ty::List(_)) | (Ty::Tuple(_), Ty::Tuple(_)) if self.rty(&a.ty) == self.rty(&b.ty) => {
+            (Ty::Frozen(_), Ty::Frozen(_)) if self.rty(&a.ty) == self.rty(&b.ty) => {
+                let (l, r) = if op.starts_with('<') { (a, b) } else { (b, a) };
+                let test = self.q(&format!("{}.0.is_subset(&{}.0)", self.recv(l), self.recv(r)));
+                return Ok(if op.ends_with('=') { test } else { format!("({} && {}.len() < {}.len())", test, self.recv(l), self.recv(r)) });
+            }
+            (Ty::List(_), Ty::List(_)) | (Ty::Tuple(_), Ty::Tuple(_)) | (Ty::Row(_), Ty::Row(_)) if self.rty(&a.ty) == self.rty(&b.ty) => {
                 let (l, r) = if op == "<" || op == ">=" { (a, b) } else { (b, a) };
                 let test = self.q(&format!("{}.less({})", self.recv(l), self.by_ref(r)));
                 return Ok(if op.ends_with('=') { format!("(!{})", test) } else { test });
@@ -812,6 +930,15 @@ impl Gen {
     }
 
     pub fn equals(&mut self, a: &Val, b: &Val) -> C<String> {
+        if self.is_open(a) || self.is_open(b) {
+            return Ok("false".to_string());
+        }
+        if matches!(a.ty, Ty::Inst(_)) || matches!(b.ty, Ty::Inst(_)) {
+            let out = self.split_pair(a, b, "__eq__", "__eq__", &mut |g: &mut Gen, a: &Val, b: &Val| Ok(own(g.equals(a, b)?, Ty::Bool)))?;
+            if let Some(out) = out {
+                return Ok(out.code);
+            }
+        }
         if let Some(text) = literal_str(b) {
             return self.equals_text(a, text);
         }
@@ -829,7 +956,10 @@ impl Gen {
             (Ty::Opt(_), Ty::None) => return Ok(self.brief(&[a], format!("{}.is_none()", self.peek(a)))),
             (Ty::None, Ty::Opt(_)) => return Ok(self.brief(&[b], format!("{}.is_none()", self.peek(b)))),
             (Ty::Dyn, Ty::None) => return Ok(self.q(&format!("eq({}, &V::None)", self.by_ref(a)))),
-            (Ty::Str, Ty::Str) => return Ok(self.brief(&[a, b], format!("{}.same(&{})", self.peek(a), self.peek(b)))),
+            (Ty::Str, Ty::Str) => {
+                let by = if b.how == How::Held { "" } else { "&" };
+                return Ok(self.brief(&[a, b], format!("{}.same({}{})", self.peek(a), by, self.peek(b))));
+            }
             (Ty::Opt(x), t) if !matches!(t, Ty::Opt(_) | Ty::Dyn | Ty::Bot) => {
                 let mut lets = String::new();
                 let b = self.settle(b.clone(), &mut lets);
@@ -839,7 +969,8 @@ impl Gen {
                 return Ok(self.wrap(&lets, &code));
             }
             (t, Ty::Opt(_)) if !matches!(t, Ty::Opt(_) | Ty::Dyn | Ty::Bot) => return self.equals(b, a),
-            (Ty::Inst(c), Ty::Inst(d)) if self.classes[*c].family == self.classes[*d].family && !self.any_member(*c, sym("__eq__")) => {
+            (Ty::Inst(c), Ty::Inst(d)) if self.classes[*c].family == self.classes[*d].family && !self.any_member(*c, sym("__eq__"))
+                && !self.any_member(*d, sym("__eq__")) => {
                 return Ok(format!("Rc::ptr_eq({}, {})", self.by_ref(a), self.by_ref(b)));
             }
             (Ty::Inst(_), _) | (_, Ty::Inst(_)) => {
@@ -881,6 +1012,9 @@ impl Gen {
 
     // `a is b`
     pub fn is_same(&mut self, a: &Val, b: &Val) -> C<String> {
+        if self.is_open(a) || self.is_open(b) {
+            return Ok("false".to_string());
+        }
         Ok(match (&a.ty, &b.ty) {
             (Ty::None, Ty::None) => "true".to_string(),
             (Ty::Opt(_), Ty::None) => self.brief(&[a], format!("{}.is_none()", self.peek(a))),
@@ -901,7 +1035,9 @@ impl Gen {
             (Ty::List(x), Ty::List(y)) | (Ty::Set(x), Ty::Set(y)) if self.rty(&self.slot(*x)) == self.rty(&self.slot(*y)) => {
                 format!("{}.same({})", self.recv(a), self.by_ref(b))
             }
-            (Ty::Dict(_, _), Ty::Dict(_, _)) if self.rty(&a.ty) == self.rty(&b.ty) => format!("{}.same({})", self.recv(a), self.by_ref(b)),
+            (Ty::Dict(_, _), Ty::Dict(_, _)) | (Ty::Row(_), Ty::Row(_)) | (Ty::Frozen(_), Ty::Frozen(_)) if self.rty(&a.ty) == self.rty(&b.ty) => {
+                format!("{}.same({})", self.recv(a), self.by_ref(b))
+            }
             (Ty::None, _) | (_, Ty::None) => {
                 format!("({{ let _ = ({}, {}); false }})", self.by_ref(a), self.by_ref(b))
             }
@@ -936,6 +1072,9 @@ impl Gen {
 
     pub fn contains(&mut self, c: &Val, x: &Val) -> C<String> {
         let c = &self.unwrap(c.clone(), "in");
+        if self.is_open(c) || self.is_open(x) {
+            return Ok("false".to_string());
+        }
         match &c.ty {
             Ty::Str if x.ty == Ty::Str => {
                 if let Some(text) = literal_str(c) {
@@ -944,7 +1083,7 @@ impl Gen {
                 }
                 return Ok(self.brief(&[c, x], format!("{}.contains(&{})", self.peek(c), self.peek(x))));
             }
-            Ty::List(s) | Ty::Set(s) | Ty::Dict(s, _) => {
+            Ty::List(s) | Ty::Set(s) | Ty::Dict(s, _) | Ty::Row(s) | Ty::Frozen(s) => {
                 let item = self.slot(*s);
                 // Looking for a value of another type doesn't change what the container holds.
                 let fits = self.rty(&item) == self.rty(&x.ty) || matches!((&item, &x.ty), (Ty::Dyn, _) | (Ty::Opt(_), Ty::None))
@@ -969,7 +1108,7 @@ impl Gen {
                 }
                 return Ok(self.wrap(&lets, &format!("({})", parts.join(" || "))));
             }
-            Ty::Inst(i) if self.any_member(*i, sym("__contains__")) => {
+            Ty::Inst(i) if self.has_member(*i, sym("__contains__")) => {
                 let out = self.method_of(c.clone(), sym("__contains__"), vec![x.clone()])?;
                 return self.truthy(&out);
             }
@@ -985,6 +1124,12 @@ impl Gen {
         let a = if matches!(b.ty, Ty::Dyn) { a } else { self.unwrap(a, op) };
         let b = if matches!(a.ty, Ty::Dyn) { b } else { self.unwrap(b, op) };
         let is_quiet = a.quiet && b.quiet;
+        if matches!(a.ty, Ty::Inst(_)) || matches!(b.ty, Ty::Inst(_)) {
+            let (name, other) = special(op);
+            if let Some(out) = self.split_pair(&a, &b, name, other, &mut |g: &mut Gen, a: &Val, b: &Val| g.binary(op, a.clone(), b.clone()))? {
+                return Ok(out);
+            }
+        }
         if is_number(&a.ty) && is_number(&b.ty) && op != "@" {
             let out = self.numeric(op, &a, &b)?;
             return Ok(Val { quiet: is_quiet, ..out });
@@ -1036,14 +1181,27 @@ impl Gen {
                 let made = self.tuple_val(vals)?;
                 Some(own(self.wrap(&lets, &made.code), made.ty))
             }
+            (Ty::Row(s), "+", Ty::Row(t)) => {
+                self.unify(*s, *t);
+                Some(quiet(format!("{}.add({})", self.recv(&a), self.by_ref(&b)), a.ty.clone()))
+            }
+            (Ty::Row(_), "*", Ty::Int | Ty::Bool) => {
+                let n = self.convert(&b, &Ty::Int)?;
+                Some(quiet(format!("{}.repeat({})", self.recv(&a), n), a.ty.clone()))
+            }
+            (Ty::Frozen(s), "|" | "&" | "-" | "^", Ty::Frozen(t) | Ty::Set(t)) => {
+                self.unify(*s, *t);
+                let name = set_operation(op);
+                let other = format!("&{}{}", self.recv(&b), if let Ty::Set(_) = &b.ty { "" } else { ".0" });
+                Some(own(format!("Frozen({})", self.q(&format!("{}.0.{}({})", self.recv(&a), name, other))), a.ty.clone()))
+            }
+            (Ty::Set(s), "|" | "&" | "-" | "^", Ty::Frozen(t)) => {
+                self.unify(*s, *t);
+                Some(own(self.q(&format!("{}.{}(&{}.0)", self.recv(&a), set_operation(op), self.recv(&b))), a.ty.clone()))
+            }
             (Ty::Set(s), "|" | "&" | "-" | "^", Ty::Set(t)) => {
                 self.unify(*s, *t);
-                let name = match op {
-                    "|" => "union",
-                    "&" => "intersection",
-                    "-" => "difference",
-                    _ => "symmetric_difference",
-                };
+                let name = set_operation(op);
                 Some(own(self.q(&format!("{}.{}({})", self.recv(&a), name, self.by_ref(&b))), a.ty.clone()))
             }
             (Ty::Dict(k, v), "|", Ty::Dict(l, w)) => {
@@ -1060,11 +1218,26 @@ impl Gen {
         if let Some(v) = out {
             return Ok(Val { quiet: v.quiet && is_quiet, ..v });
         }
-        if self.is_open(&a) && b.ty != Ty::Dyn {
-            return Ok(a);
+        if self.is_unset(&a) {
+            return Ok(Val { ty: Ty::Bot, ..a });
         }
-        if self.is_open(&b) && a.ty != Ty::Dyn {
-            return Ok(b);
+        if self.is_unset(&b) {
+            return Ok(Val { ty: Ty::Bot, ..b });
+        }
+        if self.gives_float(op, &a.ty, &b.ty) {
+            let code = if a.ty == Ty::Float {
+                format!("float_and({}, {}, {})", op_name(op), self.owned(&a), self.by_ref(&b))
+            } else if b.ty == Ty::Float {
+                format!("and_float({}, {}, {})", op_name(op), self.by_ref(&a), self.owned(&b))
+            } else {
+                format!("div_v({}, {})", self.dynamic_ref(&a)?, self.dynamic_ref(&b)?)
+            };
+            return Ok(own(self.q(&code), Ty::Float));
+        }
+        if op == "**" && !self.any_complex && !is_int(&b.ty) && !(is_number(&a.ty) && is_number(&b.ty)) {
+            // A negative number to the power of a fraction
+            self.any_complex = true;
+            self.change("a complex number");
         }
         let (x, y) = (self.dynamic_ref(&a)?, self.dynamic_ref(&b)?);
         let code = match op {
@@ -1074,6 +1247,41 @@ impl Gen {
             _ => format!("binary({}, {}, {})", op_name(op), x, y),
         };
         Ok(own(self.q(&code), Ty::Dyn))
+    }
+
+    // Whether an operator with a dynamic value gives a float or an error: one side is a float, or it's `/`, and the
+    // program has nothing else that takes part in it.
+    fn gives_float(&self, op: &str, a: &Ty, b: &Ty) -> bool {
+        let number = |t: &Ty| matches!(t, Ty::Int | Ty::Float | Ty::Num | Ty::Bool);
+        if !matches!(op, "+" | "-" | "*" | "/") || self.any_complex || !(matches!(a, Ty::Dyn) || matches!(b, Ty::Dyn)) {
+            return false;
+        }
+        let (name, other) = special(op);
+        if *a == Ty::Float {
+            return !self.is_taken(sym(other), true);
+        }
+        if *b == Ty::Float {
+            return !self.is_taken(sym(name), true);
+        }
+        op == "/" && (number(a) || !self.is_taken(sym(name), false)) && (number(b) || !self.is_taken(sym(other), false))
+            && (*a == Ty::Dyn || number(a)) && (*b == Ty::Dyn || number(b))
+    }
+
+    // Whether a dynamic value may have the method for an operator, one that takes a float
+    fn is_taken(&self, name: Sym, float: bool) -> bool {
+        // A module that knows nothing of timedelta doesn't get one, as long as the program itself has none.
+        let here = self.units[self.fun.unit].module;
+        let timed = self.timed.iter().any(|m| *m == here || !self.modules[*m].library);
+        let exempt = |m: usize| self.modules[m].library && match self.modules[m].name.as_str() {
+            "numbers" => true,
+            "datetime" | "_pydatetime" => !timed,
+            // These give a float with a float, or an error.
+            "collections" | "fractions" | "decimal" | "_pydecimal" | "pathlib" | "ipaddress" => float,
+            _ => false,
+        };
+        self.dyn_defs.iter().any(|(m, n)| *n == name && !exempt(*m)) || self.classes.iter().any(|c| {
+            c.fixed && !exempt(c.module) && self.classes[c.family].escapes && c.members.iter().any(|(n, _)| *n == name)
+        })
     }
 
     fn numeric(&mut self, op: &'static str, a: &Val, b: &Val) -> C<Val> {
@@ -1213,7 +1421,7 @@ impl Gen {
                     "+" => "__pos__",
                     _ => "__invert__",
                 };
-                if self.any_member(*c, sym(name)) {
+                if self.has_member(*c, sym(name)) {
                     return self.method_of(a.clone(), sym(name), Vec::new());
                 }
                 return Ok(self.throw(&format!("type_error({})",
@@ -1316,7 +1524,7 @@ impl Gen {
 
     fn slice(&mut self, v: Val, whole: &Expr, s: Slice<'_>) -> C<Val> {
         match &v.ty {
-            Ty::List(_) | Ty::Str | Ty::Range => {
+            Ty::List(_) | Ty::Str | Ty::Range | Ty::Row(_) => {
                 let (parts, is_quiet) = self.slice_parts(s)?;
                 let recv = if is_quiet { self.peek(&v) } else { self.recv(&v) };
                 let code = self.brief(&[&v], self.q(&format!("{}.slice({})", recv, parts.join(", "))));
@@ -1357,8 +1565,8 @@ impl Gen {
                 self.method_of(v, sym("__getitem__"), vec![i])
             }
             _ => {
-                if self.is_open(&v) {
-                    return Ok(v);
+                if self.is_unset(&v) {
+                    return Ok(Val { ty: Ty::Bot, ..v });
                 }
                 let v = self.dynamic_ref(&v)?;
                 let i = self.expr(whole)?;
@@ -1367,10 +1575,25 @@ impl Gen {
         }
     }
 
-    fn int_key(&mut self, key: &Val) -> C<Option<String>> {
+    // The index that a key is, for a list or a text (`kind`). A value that is only known when the program runs is
+    // one too, unless the program makes slices that have names.
+    pub fn int_key(&mut self, key: &Val, kind: &str) -> C<Option<String>> {
         Ok(match &key.ty {
             Ty::Int | Ty::Bool => Some(self.convert(key, &Ty::Int)?),
-            Ty::Dyn => Some(self.q(&format!("to_index({})", self.by_ref(key)))),
+            Ty::Dyn if !self.has_slices && !self.modules[self.units[self.fun.unit].module].library => {
+                Some(self.q(&format!("item_index({}, {})", self.by_ref(key), quote(kind))))
+            }
+            _ => None,
+        })
+    }
+
+    // An int for range() and the like
+    fn range_key(&mut self, v: &Val) -> C<Option<String>> {
+        Ok(match &v.ty {
+            Ty::Int | Ty::Bool => Some(self.convert(v, &Ty::Int)?),
+            Ty::Dyn => Some(self.q(&format!("to_index({})", self.by_ref(v)))),
+            Ty::Opt(t) if **t == Ty::Int => Some(self.q(&format!("known_index({})", self.by_ref(v)))),
+            _ if self.is_unset(v) => Some("0i64".to_string()),
             _ => None,
         })
     }
@@ -1378,16 +1601,36 @@ impl Gen {
     pub fn get_item(&mut self, v: Val, key: Val) -> C<Val> {
         let v = self.unwrap(v, "[]");
         let is_quiet = v.quiet && key.quiet;
+        if self.is_unset(&v) {
+            return Ok(Val { ty: Ty::Bot, ..v });
+        }
+        if self.is_open(&key) {
+            // What the key is isn't known so far, which says nothing about what holds the item.
+            let ty = match &v.ty {
+                Ty::List(s) | Ty::Row(s) => self.slot(*s),
+                Ty::Str => Ty::Str,
+                Ty::Dict(_, w) => self.slot(*w),
+                _ => Ty::Bot,
+            };
+            return Ok(Val { ty, ..key });
+        }
         match &v.ty {
-            Ty::List(s) if key.ty != Ty::Dyn => {
-                if let Some(i) = self.int_key(&key)? {
+            Ty::List(s) => {
+                if let Some(i) = self.int_key(&key, "list")? {
                     let recv = if key.quiet { self.peek(&v) } else { self.recv(&v) };
                     let ty = self.slot(*s);
                     return Ok(Val { quiet: is_quiet, ..own(self.brief(&[&v], self.q(&format!("{}.get({})", recv, i))), ty) });
                 }
             }
-            Ty::Str if key.ty != Ty::Dyn => {
-                if let Some(i) = self.int_key(&key)? {
+            Ty::Row(s) => {
+                if let Some(i) = self.int_key(&key, "tuple")? {
+                    let recv = if key.quiet { self.peek(&v) } else { self.recv(&v) };
+                    let ty = self.slot(*s);
+                    return Ok(Val { quiet: is_quiet, ..own(self.brief(&[&v], self.q(&format!("{}.get({})", recv, i))), ty) });
+                }
+            }
+            Ty::Str => {
+                if let Some(i) = self.int_key(&key, "str")? {
                     let recv = if key.quiet { self.peek(&v) } else { self.recv(&v) };
                     return Ok(Val { quiet: is_quiet, ..own(self.brief(&[&v], self.q(&format!("{}.get({})", recv, i))), Ty::Str) });
                 }
@@ -1436,7 +1679,7 @@ impl Gen {
                 let code = format!("(match place({}, {}) {{ {}_ => {} }})", i, n, arms, end);
                 return Ok(own(self.wrap(&lets, &code), ty));
             }
-            Ty::Inst(c) if self.any_member(*c, sym("__getitem__")) => {
+            Ty::Inst(c) if self.has_member(*c, sym("__getitem__")) => {
                 return self.method_of(v.clone(), sym("__getitem__"), vec![key]);
             }
             _ => {}
@@ -1472,7 +1715,9 @@ impl Gen {
                 let items = match &val.ty {
                     Ty::List(t) => {
                         self.unify(*s, *t);
-                        format!("{}.0.borrow().clone()", self.recv(&val))
+                        if val.how == How::Own { format!("{}.into_items()", val.code) } else {
+                            format!("{}.items()", self.recv(&val))
+                        }
                     }
                     _ => {
                         let (steps, ty) = self.steps_of(val)?;
@@ -1525,19 +1770,36 @@ impl Gen {
 
     pub fn put_item(&mut self, v: Val, key: Val, val: Val) -> C<()> {
         let v = self.unwrap(v, "[]");
+        if self.is_unset(&v) {
+            return Ok(());
+        }
+        if self.is_open(&key) {
+            if let Ty::List(s) | Ty::Dict(_, s) = &v.ty {
+                self.flow_slot(*s, &val.ty);
+            }
+            return Ok(());
+        }
         let code = match &v.ty {
-            Ty::List(s) if is_int(&key.ty) => {
-                let val = self.into_slot(&val, *s)?;
-                let i = self.convert(&key, &Ty::Int)?;
-                let recv = if key.quiet { self.peek(&v) } else { self.recv(&v) };
-                self.q(&format!("{}.set({}, {})", recv, i, val))
+            Ty::List(s) if is_int(&key.ty) || key.ty == Ty::Dyn => {
+                match self.int_key(&key, "list")? {
+                    Some(i) => {
+                        let val = self.into_slot(&val, *s)?;
+                        let recv = if key.quiet { self.peek(&v) } else { self.recv(&v) };
+                        self.q(&format!("{}.set({}, {})", recv, i, val))
+                    }
+                    None => {
+                        let (v, key) = (self.dynamic_ref(&v)?, self.dynamic_ref(&key)?);
+                        let val = self.dynamic_ref(&val)?;
+                        self.q(&format!("setitem({}, {}, {})", v, key, val))
+                    }
+                }
             }
             Ty::Dict(k, w) => {
                 let key = self.into_slot(&key, *k)?;
                 let val = self.into_slot(&val, *w)?;
                 self.q(&format!("{}.set({}, {})", self.recv(&v), key, val))
             }
-            Ty::Inst(c) if self.any_member(*c, sym("__setitem__")) => {
+            Ty::Inst(c) if self.has_member(*c, sym("__setitem__")) => {
                 let out = self.method_of(v.clone(), sym("__setitem__"), vec![key, val])?;
                 self.owned(&out)
             }
@@ -1561,9 +1823,15 @@ impl Gen {
             return Ok(());
         }
         let key = self.expr(i)?;
+        if self.is_open(&v) || self.is_open(&key) {
+            return Ok(());
+        }
         let code = match &v.ty {
-            Ty::List(_) if is_int(&key.ty) => {
-                let i = self.convert(&key, &Ty::Int)?;
+            Ty::List(_) if is_int(&key.ty) || key.ty == Ty::Dyn && !self.has_slices => {
+                let i = match self.int_key(&key, "list")? {
+                    Some(i) => i,
+                    None => self.convert(&key, &Ty::Int)?,
+                };
                 self.q(&format!("{}.delete({})", self.recv(&v), i))
             }
             Ty::Dict(k, _) => {
@@ -1572,7 +1840,7 @@ impl Gen {
                 let key = self.key_ref(&key, &kt)?;
                 self.q(&format!("{}.delete({})", self.recv(&v), key))
             }
-            Ty::Inst(c) if self.any_member(*c, sym("__delitem__")) => {
+            Ty::Inst(c) if self.has_member(*c, sym("__delitem__")) => {
                 let out = self.method_of(v.clone(), sym("__delitem__"), vec![key])?;
                 self.owned(&out)
             }
@@ -1610,6 +1878,87 @@ impl Gen {
         self.add_parts(parts, &out, &mut code)?;
         code.push_str(&format!("Str::from({}) }})", out));
         Ok(own(code, Ty::Str))
+    }
+
+    // `text % values`, taken apart here so that each value keeps its type. None leaves it to the runtime.
+    fn percent_text(&mut self, text: &str, values: &Expr) -> C<Option<Val>> {
+        let parts = match percent_parts(text) {
+            Some(parts) => parts,
+            None => return Ok(None),
+        };
+        let mut vals = Vec::new();
+        match &values.k {
+            Ex::Tuple(items) if !items.iter().any(|x| matches!(x.k, Ex::Star(_))) => {
+                for x in items.iter() {
+                    vals.push(self.expr(x)?);
+                }
+            }
+            _ => {
+                let v = self.expr(values)?;
+                match &v.ty {
+                    Ty::Bot if self.is_open(&v) => return Ok(Some(Val { ty: Ty::Str, ..v })),
+                    Ty::Int | Ty::Bool | Ty::Float | Ty::Num | Ty::Str | Ty::None | Ty::Inst(_) | Ty::List(_) | Ty::Set(_) => vals.push(v),
+                    _ => return Ok(None),
+                }
+            }
+        }
+        if parts.iter().filter(|(_, _, kind)| *kind != '%').count() != vals.len() {
+            return Ok(None);
+        }
+        // All values are there before the first one shows itself.
+        let mut lets = String::new();
+        if vals.len() > 1 {
+            vals = vals.into_iter().map(|v| if v.quiet && !matches!(v.how, How::Held) { v } else { self.settle(v, &mut lets) }).collect();
+        }
+        let out = self.temp("s");
+        let mut code = format!("let mut {} = String::new(); ", out);
+        let mut at = 0;
+        for (lit, spec, kind) in parts.iter() {
+            if !lit.is_empty() {
+                code.push_str(&format!("{}.push_str({}); ", out, quote(lit)));
+            }
+            if *kind == '%' {
+                continue;
+            }
+            let v = vals[at].clone();
+            at += 1;
+            let v = if v.ty == Ty::Bool && !matches!(kind, 's' | 'r') { own(self.convert(&v, &Ty::Int)?, Ty::Int) } else { v };
+            let shown = spec.is_empty();
+            let line = match (kind, &v.ty) {
+                ('s', _) if shown => self.show_into(&v, &out)?,
+                ('r', _) if shown => {
+                    let v = self.text_of(&v, true)?;
+                    self.show_into(&v, &out)?
+                }
+                ('s' | 'r', _) => {
+                    let v = self.text_of(&v, *kind == 'r')?;
+                    let spec = if spec.starts_with('<') || spec.starts_with('.') { spec.to_string() } else { format!(">{}", spec) };
+                    let made = self.format_val(&v, &quote(&spec))?;
+                    format!("{}.push_str({}.as_str());", out, made)
+                }
+                ('d', Ty::Int) if shown => self.show_into(&v, &out)?,
+                ('d' | 'x' | 'X' | 'o', Ty::Int) if !spec.contains('.') => {
+                    let made = self.format_val(&v, &quote(&format!("{}{}", spec, kind)))?;
+                    format!("{}.push_str({}.as_str());", out, made)
+                }
+                ('f' | 'F' | 'e' | 'E' | 'g' | 'G', Ty::Int | Ty::Float) => {
+                    let made = self.format_val(&v, &quote(&format!("{}{}", spec, kind)))?;
+                    format!("{}.push_str({}.as_str());", out, made)
+                }
+                _ => {
+                    let x = self.dynamic(&v)?;
+                    let spec = match spec.strip_prefix('<') {
+                        Some(rest) => format!("-{}", rest),
+                        None => spec.to_string(),
+                    };
+                    let made = self.q(&format!("percent({}, &tuple(vec![{}]))", quote(&format!("%{}{}", spec, kind)), x));
+                    format!("{}.push_str({}.as_str());", out, made)
+                }
+            };
+            code.push_str(&line);
+            code.push(' ');
+        }
+        Ok(Some(own(format!("({{ {}{}Str::from({}) }})", lets, code, out), Ty::Str)))
     }
 
     fn add_parts(&mut self, parts: &Vec<FPart>, out: &str, code: &mut String) -> C<()> {
@@ -1868,8 +2217,30 @@ impl Gen {
         Ok(own(self.q(&format!("co.give({}).await", code)), Ty::Dyn))
     }
 
-    fn give_all(&mut self, v: Val) -> C<Val> {
+    // A value that is waited for, and whether that is done: a call of a function that the compiler knows makes no
+    // generator or coroutine.
+    fn waited(&mut self, v: &Expr) -> C<(Val, bool)> {
+        let before = std::mem::replace(&mut self.awaited, false);
+        self.direct = if let Ex::Call(_, _) = &v.k { Some(v.id) } else { None };
+        let out = self.expr(v)?;
+        self.direct = None;
+        Ok((out, std::mem::replace(&mut self.awaited, before)))
+    }
+
+    pub fn give_all(&mut self, v: Val) -> C<Val> {
         let s = self.units[self.fun.unit].yields;
+        if self.is_unset(&v) {
+            return Ok(Val { ty: Ty::Bot, ..v });
+        }
+        let v = self.unwrap(v, "iteration");
+        if let Ty::Inst(c) = &v.ty {
+            if self.has_member(*c, sym("__iter__")) {
+                let before = std::mem::replace(&mut self.awaited, false);
+                let args = crate::calls::Args { direct: true, ..crate::calls::plain_args(Vec::new()) };
+                let it = self.method_val(v, sym("__iter__"), &args)?;
+                return if std::mem::replace(&mut self.awaited, before) { Ok(it) } else { self.give_all(it) };
+            }
+        }
         if let Ty::Iter(t) = &v.ty {
             self.unify(s, *t);
             return Ok(own(self.q(&format!("co.give_all({}).await", self.owned(&v))), Ty::Dyn));
@@ -1893,6 +2264,9 @@ impl Gen {
     }
 
     pub fn await_val(&mut self, v: Val) -> C<Val> {
+        if self.is_unset(&v) {
+            return Ok(Val { ty: Ty::Bot, ..v });
+        }
         let s = self.units[self.fun.unit].yields;
         self.flow_slot(s, &Ty::Dyn);
         let v = self.dynamic(&v)?;
@@ -1932,7 +2306,11 @@ impl Gen {
         if let Some(args) = self.builtin_args(e, "range") {
             let mut vals = Vec::new();
             for a in args.iter() {
-                vals.push(self.expr(&a.value)?);
+                let v = self.expr(&a.value)?;
+                vals.push(match &v.ty {
+                    Ty::Opt(t) if **t == Ty::Int => own(self.range_key(&v)?.unwrap_or_default(), Ty::Int),
+                    _ => v,
+                });
             }
             let step = match args.len() {
                 3 => match &args[2].value.k {
@@ -1990,12 +2368,15 @@ impl Gen {
 
     pub fn each_step(&mut self, steps: &str, ty: Ty, label: &str, body: &mut dyn FnMut(&mut Gen, Val) -> C<()>) -> C<()> {
         let (it, x) = (self.temp("it"), self.temp("x"));
+        // The iterator goes right after the loop, with what a generator still has to do.
+        self.line("{");
         self.line(&format!("let mut {} = {};", it, steps));
         self.line(&format!("'{}: loop {{", label));
         let step = self.q(&format!("{}.step()", it));
         let line = format!("let {}: {} = match {} {{ Some(x) => x, None => break '{} }};", x, self.rty(&ty), step, label);
         self.line(&line);
         body(self, quiet(x, ty))?;
+        self.line("}");
         self.line("}");
         Ok(())
     }
@@ -2055,7 +2436,7 @@ impl Gen {
                 let (steps, ty) = self.steps(&args[0].value, keep)?;
                 let from = if args.len() == 2 {
                     let v = self.expr(&args[1].value)?;
-                    match self.int_key(&v)? {
+                    match self.range_key(&v)? {
                         Some(i) => i,
                         None => return self.err("enumerate() needs an int to start from"),
                     }
@@ -2106,6 +2487,7 @@ impl Gen {
                 let v = self.expr(&args[0].value)?;
                 match &v.ty {
                     Ty::List(s) => return Ok((format!("{}.iter_back()", self.recv(&v)), self.slot(*s))),
+                    Ty::Row(s) => return Ok((format!("List::of({}.items()).iter_back()", self.recv(&v)), self.slot(*s))),
                     Ty::Range => return Ok((format!("{}.iter_back()", self.recv(&v)), Ty::Int)),
                     Ty::Dict(k, _) => return Ok((format!("{}.iter_back()", self.recv(&v)), self.slot(*k))),
                     Ty::Tuple(_) => {
@@ -2145,7 +2527,7 @@ impl Gen {
         let mut parts = Vec::new();
         for a in args.iter() {
             let v = self.expr(&a.value)?;
-            match self.int_key(&v)? {
+            match self.range_key(&v)? {
                 Some(i) => parts.push(i),
                 None => return Ok(None),
             }
@@ -2184,7 +2566,7 @@ impl Gen {
     pub fn steps_of(&mut self, v: Val) -> C<(String, Ty)> {
         let v = self.unwrap(v, "iteration");
         Ok(match &v.ty {
-            Ty::List(s) | Ty::Set(s) | Ty::Dict(s, _) => (format!("{}.iter()", self.recv(&v)), self.slot(*s)),
+            Ty::List(s) | Ty::Set(s) | Ty::Dict(s, _) | Ty::Row(s) | Ty::Frozen(s) => (format!("{}.iter()", self.recv(&v)), self.slot(*s)),
             Ty::Str => (format!("{}.iter()", self.recv(&v)), Ty::Str),
             Ty::Range => (format!("{}.iter()", self.recv(&v)), Ty::Int),
             Ty::Iter(s) => (self.owned(&v), self.slot(*s)),
@@ -2192,10 +2574,10 @@ impl Gen {
                 let (code, ty) = self.tuple_list(&v)?;
                 (format!("{}.iter()", code), ty)
             }
-            Ty::Inst(c) if self.any_member(*c, sym("__iter__")) => {
+            Ty::Inst(c) if self.has_member(*c, sym("__iter__")) => {
                 let it = self.method_of(v.clone(), sym("__iter__"), Vec::new())?;
                 if let Ty::Inst(d) = &it.ty {
-                    if self.any_member(*d, sym("__next__")) {
+                    if self.has_member(*d, sym("__next__")) {
                         let t = self.temp("n");
                         self.fun.errs.push(String::new());
                         let next = self.method_of(place(t.clone(), it.ty.clone()), sym("__next__"), Vec::new())?;
@@ -2209,7 +2591,7 @@ impl Gen {
                 self.steps_of(it)?
             }
             _ => {
-                let ty = if self.is_open(&v) { Ty::Bot } else { Ty::Dyn };
+                let ty = if self.is_unset(&v) { Ty::Bot } else { Ty::Dyn };
                 let v = self.dynamic_ref(&v)?;
                 (self.q(&format!("each({})", v)), ty)
             }

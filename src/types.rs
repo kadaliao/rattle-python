@@ -27,6 +27,9 @@ pub enum Ty {
     Set(Slot),
     Dict(Slot, Slot),
     Iter(Slot),
+    // A tuple of any length whose items have one type, and a frozenset
+    Row(Slot),
+    Frozen(Slot),
     Tuple(Rc<Vec<Ty>>),
     // An object of a class of the program, or of one below it
     Inst(usize),
@@ -38,6 +41,8 @@ pub enum Ty {
     Module(usize),
     // A function of the runtime, or one of its classes, by its place in a table
     Native(usize),
+    // A method with its object, as in `add = items.append`. Only variables have this type.
+    Method(Rc<Ty>, Sym),
 }
 
 pub enum Link {
@@ -109,6 +114,11 @@ pub struct Unit {
     pub is_gen: bool,
     // An async generator
     pub is_agen: bool,
+    // Whether another one runs its body as a part of its own, and whether it is made as an object
+    pub direct: bool,
+    pub made: bool,
+    // Whether it has something to do when it stops halfway
+    pub tidy: bool,
     pub reached: bool,
     // Whether the program uses it as a value
     pub as_value: bool,
@@ -163,7 +173,12 @@ pub struct ClassInfo {
     pub needs_value: bool,
     pub as_value: bool,
     pub made: bool,
+    // Whether it only stands for the classes below it, which the program uses together
+    pub mixed: bool,
 }
+
+// A class of the program by its module and name
+pub type ClassKey = (usize, Sym);
 
 pub struct Module {
     pub name: String,

@@ -28,6 +28,9 @@ pub fn start(names: &'static [&'static str], program: fn() -> R<()>) {
             Err(e) => e.finish(),
         };
         run_at_exit();
+        if let Some(last) = AT_END.with(|slot| slot.take()) {
+            finalize(last());
+        }
         finish_output();
         code
     };
@@ -45,8 +48,14 @@ pub fn start(names: &'static [&'static str], program: fn() -> R<()>) {
 }
 
 thread_local! {
+    // Gives the values that the program still has at the end.
+    static AT_END: Cell<Option<&'static dyn Fn() -> Vec<V>>> = const { Cell::new(None) };
     // The functions that atexit was given
     static AT_EXIT: Cell<Option<&'static RefCell<Vec<V>>>> = const { Cell::new(None) };
+}
+
+pub fn at_end(last: Box<dyn Fn() -> Vec<V>>) {
+    AT_END.with(|slot| slot.set(Some(Box::leak(last))));
 }
 
 // The list of the functions to call at the end

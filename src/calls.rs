@@ -20,10 +20,12 @@ pub struct Args {
     pub items: Vec<(ArgKind, Val)>,
     // Code that has to run first
     pub lets: String,
+    // Whether all that is wanted is what the generator or coroutine gives in the end: `await f()`, `yield from f()`
+    pub direct: bool,
 }
 
 pub fn plain_args(pos: Vec<Val>) -> Args {
-    Args { pos, kw: Vec::new(), odd: false, items: Vec::new(), lets: String::new() }
+    Args { pos, kw: Vec::new(), odd: false, items: Vec::new(), lets: String::new(), direct: false }
 }
 
 const FUNCTIONS: &[&str] = &[
@@ -192,6 +194,42 @@ impl Gen {
         Ok(Some(out))
     }
 
+    // The same for a call with *args or **kwargs. The arguments before those go to their parameters as
+    // they are, and the runtime finds out where the others go. Also gives the code that has to run first.
+    fn bind_odd(&mut self, u: usize, args: &Args) -> C<(String, Vec<String>)> {
+        let def = self.units[u].def.clone();
+        let mut plain = 0;
+        while plain < args.items.len() && plain < def.params.len() && args.items[plain].0 == ArgKind::Pos
+            && matches!(def.params[plain].kind, ParamKind::Normal | ParamKind::PosOnly)
+        {
+            plain += 1;
+        }
+        let mut out = Vec::new();
+        for i in 0..plain {
+            let v = self.units[u].params[i];
+            let val = args.items[i].1.clone();
+            self.flow_var(v, &val.ty);
+            let ty = self.vars[v].ty.clone();
+            if !is_single(&ty) {
+                out.push(self.pass(&val, &ty)?);
+            }
+        }
+        let rest = Args { items: args.items[plain..].to_vec(), ..args.clone() };
+        let (a, k) = self.dynamic_args(vec!["V::None".to_string(); plain], &rest)?;
+        let defaults = self.default_values(u)?;
+        if !self.sigs.contains(&u) {
+            self.sigs.push(u);
+        }
+        let t = self.temp("a");
+        let code = self.q(&format!("bind_args(&SIG_{}, {}, &[{}], {}, {})", u, quote(&self.units[u].qual), defaults.join(", "), a, k));
+        for i in plain..def.params.len() {
+            let v = self.units[u].params[i];
+            self.flow_var(v, &Ty::Dyn);
+            out.push(format!("&{}[{}]", t, i));
+        }
+        Ok((format!("let {} = {}; ", t, code), out))
+    }
+
     // A value as an argument for a parameter of the type
     fn pass(&mut self, val: &Val, ty: &Ty) -> C<String> {
         if is_copy(ty) {
@@ -211,9 +249,25 @@ impl Gen {
             all.items.insert(0, (ArgKind::Pos, me));
         }
         let given = self.given_args(u)?;
+        let direct = args.direct && self.is_direct(u);
+        if args.odd {
+            if args.items.iter().any(|(k, v)| matches!(k, ArgKind::Star | ArgKind::DStar) && self.is_open(v)) {
+                return Ok(self.finish_call(u, "()".to_string()));
+            }
+            let (lets, codes) = self.bind_odd(u, &all)?;
+            let out = if direct { self.direct_call(u, given, codes) } else {
+                let code = self.unit_call(u, given, codes);
+                self.finish_call(u, code)
+            };
+            let code = if is_single(&out.ty) { format!("({{ {}; }})", out.code) } else { self.owned(&out) };
+            let out = own(self.wrap(&lets, &code), out.ty);
+            return Ok(self.wrapped(args, out));
+        }
         if let Some(codes) = self.bind(u, &all)? {
-            let code = self.unit_call(u, given, codes);
-            let out = self.finish_call(u, code);
+            let out = if direct { self.direct_call(u, given, codes) } else {
+                let code = self.unit_call(u, given, codes);
+                self.finish_call(u, code)
+            };
             return Ok(self.wrapped(args, out));
         }
         self.free(u);
@@ -225,7 +279,36 @@ impl Gen {
         let f = self.by_ref(&f);
         let (a, k) = self.dynamic_args(Vec::new(), &all)?;
         let out = own(self.q(&format!("call({}, {}, {})", f, a, k)), Ty::Dyn);
+        if direct {
+            let out = if self.units[u].def.is_async { self.await_val(out)? } else { self.give_all(out)? };
+            self.awaited = true;
+            return Ok(self.wrapped(args, out));
+        }
         Ok(self.wrapped(args, out))
+    }
+
+    // Whether the body of the unit may run as a part of the one at hand, which waits for it
+    pub fn is_direct(&self, u: usize) -> bool {
+        let (unit, own) = (&self.units[u], &self.units[self.fun.unit]);
+        own.is_gen && own.kind != UnitKind::Gen && unit.is_gen && !unit.is_agen && unit.kind != UnitKind::Gen
+            && unit.def.is_async == own.def.is_async
+    }
+
+    fn direct_call(&mut self, u: usize, given: Vec<String>, args: Vec<String>) -> Val {
+        self.awaited = true;
+        let from = self.fun.unit;
+        if !self.units[u].direct {
+            self.units[u].direct = true;
+            self.change("a direct await");
+        }
+        if self.units[u].tidy && !self.units[from].tidy {
+            self.units[from].tidy = true;
+            self.change("a finally in a generator");
+        }
+        self.unify(self.units[from].yields, self.units[u].yields);
+        let code = self.unit_call_as(u, given, args, true);
+        let (kind, ty) = if self.units[u].def.is_async { ("coroutine", self.units[u].ret.clone()) } else { ("generator", Ty::Dyn) };
+        own(self.q(&format!("ended({}.await, {})", code, quote(kind))), ty)
     }
 
     pub fn call_value(&mut self, f: Val, args: Vec<Val>) -> C<Val> {
@@ -238,7 +321,11 @@ impl Gen {
             Ty::Func(u) => self.call_unit(*u, None, args),
             Ty::Class(c) => self.construct(*c, args),
             Ty::Native(i) => self.call_native(*i, args),
-            Ty::Inst(c) if self.any_member(*c, sym("__call__")) => self.method_val(f.clone(), sym("__call__"), args),
+            Ty::Method(x, n) => {
+                let object = Val { code: format!("{}.object", f.code), ty: (**x).clone(), how: How::Place, quiet: f.quiet, name: String::new() };
+                self.method_val(object, *n, args)
+            }
+            Ty::Inst(c) if self.has_member(*c, sym("__call__")) => self.method_val(f.clone(), sym("__call__"), args),
             _ => {
                 if self.is_open(&f) {
                     return Ok(f);
@@ -440,6 +527,7 @@ impl Gen {
     // Calls
 
     pub fn call(&mut self, e: &Expr, f: &Expr, args: &Vec<Arg>) -> C<Val> {
+        let direct = self.direct.take() == Some(e.id);
         if let Some((path, last)) = Gen::plain_import(f, args) {
             return self.import_value(&path, last);
         }
@@ -467,12 +555,12 @@ impl Gen {
                 }
                 if let Ex::Call(s, sargs) = &obj.k {
                     if crate::scope::is_name(s, "super") && self.lookup(sym("super")).is_none() {
-                        if let Some(out) = self.super_call(sargs, *name, args)? {
+                        if let Some(out) = self.super_call(sargs, *name, args, direct)? {
                             return Ok(out);
                         }
                     }
                 }
-                return self.method_call(e, obj, *name, args);
+                return self.method_call(e, obj, *name, args, direct);
             }
             _ => {}
         }
@@ -484,7 +572,7 @@ impl Gen {
                 }
             }
         }
-        let args = self.args(args)?;
+        let args = Args { direct, ..self.args(args)? };
         self.call_val(f, &args)
     }
 
@@ -524,7 +612,7 @@ impl Gen {
     }
 
     // `super().name(...)` in a class whose objects are structs is a plain call.
-    fn super_call(&mut self, sargs: &Vec<Arg>, name: Sym, args: &Vec<Arg>) -> C<Option<Val>> {
+    fn super_call(&mut self, sargs: &Vec<Arg>, name: Sym, args: &Vec<Arg>, direct: bool) -> C<Option<Val>> {
         let (me, c) = match self.self_of_method() {
             Some(found) => found,
             None => return Ok(None),
@@ -532,7 +620,7 @@ impl Gen {
         if !self.classes[c].fixed || !(sargs.is_empty() || sargs.len() == 2) {
             return Ok(None);
         }
-        let args = self.args(args)?;
+        let args = Args { direct, ..self.args(args)? };
         let found = match self.classes[c].base {
             Some(b) => self.find_member(b, name),
             None => None,
@@ -553,13 +641,13 @@ impl Gen {
         self.method_val(v, name, &plain_args(args))
     }
 
-    fn method_call(&mut self, e: &Expr, obj: &Expr, name: Sym, args: &Vec<Arg>) -> C<Val> {
+    fn method_call(&mut self, e: &Expr, obj: &Expr, name: Sym, args: &Vec<Arg>, direct: bool) -> C<Val> {
         let v = self.expr(obj)?;
         let v = self.unwrap(v, &format!(".{}", name.text()));
         if let Some(out) = self.special_method(e, &v, name, args)? {
             return Ok(out);
         }
-        let args = self.args(args)?;
+        let args = Args { direct, ..self.args(args)? };
         let above = v.ty == Ty::Dyn && matches!(&obj.k, Ex::Call(f, _) if crate::scope::is_name(f, "super")) && self.lookup(sym("super")).is_none();
         if args.lets.is_empty() {
             self.above = above;
@@ -861,8 +949,13 @@ impl Gen {
                 _ => None,
             },
             Ty::Inst(_) => return self.inst_method(v, name, args),
-            Ty::List(_) | Ty::Set(_) | Ty::Dict(_, _) | Ty::Str | Ty::Iter(_) if !args.odd => {
+            Ty::List(_) | Ty::Set(_) | Ty::Dict(_, _) | Ty::Str | Ty::Iter(_) | Ty::Row(_) | Ty::Frozen(_) if !args.odd => {
                 let out = self.typed_method(&v, &name.text(), args)?;
+                if out.is_none() {
+                    if let Some(x) = args.pos.iter().find(|x| self.is_open(x)) {
+                        return Ok(x.clone());
+                    }
+                }
                 out.map(|out| self.wrapped(args, out))
             }
             _ => None,
@@ -874,8 +967,8 @@ impl Gen {
     }
 
     pub fn dynamic_method(&mut self, v: Val, name: Sym, args: &Args) -> C<Val> {
-        if self.is_open(&v) {
-            return Ok(v);
+        if self.is_unset(&v) {
+            return Ok(Val { ty: Ty::Bot, ..v });
         }
         let library = self.modules[self.units[self.fun.unit].module].library;
         if name.is("__class__") && !library && !self.any_class {
@@ -941,8 +1034,11 @@ impl Gen {
                         Some(own(format!("{}.append({})", recv, x), Ty::None))
                     }
                     ("pop", 0) => Some(own(self.q(&format!("{}.pop()", recv)), item)),
-                    ("pop", 1) if is_int(&args.pos[0].ty) => {
-                        let i = self.convert(&args.pos[0], &Ty::Int)?;
+                    ("pop", 1) if is_int(&args.pos[0].ty) || args.pos[0].ty == Ty::Dyn => {
+                        let i = match &args.pos[0].ty {
+                            Ty::Dyn => self.q(&format!("to_index({})", self.by_ref(&args.pos[0]))),
+                            _ => self.convert(&args.pos[0], &Ty::Int)?,
+                        };
                         Some(own(self.q(&format!("{}.pop_at({})", recv, i)), item))
                     }
                     ("insert", 2) if is_int(&args.pos[0].ty) => {
@@ -975,6 +1071,43 @@ impl Gen {
                         } else {
                             None
                         }
+                    }
+                    _ => None,
+                }
+            }
+            Ty::Row(s) => {
+                let item = self.slot(*s);
+                match (name, n) {
+                    ("index" | "count", 1) if self.rty(&item) == self.rty(&args.pos[0].ty) => {
+                        let x = self.by_ref(&args.pos[0]);
+                        Some(own(self.q(&format!("{}.{}({})", self.recv(v), name, x)), Ty::Int))
+                    }
+                    _ => None,
+                }
+            }
+            Ty::Frozen(s) => {
+                let (inner, other) = match args.pos.first() {
+                    Some(x) => match &x.ty {
+                        Ty::Set(t) => (Some(*t), self.by_ref(x)),
+                        Ty::Frozen(t) => (Some(*t), format!("&{}.0", self.recv(x))),
+                        _ => (None, String::new()),
+                    },
+                    None => (None, String::new()),
+                };
+                match (name, n, inner) {
+                    ("copy", 0, _) => Some(own(self.owned(v), ty.clone())),
+                    ("union" | "intersection" | "difference" | "symmetric_difference", 1, Some(t)) => {
+                        self.unify(*s, t);
+                        Some(own(format!("Frozen({})", self.q(&format!("{}.0.{}({})", self.recv(v), name, other))), ty.clone()))
+                    }
+                    ("issubset" | "isdisjoint", 1, Some(t)) => {
+                        self.unify(*s, t);
+                        let run = if name == "issubset" { "is_subset" } else { "is_disjoint" };
+                        Some(own(self.q(&format!("{}.0.{}({})", self.recv(v), run, other)), Ty::Bool))
+                    }
+                    ("issuperset", 1, Some(t)) => {
+                        self.unify(*s, t);
+                        Some(own(self.q(&format!("({}).is_subset(&{}.0)", other, self.recv(v))), Ty::Bool))
                     }
                     _ => None,
                 }
@@ -1172,10 +1305,39 @@ impl Gen {
             return Ok(own(code, Ty::List(s)));
         }
         let x = self.cast("x".to_string(), &Ty::Str, &ty)?;
-        Ok(own(format!("List::of({}.0.borrow().clone().into_iter().map(|x| {}).collect())", code, x), Ty::List(s)))
+        Ok(own(format!("List::of({}.items().into_iter().map(|x| {}).collect())", code, x), Ty::List(s)))
     }
 
     // Builtin functions
+
+    // tuple(x) or frozenset(x), where the compiler finds a type for the items
+    fn fixed_items(&mut self, e: &Expr, from: &Expr, is_row: bool) -> C<Option<Val>> {
+        let s = self.site(e.id, 0);
+        let fits = |g: &Gen| {
+            let t = g.slot(s);
+            t != Ty::Dyn && !is_single(&t) && !g.has_dict(&t)
+        };
+        if !fits(self) {
+            return Ok(None);
+        }
+        let ty = if is_row { Ty::Row(s) } else { Ty::Frozen(s) };
+        let code = if let Ex::Comp(CompKind::Gen, _, _, _) = &from.k {
+            let made = self.collect_comp(e, from, is_row)?;
+            if is_row { format!("Row::of({}.into_items())", made.code) } else { format!("Frozen({})", made.code) }
+        } else {
+            let (steps, ty) = self.steps(from, false)?;
+            self.flow_slot(s, &ty);
+            let to = self.slot(s);
+            let steps = self.steps_as(steps, &ty, &to)?;
+            self.q(&format!("{}({})", if is_row { "to_row" } else { "to_frozen" }, steps))
+        };
+        // Without a type for the items the values are dynamic ones, which costs less.
+        if !fits(self) { 
+            self.change("the items of a tuple");
+            return Ok(Some(Val { ty: Ty::Bot, ..quiet("V::None".to_string(), Ty::Bot) }));
+        }
+        Ok(Some(own(code, ty)))
+    }
 
     pub fn call_builtin(&mut self, name: &str, args: Vec<Val>) -> C<Val> {
         let args = plain_args(args);
@@ -1216,14 +1378,24 @@ impl Gen {
         let v = args.pos[0].clone();
         let v = if matches!(name, "len" | "abs" | "ord" | "round" | "int" | "float") { self.unwrap(v, name) } else { v };
         let is_quiet = v.quiet;
+        if self.is_open(&v) {
+            let ty = match name {
+                "len" | "ord" | "hash" | "id" => Ty::Int,
+                "float" => Ty::Float,
+                "str" | "repr" | "chr" | "ascii" | "hex" | "bin" | "oct" | "format" => Ty::Str,
+                "bool" | "callable" | "isinstance" | "issubclass" | "hasattr" => Ty::Bool,
+                _ => Ty::Bot,
+            };
+            return Ok(Some(Val { ty, ..v }));
+        }
         let out = match (name, n) {
             ("len", 1) => match &v.ty {
-                Ty::List(_) | Ty::Set(_) | Ty::Dict(_, _) | Ty::Str => {
+                Ty::List(_) | Ty::Set(_) | Ty::Dict(_, _) | Ty::Str | Ty::Row(_) | Ty::Frozen(_) => {
                     return Ok(Some(Val { quiet: is_quiet, ..own(self.brief(&[&v], format!("{}.len()", self.peek(&v))), Ty::Int) }));
                 }
                 Ty::Range => return Ok(Some(own(format!("{}.len()", self.recv(&v)), Ty::Int))),
                 Ty::Tuple(items) if is_quiet => return Ok(Some(quiet(int_literal(items.len() as i64), Ty::Int))),
-                Ty::Inst(c) if self.any_member(*c, sym("__len__")) => {
+                Ty::Inst(c) if self.has_member(*c, sym("__len__")) => {
                     let out = self.method_of(v.clone(), sym("__len__"), Vec::new())?;
                     if out.ty == Ty::Int { Some(out) } else {
                         let out = self.dynamic_ref(&out)?;
@@ -1242,7 +1414,7 @@ impl Gen {
                 }
                 Ty::Float => Some(own(format!("{}.abs()", self.owned(&v)), Ty::Float)),
                 Ty::Num => Some(own(self.q(&format!("num_abs({})", self.owned(&v))), Ty::Num)),
-                Ty::Inst(c) if self.any_member(*c, sym("__abs__")) => return Ok(Some(self.method_of(v.clone(), sym("__abs__"), Vec::new())?)),
+                Ty::Inst(c) if self.has_member(*c, sym("__abs__")) => return Ok(Some(self.method_of(v.clone(), sym("__abs__"), Vec::new())?)),
                 _ => None,
             },
             ("int", 1) => match &v.ty {
@@ -1302,7 +1474,7 @@ impl Gen {
             ("min" | "max", 2 | 3 | 4) => return self.best_of(name == "max", &args.pos),
             ("sum", 1) => {
                 let item = match &v.ty {
-                    Ty::List(s) | Ty::Set(s) | Ty::Iter(s) | Ty::Dict(s, _) => self.slot(*s),
+                    Ty::List(s) | Ty::Set(s) | Ty::Iter(s) | Ty::Dict(s, _) | Ty::Row(s) | Ty::Frozen(s) => self.slot(*s),
                     Ty::Range => Ty::Int,
                     _ => return Ok(None),
                 };
@@ -1337,7 +1509,7 @@ impl Gen {
                         Some(own(format!("(match {} {{ Some(x) => {}, None => {} }})", step, x, default), out))
                     }
                 }
-                Ty::Inst(c) if n == 1 && self.any_member(*c, sym("__next__")) => {
+                Ty::Inst(c) if n == 1 && self.has_member(*c, sym("__next__")) => {
                     return Ok(Some(self.method_of(v.clone(), sym("__next__"), Vec::new())?));
                 }
                 _ => None,
@@ -1428,7 +1600,7 @@ impl Gen {
                 }
             }
             "list" | "set" | "tuple" | "sorted" | "frozenset" if only(&["key", "reverse"]) && count == 1 => {
-                if name == "list" && args.len() == 1 && !matches!(args[0].value.k, Ex::Comp(_, _, _, _)) {
+                if name == "list" && args.len() == 1 && matches!(args[0].value.k, Ex::Name(_) | Ex::Attr(_, _) | Ex::Index(_, _) | Ex::List(_)) {
                     let v = self.expr(&args[0].value)?;
                     if let Ty::List(_) = &v.ty {
                         return Ok(own(format!("{}.copy()", self.recv(&v)), self.fresh_list(e, &v.ty)));
@@ -1437,6 +1609,11 @@ impl Gen {
                 if name == "list" || name == "set" {
                     if let Ex::Comp(CompKind::Gen, _, _, _) = &args[0].value.k {
                         return self.collect_comp(e, &args[0].value, name == "list");
+                    }
+                }
+                if name == "tuple" || name == "frozenset" {
+                    if let Some(v) = self.fixed_items(e, &args[0].value, name == "tuple")? {
+                        return Ok(v);
                     }
                 }
                 let (steps, ty) = self.steps(&args[0].value, false)?;
@@ -1620,7 +1797,7 @@ impl Gen {
                 if let Ty::Iter(_) = &v.ty {
                     return Ok(v);
                 }
-                if matches!(v.ty, Ty::List(_) | Ty::Set(_) | Ty::Dict(_, _) | Ty::Str | Ty::Range | Ty::Tuple(_)) {
+                if matches!(v.ty, Ty::List(_) | Ty::Set(_) | Ty::Dict(_, _) | Ty::Str | Ty::Range | Ty::Tuple(_) | Ty::Row(_) | Ty::Frozen(_)) {
                     let (steps, ty) = self.steps_of(v)?;
                     let s = self.site(e.id, 0);
                     self.flow_slot(s, &ty);
@@ -1628,7 +1805,7 @@ impl Gen {
                     return Ok(own(self.boxed_steps(steps, &ty, &to)?, Ty::Iter(s)));
                 }
                 if let Ty::Inst(c) = &v.ty {
-                    if self.any_member(*c, sym("__iter__")) {
+                    if self.has_member(*c, sym("__iter__")) {
                         return self.method_of(v, sym("__iter__"), Vec::new());
                     }
                 }

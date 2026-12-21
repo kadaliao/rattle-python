@@ -198,13 +198,10 @@ pub trait Value: Clone + 'static {
         Ok(List::of(out))
     }
     fn set_to_v(s: &Set<Self>) -> V {
-        let out = Set::new();
-        for x in s.items() {
-            if out.add(x.to_v()).is_err() {
-                break;
-            }
+        match s.mapped(&|x| Ok(x.to_v())) {
+            Ok(set) => V::Set(set),
+            Err(_) => V::Set(Set::new()),
         }
-        V::Set(out)
     }
     fn set_from_v(v: &V) -> R<Set<Self>> {
         let out = Set::new();

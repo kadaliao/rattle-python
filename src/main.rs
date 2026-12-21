@@ -93,11 +93,13 @@ fn run(args: Vec<String>) -> i32 {
     };
     search.insert(0, folder(&file));
     let mut dynamic = Vec::new();
+    let mut unions = Vec::new();
     loop {
         let mut g = compiler::Gen::new(search.clone(), modules::library());
         g.big_ints = big_ints;
         g.trace = trace;
         g.dynamic_names = dynamic.clone();
+        g.unions = unions.clone();
         let done = match g.add_module("__main__", &src, &file, false, false) {
             Ok(m) => match g.load_late(&include) {
                 Ok(()) => {
@@ -117,9 +119,10 @@ fn run(args: Vec<String>) -> i32 {
                 return 0;
             }
             Err(e) => {
-                // A class turned out to need more than a struct has.
-                if g.dynamic_names.len() > dynamic.len() {
+                // A class turned out to need more than a struct has, or to belong together with others.
+                if g.dynamic_names.len() > dynamic.len() || g.united {
                     dynamic = g.dynamic_names.clone();
+                    unions = g.unions.clone();
                     continue;
                 }
                 eprintln!("{}", e);

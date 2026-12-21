@@ -18,7 +18,7 @@ enum Test {
     Other(Val),
 }
 
-fn is_special(name: &str) -> bool {
+pub fn is_special(name: &str) -> bool {
     name.starts_with("__") && name.ends_with("__")
 }
 
@@ -53,6 +53,8 @@ fn type_id(t: &Ty) -> Option<usize> {
         Ty::Range => 14,
         Ty::List(_) => 9,
         Ty::Set(_) => 12,
+        Ty::Row(_) => 10,
+        Ty::Frozen(_) => 13,
         Ty::Dict(_, _) => 11,
         Ty::Tuple(_) => 10,
         Ty::Native(i) if crate::modules::native_class(*i).is_some() => 1,
@@ -74,13 +76,40 @@ fn has_return(body: &Vec<Stmt>) -> bool {
     body.iter().any(|s| matches!(s.k, St::Return(_)) || stmt_blocks(s).iter().any(|b| has_return(b)))
 }
 
+// Whether objects of a builtin type have the method
+fn has_method(t: &Ty, name: &str) -> bool {
+    match t {
+        Ty::List(_) => matches!(name, "append" | "extend" | "insert" | "pop" | "remove" | "index" | "count" | "reverse" | "clear" | "copy" | "sort"),
+        Ty::Set(_) => matches!(name, "add" | "remove" | "discard" | "pop" | "clear" | "copy" | "update" | "union" | "intersection"
+            | "difference" | "issubset" | "issuperset" | "isdisjoint"),
+        Ty::Dict(_, _) => matches!(name, "get" | "pop" | "popitem" | "setdefault" | "update" | "clear" | "copy" | "keys" | "values" | "items"),
+        Ty::Str => matches!(name, "join" | "startswith" | "endswith" | "split" | "strip" | "lstrip" | "rstrip" | "lower" | "upper" | "find"
+            | "rfind" | "index" | "rindex" | "replace" | "count" | "format" | "encode" | "splitlines" | "partition" | "rpartition" | "rsplit"
+            | "isdigit" | "isalpha" | "isalnum" | "isspace" | "isupper" | "islower" | "isidentifier" | "zfill" | "ljust" | "rjust" | "center"
+            | "title" | "capitalize" | "swapcase" | "translate" | "expandtabs"),
+        _ => false,
+    }
+}
+
 impl Gen {
     // Asks to start again with a class, and those that come from it, made when the program runs
     pub fn make_dynamic<T>(&mut self, c: usize) -> C<T> {
-        let f = self.classes[c].family;
-        let key = (self.classes[f].module, self.classes[f].name);
-        if !self.dynamic_names.contains(&key) {
-            self.dynamic_names.push(key);
+        let mut keys = self.class_keys(c);
+        if keys.len() > 1 && !self.classes[c].mixed {
+            // Only the class at the top of its own line, not all that it is used together with
+            let mut top = c;
+            while let Some(b) = self.classes[top].base {
+                if self.classes[b].mixed {
+                    break;
+                }
+                top = b;
+            }
+            keys = vec![(self.classes[top].module, self.classes[top].name)];
+        }
+        for key in keys {
+            if !self.dynamic_names.contains(&key) {
+                self.dynamic_names.push(key);
+            }
         }
         Err(RESTART.to_string())
     }
@@ -200,7 +229,8 @@ impl Gen {
         let mut out: Vec<(Option<(usize, Member)>, Vec<usize>)> = Vec::new();
         for i in self.made_below(c) {
             let found = self.find_member(i, name);
-            match out.iter().position(|(m, _)| *m == found) {
+            // Each class without the member is on its own, as what happens then tells its name.
+            match out.iter().position(|(m, _)| m.is_some() && *m == found) {
                 Some(at) => out[at].1.push(i),
                 None => out.push((found, vec![i])),
             }
@@ -209,6 +239,36 @@ impl Gen {
             out.push((self.find_member(c, name), vec![c]));
         }
         out
+    }
+
+    // Whether some of the classes at or below `c` have the member, but not all
+    pub fn is_partial(&self, c: usize, name: Sym) -> bool {
+        let made = self.made_below(c);
+        made.len() > 1 && made.iter().any(|d| self.find_member(*d, name).is_some())
+            && !made.iter().all(|d| self.find_member(*d, name).is_some())
+    }
+
+    // Whether the objects of a class all have the method
+    pub fn has_member(&self, c: usize, name: Sym) -> bool {
+        self.any_member(c, name) && !self.is_partial(c, name)
+    }
+
+    // Where only some of the classes that an object may be of have one of the methods, does what `run` does
+    // with the object for each class on its own.
+    pub fn split(&mut self, v: &Val, names: &[&str], run: &mut dyn FnMut(&mut Gen, &Val) -> C<Val>) -> C<Option<Val>> {
+        let c = match &v.ty {
+            Ty::Inst(c) if names.iter().any(|n| self.is_partial(*c, sym(n))) => *c,
+            _ => return Ok(None),
+        };
+        let mut lets = String::new();
+        let obj = self.settle(v.clone(), &mut lets);
+        let mut arms = Vec::new();
+        for d in self.made_below(c) {
+            let out = run(self, &Val { ty: Ty::Inst(d), ..obj.clone() })?;
+            arms.push((vec![d], out));
+        }
+        let out = self.by_class(&obj.code, arms)?;
+        Ok(Some(own(self.wrap(&lets, &out.code), out.ty)))
     }
 
     fn is_multi(&self, c: usize) -> bool {
@@ -259,12 +319,46 @@ impl Gen {
         let new = self.join(&old, &t);
         if !self.same_ty(&old, &new) {
             let name = self.classes[f].fields[i].name.text();
+            if new == Ty::Dyn { self.why(&format!("field {}", name), &old, &t); }
             self.change(&format!("field {}", name));
             self.classes[f].fields[i].ty = new;
         }
     }
 
-    // Whether __init__ gives the field its value before anything can read it, for all objects of the family
+    // Notes that objects of a class may have a field.
+    fn note_owner(&mut self, d: usize, name: Sym) {
+        if self.owners.get(&name).is_some_and(|all| all.contains(&d)) {
+            return;
+        }
+        match self.owners.get_mut(&name) {
+            Some(all) => all.push(d),
+            None => {
+                self.owners.insert(name, vec![d]);
+            }
+        }
+        self.change("a class with a field");
+    }
+
+    fn is_owner(&self, d: usize, name: Sym) -> bool {
+        self.owners.get(&name).is_some_and(|all| all.contains(&d))
+    }
+
+    // The error for a field that an object doesn't have, where `obj` is the code of the object
+    fn missing(&self, c: usize, obj: &str, name: &str) -> String {
+        let made = self.made_below(c);
+        if made.len() < 2 {
+            let shown = self.classes[if made.is_empty() { c } else { made[0] }].name.text();
+            return format!("no_attribute({}, {})", quote(&shown), quote(name));
+        }
+        let mut arms = String::new();
+        for (at, d) in made.iter().enumerate() {
+            let head = if at + 1 == made.len() { "_".to_string() } else { format!("{}", d) };
+            arms.push_str(&format!("{} => {}, ", head, quote(&self.classes[*d].name.text())));
+        }
+        format!("no_attribute(match {}.class {{ {}}}, {})", obj, arms, quote(name))
+    }
+
+    // Whether the objects that have the field all get its value in __init__, before anything can read it
     fn is_sure(&mut self, c: usize, i: usize) -> bool {
         let f = self.classes[c].family;
         if !is_copy(&self.classes[f].fields[i].ty) || zero(&self.classes[f].fields[i].ty).is_none() {
@@ -272,7 +366,7 @@ impl Gen {
         }
         let name = self.classes[f].fields[i].name;
         for d in self.made_below(f) {
-            if !self.sure_set(d).contains(&name) {
+            if self.is_owner(d, name) && !self.sure_set(d).contains(&name) {
                 return false;
             }
         }
@@ -385,10 +479,39 @@ impl Gen {
         let f = self.classes[c].family;
         let ty = self.classes[f].fields[i].ty.clone();
         let code = self.field_code(c, i);
-        let name = format!("{}.{}", self.classes[c].name.text(), self.classes[f].fields[i].name.text());
+        let field = self.classes[f].fields[i].name;
+        let made = self.made_below(c);
+        let shown = self.classes[if made.len() == 1 { made[0] } else { c }].name.text();
+        let mut name = format!("{}.{}", shown, field.text());
+        if made.len() > 1 && obj.quiet && matches!(obj.how, How::Place | How::Ref) {
+            name = format!("label_{}({}.class, {})", f, obj.code, i);
+        }
+        if made.len() > 1 && !(obj.quiet && matches!(obj.how, How::Place | How::Ref)) && made.iter().any(|d| !self.sure_set(*d).contains(&field)) {
+            // The error needs the object once more.
+            let mut lets = String::new();
+            let obj = self.settle(obj.clone(), &mut lets);
+            if !lets.is_empty() {
+                let out = self.read_field(&obj, c, i);
+                let read = self.owned(&out);
+                return own(self.wrap(&lets, &read), ty);
+            }
+        }
+        let lacking: Vec<usize> = made.iter().filter(|d| !self.is_owner(**d, field)).map(|d| *d).collect();
+        if self.settled && !lacking.is_empty() && is_copy(&ty) && self.is_sure(c, i) {
+            // The field has a value in objects of any class, but these don't have the field.
+            let mut lets = String::new();
+            let obj = self.settle(obj.clone(), &mut lets);
+            let ids: Vec<String> = lacking.iter().map(|d| format!("{}", d)).collect();
+            let test = if lacking.len() == made.len() { "true".to_string() } else {
+                format!("matches!({}.class, {})", obj.code, ids.join(" | "))
+            };
+            let fail = self.fail(&self.missing(c, &obj.code, &field.text()));
+            let read = format!("({{ if {} {{ {}; }} {}.{}.get() }})", test, fail, obj.code, code);
+            return own(self.wrap(&lets, &read), ty);
+        }
         if is_copy(&ty) {
             let read = self.brief(&[obj], format!("{}.{}.get()", self.peek(obj), code));
-            let read = if self.is_sure(c, i) { read } else { self.q(&format!("defined({}, {})", read, quote(&name))) };
+            let read = if self.is_sure(c, i) { read } else { self.q(&format!("defined({}, {})", read, crate::compiler::shown_field(&name))) };
             return Val { quiet: obj.quiet, ..own(read, ty) };
         }
         let code = format!("{}.{}", self.recv(obj), code);
@@ -398,6 +521,10 @@ impl Gen {
     fn write_field(&mut self, obj: &Val, c: usize, i: usize, val: &Val) -> C<()> {
         self.flow_field(c, i, &val.ty);
         let f = self.classes[c].family;
+        let name = self.classes[f].fields[i].name;
+        for d in self.made_below(c) {
+            self.note_owner(d, name);
+        }
         let ty = self.classes[f].fields[i].ty.clone();
         let value = self.convert(val, &ty)?;
         let code = format!("{}.{}", self.recv(obj), self.field_code(c, i));
@@ -415,6 +542,9 @@ impl Gen {
     pub fn get_attr(&mut self, v: Val, name: Sym) -> C<Val> {
         let text = name.text().to_string();
         let v = self.unwrap(v, &format!(".{}", text));
+        if self.is_unset(&v) && !is_special(&text) {
+            return Ok(Val { ty: Ty::Bot, ..v });
+        }
         match &v.ty {
             Ty::Bot => return Ok(v),
             Ty::Module(m) => return self.module_attr(*m, name),
@@ -438,9 +568,17 @@ impl Gen {
                 return Ok(self.str_literal(&shown));
             }
             Ty::Inst(c) => return self.inst_attr(v.clone(), *c, name),
+            Ty::List(_) | Ty::Set(_) | Ty::Dict(_, _) | Ty::Str if has_method(&v.ty, &text) => return Ok(self.bound(&v, name)),
             _ => {}
         }
         self.dynamic_attr(&v, name)
+    }
+
+    // A method with its object
+    fn bound(&mut self, v: &Val, name: Sym) -> Val {
+        let id = self.name_id(name);
+        let code = format!("Method {{ object: {}, name: {} }}", self.owned(v), id);
+        Val { quiet: v.quiet, ..own(code, Ty::Method(Rc::new(v.ty.clone()), name)) }
     }
 
     fn dynamic_attr(&mut self, v: &Val, name: Sym) -> C<Val> {
@@ -465,8 +603,10 @@ impl Gen {
                 Some(i) => Ok(self.read_field(&v, c, i)),
                 None if is_special(&text) || self.has_extra(c) => self.dynamic_attr(&v, name),
                 None => {
-                    let shown = self.classes[c].name.text();
-                    Ok(self.throw(&format!("no_attribute({}, {})", quote(&shown), quote(&text))))
+                    let mut lets = String::new();
+                    let obj = self.settle(v, &mut lets);
+                    let out = self.throw(&self.missing(c, &obj.code, &text));
+                    Ok(Val { code: self.wrap(&lets, &out.code), ..out })
                 }
             };
         }
@@ -476,6 +616,9 @@ impl Gen {
                 if let Some((_, Member::Static(u))) = &groups[0].0 {
                     return Ok(quiet("()".to_string(), Ty::Func(*u)));
                 }
+            }
+            if field.is_none() && !is_special(&text) && groups.iter().all(|(m, _)| matches!(m, Some((_, Member::Method(_))))) {
+                return Ok(self.bound(&v, name));
             }
             return self.dynamic_attr(&v, name);
         }
@@ -509,7 +652,10 @@ impl Gen {
                     }
                 }
                 _ => match field {
-                    Some(i) => self.read_field(&obj, c, i),
+                    Some(i) => {
+                        let d = classes[0];
+                        self.read_field(&Val { ty: Ty::Inst(d), ..obj.clone() }, d, i)
+                    }
                     None => {
                         let shown = self.classes[classes[0]].name.text();
                         self.throw(&format!("no_attribute({}, {})", quote(&shown), quote(&text)))
@@ -529,6 +675,9 @@ impl Gen {
     pub fn set_attr(&mut self, v: Val, name: Sym, val: Val) -> C<()> {
         let text = name.text().to_string();
         let v = self.unwrap(v, &format!(".{}", text));
+        if self.is_unset(&v) {
+            return Ok(());
+        }
         match &v.ty {
             Ty::Bot => return Ok(()),
             Ty::Inst(c) => {
@@ -682,6 +831,10 @@ impl Gen {
                 }
             }
         }
+        given.direct = given.direct && groups.iter().all(|(m, _)| match m {
+            Some((_, Member::Method(u) | Member::Static(u) | Member::ClassMethod(u))) => self.is_direct(*u),
+            _ => false,
+        });
         // What the arguments need runs before the object is looked at.
         let before = std::mem::replace(&mut given.lets, String::new());
         let mut arms = Vec::new();
@@ -805,6 +958,41 @@ impl Gen {
         info.needs_value || info.as_value || self.classes[info.family].escapes
     }
 
+    // `type(v).__name__` for an object, which doesn't need its class as a value
+    pub fn class_label(&mut self, e: &Expr) -> C<Option<Val>> {
+        let obj = match &e.k {
+            Ex::Call(f, args) if args.len() == 1 && args[0].kind == ArgKind::Pos && is_name(f, "type") && self.lookup(sym("type")).is_none() => &args[0].value,
+            Ex::Attr(x, n) if n.is("__class__") => x,
+            _ => return Ok(None),
+        };
+        if !matches!(obj.k, Ex::Name(_) | Ex::Attr(_, _)) {
+            return Ok(None);
+        }
+        let v = self.expr(obj)?;
+        if self.is_open(&v) {
+            return Ok(Some(Val { ty: Ty::Str, ..v }));
+        }
+        let c = match &v.ty {
+            Ty::Inst(c) => *c,
+            _ => return Ok(None),
+        };
+        let made = self.made_below(c);
+        if made.is_empty() {
+            return Ok(None);
+        }
+        let mut lets = String::new();
+        let v = self.settle(v, &mut lets);
+        let mut arms = Vec::new();
+        for d in made {
+            let shown = self.classes[d].name.text().to_string();
+            let shown = self.str_literal(&shown);
+            arms.push((vec![d], shown));
+        }
+        let out = if arms.len() == 1 { arms.remove(0).1 } else { self.by_class(&v.code, arms)? };
+        let code = self.owned(&out);
+        Ok(Some(own(self.wrap(&lets, &code), Ty::Str)))
+    }
+
     // type(v)
     pub fn type_of(&mut self, v: Val) -> C<Val> {
         match &v.ty {
@@ -825,7 +1013,7 @@ impl Gen {
                 let out = self.by_class(&obj.code, arms)?;
                 Ok(own(self.wrap(&lets, &out.code), out.ty))
             }
-            Ty::Dyn | Ty::Bot | Ty::Opt(_) | Ty::Num | Ty::Iter(_) => {
+            Ty::Dyn | Ty::Bot | Ty::Opt(_) | Ty::Num | Ty::Iter(_) | Ty::Method(_, _) => {
                 // The library only asks classes for their names and the like, and doesn't call them.
                 let library = self.modules[self.units[self.fun.unit].module].library;
                 if !self.only_compared && !self.any_class && !library {
@@ -1068,11 +1256,11 @@ impl Gen {
 
     fn write_class_value(&mut self, i: usize, def: &Rc<Class>) -> C<()> {
         let base = match self.classes[i].base {
-            Some(b) => {
+            Some(b) if !self.classes[b].mixed => {
                 let b = self.class_value(b)?;
                 self.by_ref(&b)
             }
-            None => String::new(),
+            _ => String::new(),
         };
         let mut attrs = Vec::new();
         for (name, m) in self.classes[i].members.clone() {
@@ -1278,6 +1466,11 @@ impl Gen {
             }
             for k in 0..self.classes[i].fields.len() {
                 let name = self.classes[i].fields[k].name;
+                if self.any_set || self.dyn_sets.iter().any(|(n, _)| *n == name) {
+                    for d in self.made_below(i) {
+                        self.note_owner(d, name);
+                    }
+                }
                 if self.is_read(name) {
                     let t = self.classes[i].fields[k].ty.clone();
                     self.escape(&t);
@@ -1385,6 +1578,18 @@ impl Gen {
                 name, param, name, name, values));
         } else {
             out.push_str(&format!("#[inline]\nfn new_{}({}) -> Rc<{}> {{\nRc::new({} {{\n{}}})\n}}\n\n", name, param, name, name, values));
+        }
+
+        if multi {
+            // The class and field that an error names
+            out.push_str(&format!("fn label_{}(class: u32, field: u32) -> &'static str {{\nmatch (class, field) {{\n", f));
+            for d in self.made_below(f) {
+                for i in 0..self.classes[f].fields.len() {
+                    let text = format!("{}.{}", self.classes[d].name.text(), self.classes[f].fields[i].name.text());
+                    out.push_str(&format!("({}, {}) => {},\n", d, i, quote(&text)));
+                }
+            }
+            out.push_str("_ => \"\",\n}\n}\n\n");
         }
 
         // Object: what the runtime can do with a dynamic value
@@ -1525,10 +1730,9 @@ impl Gen {
             out.push_str(&format!("fn cast(_v: &Rc<dyn Object>) -> Option<Rc<{}>> {{\nNone\n}}\n", name));
         }
         let me = place("me".to_string(), Ty::Inst(f));
-        let module = self.shown_module(self.classes[f].module);
         for (head, special) in [("repr_of", "__repr__"), ("show_of", "__str__")] {
             let head = format!("fn {}(me: &Rc<{}>, out: &mut String) -> R<()>", head, name);
-            let (made, me, module) = (made.clone(), me.clone(), module.clone());
+            let (made, me) = (made.clone(), me.clone());
             let code = self.method_text(unit, &head, &mut |g: &mut Gen| {
                 g.each_class(f, &made, special, &mut |g: &mut Gen, found: bool, c: usize| {
                     if found {
@@ -1541,6 +1745,7 @@ impl Gen {
                     } else if special == "__str__" {
                         g.line(&format!("{}::repr_of(me, out)?;", name));
                     } else {
+                        let module = g.shown_module(g.classes[c].module);
                         g.line(&format!("object_text({}, address(&**me), out);", quote(&format!("{}.{}", module, g.classes[c].qual))));
                     }
                     Ok(())
@@ -1575,6 +1780,25 @@ impl Gen {
         out.push_str(&code);
         let head = format!("fn hash_of(me: &Rc<{}>) -> R<i64>", name);
         let code = self.method_text(unit, &head, &mut |g: &mut Gen| {
+            let me = reference("me".to_string(), Ty::Inst(f));
+            let parts = g.split(&me, &["__hash__", "__eq__"], &mut |g: &mut Gen, v: &Val| {
+                let c = match &v.ty { Ty::Inst(c) => *c, _ => f };
+                if g.any_member(c, sym("__hash__")) {
+                    let out = g.method_of(v.clone(), sym("__hash__"), Vec::new())?;
+                    let out = g.dynamic_ref(&out)?;
+                    return Ok(own(g.q(&format!("to_index({})", out)), Ty::Int));
+                }
+                if g.any_member(c, sym("__eq__")) {
+                    let out = g.throw(&format!("unhashable({})", quote(&g.classes[c].name.text())));
+                    return Ok(out);
+                }
+                Ok(own("(address(&**me) >> 4) as i64".to_string(), Ty::Int))
+            })?;
+            if let Some(v) = parts {
+                let code = g.owned(&v);
+                g.line(&format!("Ok({})", code));
+                return Ok(());
+            }
             let shown = g.classes[f].name.text();
             if g.any_member(f, sym("__hash__")) {
                 let v = g.method_of(reference("me".to_string(), Ty::Inst(f)), sym("__hash__"), Vec::new())?;

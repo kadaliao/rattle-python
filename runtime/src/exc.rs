@@ -492,6 +492,13 @@ pub fn operand<'a, T>(v: &'a Option<T>, what: &str) -> R<&'a T> {
     }
 }
 
+pub fn known_index(v: &Option<i64>) -> R<i64> {
+    match v {
+        Some(i) => Ok(*i),
+        None => Err(type_error("'NoneType' object cannot be interpreted as an integer")),
+    }
+}
+
 #[cold]
 #[inline(never)]
 fn bad_none(what: &str) -> Exc {

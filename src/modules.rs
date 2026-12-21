@@ -326,6 +326,16 @@ impl Gen {
         }
         let m = self.modules.len();
         let unit = self.units.len();
+        if library && name == "cmath" {
+            self.any_complex = true;
+        }
+        if library && matches!(name, "decimal" | "fractions") {
+            // Their numbers are classes of the runtime.
+            for op in ["add", "sub", "mul", "truediv"].iter() {
+                self.dyn_defs.push((m, sym(&format!("__{}__", op))));
+                self.dyn_defs.push((m, sym(&format!("__r{}__", op))));
+            }
+        }
         self.modules.push(Module {
             name: name.to_string(),
             file: file.to_string(),
@@ -457,7 +467,15 @@ impl Gen {
 
     // What importing means for the variables
 
+    fn note_timed(&mut self, path: &str) {
+        let here = self.units[self.scan.unit].module;
+        if matches!(path, "datetime" | "_pydatetime") || here > 0 && self.modules[here].name.as_str() == "_pydatetime" {
+            self.timed.push(here);
+        }
+    }
+
     pub fn scan_import(&mut self, path: &str) -> C<()> {
+        self.note_timed(path);
         for p in prefixes(path) {
             if self.load(&p)?.is_none() {
                 break;
@@ -467,6 +485,7 @@ impl Gen {
     }
 
     pub fn scan_from(&mut self, dots: usize, path: &str, names: &Vec<(Sym, Option<Sym>)>) -> C<()> {
+        self.note_timed(path);
         let here = self.units[self.scan.unit].module;
         let full = self.full_path(here, dots, path);
         if full.as_str() != "_rt" {

@@ -29,6 +29,18 @@ impl<T: Value> List<T> {
         List::of(Vec::new())
     }
 
+    pub fn items(&self) -> Vec<T> {
+        self.0.borrow().clone()
+    }
+
+    // The items of a list that nothing else needs
+    pub fn into_items(self) -> Vec<T> {
+        match Rc::try_unwrap(self.0) {
+            Ok(items) => items.into_inner(),
+            Err(list) => list.borrow().clone(),
+        }
+    }
+
     // [item] * n
     pub fn filled(item: T, n: i64) -> List<T> {
         let mut items = Vec::new();
@@ -79,7 +91,9 @@ impl<T: Value> List<T> {
         let i = place(i, items.len());
         match items.get_mut(i) {
             Some(slot) => {
-                *slot = v;
+                let old = std::mem::replace(slot, v);
+                drop(items);
+                drop(old);
                 Ok(())
             }
             None => Err(out_of_range_to_set()),
@@ -172,9 +186,17 @@ impl<T: Value> List<T> {
             let b = clamp(to, len, len);
             return Ok(List::of(if a < b { items[a as usize..b as usize].to_vec() } else { Vec::new() }));
         }
-        let mut out = Vec::new();
-        for i in slice_places(items.len(), from, to, step)? {
-            out.push(items[i].clone());
+        let (mut i, count) = slice_span(items.len(), from, to, step)?;
+        let mut out = Vec::with_capacity(count as usize);
+        if step == -1 && count > 0 {
+            for x in items[(i - count + 1) as usize..=i as usize].iter().rev() {
+                out.push(x.clone());
+            }
+            return Ok(List::of(out));
+        }
+        for _ in 0..count {
+            out.push(items[i as usize].clone());
+            i = i.saturating_add(step);
         }
         Ok(List::of(out))
     }
@@ -187,10 +209,21 @@ impl<T: Value> List<T> {
             let a = clamp(from, 0, len);
             let b = clamp(to, len, len);
             let b = if b < a { a } else { b };
-            let tail = items[b as usize..].to_vec();
-            items.truncate(a as usize);
+            if (b - a) as usize == more.len() {
+                // The old items go when the list may be used again.
+                let mut more = more;
+                for (x, y) in items[a as usize..b as usize].iter_mut().zip(more.iter_mut()) {
+                    std::mem::swap(x, y);
+                }
+                drop(items);
+                return Ok(());
+            }
+            let tail = items.split_off(b as usize);
+            let gone = items.split_off(a as usize);
             items.extend(more);
             items.extend(tail);
+            drop(items);
+            drop(gone);
             return Ok(());
         }
         let places = slice_places(items.len(), from, to, step)?;
@@ -198,11 +231,11 @@ impl<T: Value> List<T> {
             return Err(value_error(&format!(
                 "attempt to assign sequence of size {} to extended slice of size {}", more.len(), places.len())));
         }
-        let mut n = 0;
-        for v in more {
-            items[places[n]] = v;
-            n += 1;
+        let mut more = more;
+        for (i, v) in places.iter().zip(more.iter_mut()) {
+            std::mem::swap(&mut items[*i], v);
         }
+        drop(items);
         Ok(())
     }
 
@@ -224,7 +257,9 @@ impl<T: Value> List<T> {
             }
             i += 1;
         }
-        *items = out;
+        let gone = std::mem::replace(&mut *items, out);
+        drop(items);
+        drop(gone);
         Ok(())
     }
 

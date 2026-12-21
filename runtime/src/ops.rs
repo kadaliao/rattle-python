@@ -45,6 +45,61 @@ fn is_object(v: &V) -> bool {
     matches!(v, V::Inst(_) | V::Obj(_) | V::Class(_))
 }
 
+// What an operator gives where only a float can come out. The compiler sees to that: the program has no complex
+// numbers and no class that takes a float there.
+#[inline(never)]
+fn float_only(op: Op, a: &V, b: &V) -> R<f64> {
+    match binary(op, a, b)? {
+        V::Float(x) => Ok(x),
+        v => Err(type_error(&format!("a float was expected here, not '{}'", type_name(&v)))),
+    }
+}
+
+// A float and a value that is only known now
+#[inline]
+pub fn float_and(op: Op, a: f64, b: &V) -> R<f64> {
+    let y = match b {
+        V::Float(y) => *y,
+        V::Int(y) => *y as f64,
+        _ => return float_only(op, &V::Float(a), b),
+    };
+    match op {
+        Op::Add => Ok(a + y),
+        Op::Sub => Ok(a - y),
+        Op::Mul => Ok(a * y),
+        Op::Div if y != 0.0 => Ok(a / y),
+        _ => float_only(op, &V::Float(a), b),
+    }
+}
+
+#[inline]
+pub fn and_float(op: Op, a: &V, b: f64) -> R<f64> {
+    let x = match a {
+        V::Float(x) => *x,
+        V::Int(x) => *x as f64,
+        _ => return float_only(op, a, &V::Float(b)),
+    };
+    match op {
+        Op::Add => Ok(x + b),
+        Op::Sub => Ok(x - b),
+        Op::Mul => Ok(x * b),
+        Op::Div if b != 0.0 => Ok(x / b),
+        _ => float_only(op, a, &V::Float(b)),
+    }
+}
+
+// `a / b` for numbers, which is a float
+#[inline]
+pub fn div_v(a: &V, b: &V) -> R<f64> {
+    match (a, b) {
+        (V::Float(x), V::Float(y)) if *y != 0.0 => Ok(*x / *y),
+        (V::Float(x), V::Int(y)) if *y != 0 => Ok(*x / *y as f64),
+        (V::Int(x), V::Float(y)) if *y != 0.0 => Ok(*x as f64 / *y),
+        (V::Int(x), V::Int(y)) => truediv(*x, *y),
+        _ => float_only(Op::Div, a, b),
+    }
+}
+
 #[inline]
 pub fn add_v(a: &V, b: &V) -> R<V> {
     match (a, b) {
@@ -1261,6 +1316,22 @@ pub fn slice_parts(s: &(V, V, V)) -> R<(Option<i64>, Option<i64>, i64)> {
         None => 1,
     };
     Ok((slice_part(&s.0)?, slice_part(&s.1)?, step))
+}
+
+// The index that a key is, for a list or a text
+#[inline]
+pub fn item_index(key: &V, kind: &str) -> R<i64> {
+    if let V::Int(i) = key {
+        return Ok(*i);
+    }
+    match index_of(key)? {
+        Some(i) => Ok(i),
+        None => Err(type_error(&if kind == "str" {
+            format!("string indices must be integers, not '{}'", type_name(key))
+        } else {
+            format!("{} indices must be integers or slices, not {}", kind, type_name(key))
+        })),
+    }
 }
 
 fn bad_index(v: &V, key: &V) -> Exc {

@@ -2,6 +2,7 @@
 
 use crate::*;
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::rc::Rc;
 
 // Attribute names have numbers.
@@ -320,6 +321,7 @@ const HAS_SETATTR: u32 = 4;
 const HAS_DELATTR: u32 = 8;
 const FLAGS_KNOWN: u32 = 16;
 const HAS_NEW: u32 = 32;
+const HAS_DEL: u32 = 128;
 // Whether a class took over a function of a builtin class, as in `__str__ = int.__str__`
 const HAS_TAKEN: u32 = 64;
 
@@ -535,7 +537,7 @@ impl Class {
         let mut flags = FLAGS_KNOWN;
         for (name, flag) in [
             (n::__getattr__, HAS_GETATTR), (n::__getattribute__, HAS_GETATTRIBUTE), (n::__setattr__, HAS_SETATTR),
-            (n::__delattr__, HAS_DELATTR), (n::__new__, HAS_NEW),
+            (n::__delattr__, HAS_DELATTR), (n::__new__, HAS_NEW), (n::__del__, HAS_DEL),
         ] {
             if self.0.mro.borrow().iter().any(|c| c.0.attrs.borrow().has(name)) {
                 flags |= flag;
@@ -826,6 +828,84 @@ pub struct Instance {
     base: RefCell<V>,
     // The hash of the tuple in it, or -1 before anybody has asked for it
     hash: Cell<i64>,
+    // Whether `__del__` has run
+    finished: Cell<bool>,
+}
+
+impl Drop for Instance {
+    fn drop(&mut self) {
+        if self.finished.get() || self.class.borrow().flags() & HAS_DEL == 0 {
+            return;
+        }
+        // The method gets a new object with all that this one had, and may keep it.
+        let again = Rc::new(Instance {
+            class: RefCell::new(self.class()),
+            attrs: RefCell::new(self.attrs.replace(Names::new())),
+            dict: RefCell::new(self.dict.replace(None)),
+            base: RefCell::new(self.base.replace(V::None)),
+            hash: Cell::new(self.hash.get()),
+            finished: Cell::new(true),
+        });
+        run_del(&V::Inst(again));
+    }
+}
+
+fn run_del(v: &V) {
+    if let Err(e) = call_method(n::__del__, &[v.clone()], &[]) {
+        ignored(&e, "a finalizer");
+    }
+}
+
+// An exception that nothing can catch
+pub fn ignored(e: &Exc, place: &str) {
+    flush_output();
+    eprintln!("Exception ignored in {}:\n{}", place, e.describe());
+}
+
+// What the values at the end of the program still have to do. CPython asks each object once, the oldest first.
+pub fn finalize(all: Vec<V>) {
+    let mut seen: HashSet<usize> = HashSet::new();
+    let mut found = Vec::new();
+    let mut todo = all;
+    todo.reverse();
+    while let Some(v) = todo.pop() {
+        let mut parts: Vec<V> = Vec::new();
+        match &v {
+            V::List(l) => if seen.insert(identity(&v)) {
+                parts = l.items();
+            },
+            V::Tuple(t) => if seen.insert(identity(&v)) {
+                parts = t.iter().cloned().collect();
+            },
+            V::Set(s) => if seen.insert(identity(&v)) {
+                parts = s.items();
+            },
+            V::Dict(d) => if seen.insert(identity(&v)) {
+                for (_, x) in d.pairs() {
+                    parts.push(x);
+                }
+            },
+            V::Inst(i) => if seen.insert(identity(&v)) {
+                if i.class().flags() & HAS_DEL != 0 {
+                    found.push(v.clone());
+                }
+                parts.push(i.base());
+                for (_, x) in i.items() {
+                    parts.push(x);
+                }
+            },
+            _ => {}
+        }
+        parts.reverse();
+        todo.extend(parts);
+    }
+    for v in found.iter() {
+        if let V::Inst(i) = v {
+            if !i.finished.replace(true) {
+                run_del(v);
+            }
+        }
+    }
 }
 
 impl Instance {
@@ -835,7 +915,7 @@ impl Instance {
 
     pub fn new(class: &Class, base: V) -> Rc<Instance> {
         Rc::new(Instance { class: RefCell::new(class.clone()), attrs: RefCell::new(Names::new()), dict: RefCell::new(None),
-            base: RefCell::new(base), hash: Cell::new(-1) })
+            base: RefCell::new(base), hash: Cell::new(-1), finished: Cell::new(false) })
     }
 
     pub fn class(&self) -> Class {
@@ -1109,6 +1189,122 @@ fn native_with(sig: &'static Sig, name: &str, code: Native) -> V {
     }))
 }
 
+// Gives each parameter of a function its value.
+#[inline(never)]
+pub fn bind_args(sig: &'static Sig, qualname: &str, defaults: &[V], args: &[V], kw: &[Kw]) -> R<Vec<V>> {
+    let params = sig.params;
+    let mut out: Vec<Option<V>> = Vec::with_capacity(params.len());
+    let mut next = 0;
+    let mut positional = 0;
+    let mut rest = None;
+    let mut has_star = false;
+    for (_, kind, _) in params.iter() {
+        match *kind {
+            '/' | ' ' => {
+                positional += 1;
+                out.push(match args.get(next) {
+                    Some(v) => Some(v.clone()),
+                    None => None,
+                });
+                next += 1;
+            }
+            '*' => {
+                has_star = true;
+                out.push(Some(tuple(if next < args.len() { args[next..].to_vec() } else { Vec::new() })));
+            }
+            '2' => {
+                let more = Dict::new();
+                out.push(Some(V::Dict(more.clone())));
+                rest = Some(more);
+            }
+            _ => out.push(None),
+        }
+    }
+    if args.len() > positional && !has_star {
+        return Err(too_many(sig, qualname, args.len(), positional));
+    }
+    for (name, v) in kw.iter() {
+        let mut found = false;
+        let mut i = 0;
+        while i < params.len() {
+            let (own, kind, _) = params[i];
+            if (kind == ' ' || kind == 'k') && name.is(own) {
+                if out[i].is_some() {
+                    return Err(type_error(&format!("{}() got multiple values for argument '{}'", qualname, own)));
+                }
+                out[i] = Some(v.clone());
+                found = true;
+                break;
+            }
+            i += 1;
+        }
+        if !found {
+            match &rest {
+                Some(more) => more.set(V::Str(name.clone()), v.clone())?,
+                None => {
+                    let mut only: Vec<&str> = Vec::new();
+                    for (own, kind, _) in params.iter() {
+                        if *kind == '/' && kw.iter().any(|(n, _)| n.is(own)) {
+                            only.push(own);
+                        }
+                    }
+                    if !only.is_empty() {
+                        return Err(type_error(&format!(
+                            "{}() got some positional-only arguments passed as keyword arguments: '{}'", qualname, only.join(", "))));
+                    }
+                    return Err(type_error(&format!(
+                        "{}() got an unexpected keyword argument '{}'", qualname, name.as_str())));
+                }
+            }
+        }
+    }
+    let mut full = Vec::with_capacity(params.len());
+    let mut missing = Vec::new();
+    let mut only_keywords = false;
+    let mut next_default = 0;
+    let mut i = 0;
+    for v in out {
+        let (name, kind, has_default) = params[i];
+        let default = if has_default {
+            next_default += 1;
+            defaults.get(next_default - 1)
+        } else {
+            None
+        };
+        match (v, default) {
+            (Some(v), _) => full.push(v),
+            (None, Some(v)) => full.push(v.clone()),
+            (None, None) => {
+                missing.push(format!("'{}'", name));
+                only_keywords = kind == 'k';
+            }
+        }
+        i += 1;
+    }
+    if !missing.is_empty() {
+        let count = missing.len();
+        let list = if count == 1 {
+            missing[0].clone()
+        } else if count == 2 {
+            missing.join(" and ")
+        } else {
+            format!("{}, and {}", missing[..count - 1].join(", "), missing[count - 1])
+        };
+        return Err(type_error(&format!(
+            "{}() missing {} required {} argument{}: {}", qualname, count,
+            if only_keywords { "keyword-only" } else { "positional" }, if count == 1 { "" } else { "s" }, list)));
+    }
+    Ok(full)
+}
+
+fn too_many(sig: &'static Sig, qualname: &str, given: usize, most: usize) -> Exc {
+    let least = most - sig.params.iter().filter(|p| p.2 && p.1 != 'k').count();
+    let takes = if least < most { format!("from {} to {}", least, most) } else { format!("{}", most) };
+    type_error(&format!(
+        "{}() takes {} positional argument{} but {} {} given", qualname, takes,
+        if most == 1 && least == most { "" } else { "s" }, given, if given == 1 { "was" } else { "were" }))
+}
+
 impl Func {
     #[inline]
     pub fn call(&self, args: &[V], kw: &[Kw]) -> R<V> {
@@ -1120,7 +1316,7 @@ impl Func {
                 if args.len() as i64 == self.sig.plain && kw.is_empty() {
                     return code(args);
                 }
-                let all = self.bind(args, kw)?;
+                let all = bind_args(self.sig, self.qualname().as_str(), &self.defaults.borrow().clone(), args, kw)?;
                 code(&all)
             }
             Code::Native(code) => code(args, kw),
@@ -1186,113 +1382,6 @@ impl Func {
             Some(V::Str(s)) => s.clone(),
             _ => self.name(),
         }
-    }
-
-    // Gives each parameter its value.
-    #[inline(never)]
-    fn bind(&self, args: &[V], kw: &[Kw]) -> R<Vec<V>> {
-        let params = self.sig.params;
-        let mut out: Vec<Option<V>> = Vec::with_capacity(params.len());
-        let mut next = 0;
-        let mut positional = 0;
-        let mut rest = None;
-        let mut has_star = false;
-        for (_, kind, _) in params.iter() {
-            match *kind {
-                '/' | ' ' => {
-                    positional += 1;
-                    out.push(match args.get(next) {
-                        Some(v) => Some(v.clone()),
-                        None => None,
-                    });
-                    next += 1;
-                }
-                '*' => {
-                    has_star = true;
-                    out.push(Some(tuple(if next < args.len() { args[next..].to_vec() } else { Vec::new() })));
-                }
-                '2' => {
-                    let more = Dict::new();
-                    out.push(Some(V::Dict(more.clone())));
-                    rest = Some(more);
-                }
-                _ => out.push(None),
-            }
-        }
-        if args.len() > positional && !has_star {
-            return Err(self.too_many(args.len(), positional));
-        }
-        for (name, v) in kw.iter() {
-            let mut found = false;
-            let mut i = 0;
-            while i < params.len() {
-                let (own, kind, _) = params[i];
-                if (kind == ' ' || kind == 'k') && name.is(own) {
-                    if out[i].is_some() {
-                        return Err(type_error(&format!("{}() got multiple values for argument '{}'", self.qualname().as_str(), own)));
-                    }
-                    out[i] = Some(v.clone());
-                    found = true;
-                    break;
-                }
-                i += 1;
-            }
-            if !found {
-                match &rest {
-                    Some(more) => more.set(V::Str(name.clone()), v.clone())?,
-                    None => {
-                        return Err(type_error(&format!(
-                            "{}() got an unexpected keyword argument '{}'", self.qualname().as_str(), name.as_str())));
-                    }
-                }
-            }
-        }
-        let defaults = self.defaults.borrow();
-        let mut full = Vec::with_capacity(params.len());
-        let mut missing = Vec::new();
-        let mut only_keywords = false;
-        let mut next_default = 0;
-        let mut i = 0;
-        for v in out {
-            let (name, kind, has_default) = params[i];
-            let default = if has_default {
-                next_default += 1;
-                defaults.get(next_default - 1)
-            } else {
-                None
-            };
-            match (v, default) {
-                (Some(v), _) => full.push(v),
-                (None, Some(v)) => full.push(v.clone()),
-                (None, None) => {
-                    missing.push(format!("'{}'", name));
-                    only_keywords = kind == 'k';
-                }
-            }
-            i += 1;
-        }
-        if !missing.is_empty() {
-            let count = missing.len();
-            let list = if count == 1 {
-                missing[0].clone()
-            } else if count == 2 {
-                missing.join(" and ")
-            } else {
-                format!("{}, and {}", missing[..count - 1].join(", "), missing[count - 1])
-            };
-            return Err(type_error(&format!(
-                "{}() missing {} required {} argument{}: {}", self.qualname().as_str(), count,
-                if only_keywords { "keyword-only" } else { "positional" }, if count == 1 { "" } else { "s" }, list)));
-        }
-        Ok(full)
-    }
-
-    fn too_many(&self, given: usize, most: usize) -> Exc {
-        let least = most - self.sig.params.iter().filter(|p| p.2 && p.1 != 'k').count();
-        let takes = if least < most { format!("from {} to {}", least, most) } else { format!("{}", most) };
-        type_error(&format!(
-            "{}() takes {} positional argument{} but {} {} given", self.qualname().as_str(), takes,
-            if most == 1 && least == most { "" } else { "s" }, given, if given == 1 { "was" } else { "were" }))
     }
 
     pub fn get(&self, name: u32) -> Option<V> {

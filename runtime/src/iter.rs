@@ -244,24 +244,70 @@ pub struct Gen<T> {
     started: Cell<bool>,
     result: RefCell<V>,
     kind: u32,
+    // Whether it has something to do when nobody asks for the rest
+    tidy: bool,
 }
 
-fn new_gen<T: Value>(co: &Co<T>, body: Body, kind: u32) -> Iter<T> {
+impl<T> Drop for Gen<T> {
+    fn drop(&mut self) {
+        if !self.tidy || !self.started.get() {
+            return;
+        }
+        let mut body = match self.body.replace(None) {
+            Some(body) => body,
+            None => return,
+        };
+        *self.channel.sent.borrow_mut() = Err(raise(k::GENERATOR_EXIT, ""));
+        let mut cx = Context::from_waker(Waker::noop());
+        match body.as_mut().poll(&mut cx) {
+            Poll::Pending => ignored(&raise(k::RUNTIME_ERROR, "generator ignored GeneratorExit"), "a generator"),
+            Poll::Ready(Err(e)) => if !e.is(k::GENERATOR_EXIT) && !e.is(k::STOP_ITERATION) {
+                ignored(&e, "a generator");
+            },
+            Poll::Ready(Ok(_)) => {}
+        }
+    }
+}
+
+// What a generator or coroutine came to: StopIteration has to stay inside.
+#[inline]
+pub fn ended<T>(r: R<T>, kind: &str) -> R<T> {
+    match r {
+        Err(e) if e.is(k::STOP_ITERATION) => {
+            let out = raise(k::RUNTIME_ERROR, &format!("{} raised StopIteration", kind));
+            if let V::Inst(i) = out.value() {
+                i.set(n::__cause__, e.value());
+            }
+            Err(out)
+        }
+        r => r,
+    }
+}
+
+pub fn tidy_generator<T: Value>(co: &Co<T>, body: Body) -> Iter<T> {
+    new_gen(co, body, k::GENERATOR, true)
+}
+
+pub fn tidy_coroutine<T: Value>(co: &Co<T>, body: Body) -> Iter<T> {
+    new_gen(co, body, k::COROUTINE, true)
+}
+
+fn new_gen<T: Value>(co: &Co<T>, body: Body, kind: u32, tidy: bool) -> Iter<T> {
     Iter(Rc::new(Gen {
-        channel: co.0.clone(), body: RefCell::new(Some(body)), started: Cell::new(false), result: RefCell::new(V::None), kind,
+        channel: co.0.clone(), body: RefCell::new(Some(body)), started: Cell::new(false), result: RefCell::new(V::None), kind, tidy,
     }))
 }
 
 pub fn generator<T: Value>(co: &Co<T>, body: Body) -> Iter<T> {
-    new_gen(co, body, k::GENERATOR)
+    new_gen(co, body, k::GENERATOR, false)
 }
 
 pub fn coroutine<T: Value>(co: &Co<T>, body: Body) -> Iter<T> {
-    new_gen(co, body, k::COROUTINE)
+    new_gen(co, body, k::COROUTINE, false)
 }
 
 pub fn async_generator(co: &Co<V>, body: Body) -> Iter<V> {
-    Iter(Rc::new(AsyncGen(new_gen(co, body, k::ASYNC_GENERATOR))))
+    Iter(Rc::new(AsyncGen(new_gen(co, body, k::ASYNC_GENERATOR, false))))
 }
 
 impl<T: Value> Source<T> for Gen<T> {
@@ -291,21 +337,14 @@ impl<T: Value> Source<T> for Gen<T> {
                 *self.result.borrow_mut() = v;
                 Ok(None)
             }
-            Err(e) => {
-                if e.is(k::STOP_ITERATION) {
-                    let shown = match self.kind {
-                        k::COROUTINE => "coroutine",
-                        k::ASYNC_GENERATOR => "async generator",
-                        _ => "generator",
-                    };
-                    let out = raise(k::RUNTIME_ERROR, &format!("{} raised StopIteration", shown));
-                    if let V::Inst(i) = out.value() {
-                        i.set(n::__cause__, e.value());
-                    }
-                    return Err(out);
-                }
-                Err(e)
-            }
+            e => match ended(e, match self.kind {
+                k::COROUTINE => "coroutine",
+                k::ASYNC_GENERATOR => "async generator",
+                _ => "generator",
+            }) {
+                Err(e) => Err(e),
+                Ok(_) => Ok(None),
+            },
         }
     }
     fn send(&self, v: V) -> R<Option<T>> {

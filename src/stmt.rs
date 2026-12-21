@@ -189,6 +189,7 @@ impl Gen {
         };
         let u = self.fun.unit;
         let is_gen = self.units[u].is_gen;
+        let is_gen = is_gen && (!self.units[u].def.is_async || self.units[u].is_agen);
         let ty = if is_gen { Ty::Dyn } else {
             self.flow_ret(u, &val.ty);
             self.units[u].ret.clone()
@@ -498,7 +499,7 @@ impl Gen {
         if let Some(at) = star {
             let after = items.len() - at - 1;
             let (values, ty) = match &val.ty {
-                Ty::List(s) => (format!("{}.0.borrow().clone()", self.recv(&val)), self.slot(*s)),
+                Ty::List(s) | Ty::Row(s) => (format!("{}.items()", self.recv(&val)), self.slot(*s)),
                 _ => {
                     let ty = if self.is_open(&val) { Ty::Bot } else { Ty::Dyn };
                     let v = self.dynamic_ref(&val)?;
@@ -520,7 +521,7 @@ impl Gen {
             }
             return Ok(());
         }
-        if let Ty::List(s) = &val.ty {
+        if let Ty::List(s) | Ty::Row(s) = &val.ty {
             let ty = self.slot(*s);
             let code = self.owned(&val);
             self.line(&format!("let {} = {};", list, code));

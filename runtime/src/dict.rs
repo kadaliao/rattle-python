@@ -1113,6 +1113,20 @@ impl<T: Value> Set<T> {
     }
 
     // The hash of a frozenset, which doesn't depend on the order
+    // The same set with the same order, of items of another type that have the same hashes
+    pub fn mapped<U: Value>(&self, f: &dyn Fn(&T) -> R<U>) -> R<Set<U>> {
+        let from = self.0.borrow();
+        let mut slots = Vec::with_capacity(from.slots.len());
+        for s in from.slots.iter() {
+            let key = match &s.key {
+                Some(key) => Some(f(key)?),
+                None => None,
+            };
+            slots.push(Slot { hash: s.hash, key });
+        }
+        Ok(Set(Rc::new(RefCell::new(Keyset { slots, used: from.used, fill: from.fill, finger: from.finger }))))
+    }
+
     pub fn frozen_hash(&self) -> R<i64> {
         let mut h = 0u64;
         let items = self.items();
