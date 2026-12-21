@@ -757,6 +757,28 @@ pub fn construct_builtin(id: u32, args: &[V], kw: &[Kw]) -> R<V> {
             update_dict(&d, args, kw)?;
             V::Dict(d)
         }
+        k::DEFAULTDICT => {
+            let factory = first.cloned().unwrap_or(V::None);
+            if !matches!(factory, V::None) && !truth(&b_callable(&[factory.clone()], &[])?)? {
+                return Err(type_error("first argument must be callable or None"));
+            }
+            let d = Dict::new();
+            set_factory(&d, &factory);
+            update_dict(&d, if args.is_empty() { args } else { &args[1..] }, kw)?;
+            V::Dict(d)
+        }
+        // The bytes themselves: slices of it copy.
+        k::MEMORYVIEW => match plain(arg("memoryview", args, 0)?) {
+            v @ (V::Bytes(_) | V::ByteArray(_)) => v,
+            v => return Err(type_error(&format!("memoryview: a bytes-like object is required, not '{}'", type_name(&v)))),
+        },
+        k::ORDERED_DICT => {
+            let d = Dict::new();
+            d.set_ordered();
+            update_dict(&d, args, kw)?;
+            V::Dict(d)
+        }
+        k::DEQUE => V::Deque(Deque::make(args, kw)?),
         k::SET => V::Set(match first {
             Some(v) => match plain(v) {
                 V::Set(s) | V::Frozen(s) => s.copy()?,

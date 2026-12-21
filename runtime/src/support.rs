@@ -191,6 +191,22 @@ pub fn frozen(items: Vec<V>) -> R<V> {
     Ok(V::Frozen(Set::of(items)?))
 }
 
+// Calls the key of sorted(), min() and so on, which may be None.
+#[inline]
+pub fn call_key(f: &V, x: &V) -> R<V> {
+    match f {
+        V::None => Ok(x.clone()),
+        _ => call(f, &[x.clone()], &[]),
+    }
+}
+
+// dict(v)
+pub fn dict_of(v: &V) -> R<Dict<V, V>> {
+    let out: Dict<V, V> = Dict::new();
+    update_dict(&out, &[v.clone()], &[])?;
+    Ok(out)
+}
+
 // dict(pairs)
 pub fn dict_of_pairs(items: Vec<V>) -> R<Dict<V, V>> {
     let out: Dict<V, V> = Dict::new();
@@ -433,16 +449,26 @@ pub fn no_setter(class: &str, name: &str) -> Exc {
 }
 
 // Gives a name of a class body its value.
-pub fn set_in_body(ns: &V, name: &str, v: &V) -> R<()> {
-    setitem(ns, &V::Str(Str::new(name)), v)
+pub fn set_in_body(ns: &V, name: &str, v: V) -> R<V> {
+    let name = V::Str(Str::new(name));
+    setitem(ns, &name, &v)?;
+    match ns {
+        V::Dict(_) => Ok(v),
+        // What __prepare__ gave may keep something else.
+        _ => getitem(ns, &name),
+    }
 }
 
-pub fn set_hints(ns: &V, hints: &[(&str, &str)]) -> R<()> {
+pub fn hints_dict(hints: &[(&str, V)]) -> R<V> {
     let out: Dict<V, V> = Dict::new();
-    for (name, text) in hints.iter() {
-        out.set(V::Str(Str::new(name)), V::Str(Str::new(text)))?;
+    for (name, hint) in hints.iter() {
+        out.set(V::Str(Str::new(name)), hint.clone())?;
     }
-    setitem(ns, &V::Str(Str::new("__annotations__")), &V::Dict(out))
+    Ok(V::Dict(out))
+}
+
+pub fn set_hints(ns: &V, hints: &[(&str, V)]) -> R<()> {
+    setitem(ns, &V::Str(Str::new("__annotations__")), &hints_dict(hints)?)
 }
 
 pub fn super_of(class: &V, v: &V) -> R<V> {

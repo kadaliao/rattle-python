@@ -217,6 +217,8 @@ const HAS_SETATTR: u32 = 4;
 const HAS_DELATTR: u32 = 8;
 const FLAGS_KNOWN: u32 = 16;
 const HAS_NEW: u32 = 32;
+// Whether a class took over a function of a builtin class, as in `__str__ = int.__str__`
+const HAS_TAKEN: u32 = 64;
 
 impl Clone for Class {
     #[inline]
@@ -280,7 +282,10 @@ impl Class {
     pub fn module(&self) -> Str {
         match self.own(n::__module__) {
             Some(V::Str(s)) => s,
-            _ => Str::new(if self.is_program() { "__main__" } else { "builtins" }),
+            _ => Str::new(match self.id() {
+                k::DEQUE..=k::ORDERED_DICT => "collections",
+                _ => if self.is_program() { "__main__" } else { "builtins" },
+            }),
         }
     }
 
@@ -390,7 +395,7 @@ impl Class {
     #[inline]
     pub fn special(&self, name: u32) -> Option<V> {
         match self.lookup(name) {
-            Some(V::Func(f)) if f.is_builtin() => None,
+            Some(V::Func(f)) if f.is_builtin() && self.flags() & HAS_TAKEN == 0 => None,
             Some(V::None) => None,
             found => found,
         }
@@ -429,6 +434,11 @@ impl Class {
         ] {
             if self.0.mro.borrow().iter().any(|c| c.0.attrs.borrow().has(name)) {
                 flags |= flag;
+            }
+        }
+        for c in self.0.mro.borrow().iter() {
+            if c.0.attrs.borrow().items().iter().any(|(_, v)| matches!(v, V::Func(f) if f.is_builtin())) {
+                flags |= HAS_TAKEN;
             }
         }
         self.0.flags.set(flags);
@@ -702,13 +712,16 @@ pub fn make_class(name: &str, bases: &[V], ns: &V, kw: &[Kw]) -> R<V> {
 pub struct Instance {
     class: RefCell<Class>,
     attrs: RefCell<Names>,
+    // Has the attributes instead of `attrs` once the program has asked for __dict__
+    dict: RefCell<Option<Dict<V, V>>>,
     // The list, dict and so on of an object whose class comes from a builtin one
     base: RefCell<V>,
 }
 
 impl Instance {
     pub fn new(class: &Class, base: V) -> Rc<Instance> {
-        Rc::new(Instance { class: RefCell::new(class.clone()), attrs: RefCell::new(Names::new()), base: RefCell::new(base) })
+        Rc::new(Instance { class: RefCell::new(class.clone()), attrs: RefCell::new(Names::new()), dict: RefCell::new(None),
+            base: RefCell::new(base) })
     }
 
     pub fn class(&self) -> Class {
@@ -727,22 +740,70 @@ impl Instance {
     pub fn get(&self, name: u32) -> Option<V> {
         match self.attrs.borrow().get(name) {
             Some(v) => Some(v.clone()),
-            None => None,
+            None => match &*self.dict.borrow() {
+                Some(d) => match d.find(&V::Str(name_text(name))) {
+                    Ok(found) => found,
+                    Err(_) => None,
+                },
+                None => None,
+            },
         }
     }
 
     #[inline]
     pub fn set(&self, name: u32, v: V) {
-        let old = self.attrs.borrow_mut().set(name, v);
+        let dict = self.dict.borrow().clone();
+        let old = match dict {
+            // A key that is text always fits.
+            Some(d) => {
+                let _ = d.set(V::Str(name_text(name)), v);
+                None
+            }
+            None => self.attrs.borrow_mut().set(name, v),
+        };
         drop(old);
     }
 
     pub fn take(&self, name: u32) -> Option<V> {
-        self.attrs.borrow_mut().take(name)
+        let dict = self.dict.borrow().clone();
+        match dict {
+            Some(d) => match d.take(&V::Str(name_text(name))) {
+                Ok(old) => old,
+                Err(_) => None,
+            },
+            None => self.attrs.borrow_mut().take(name),
+        }
     }
 
     pub fn items(&self) -> Vec<(u32, V)> {
-        self.attrs.borrow().items().clone()
+        match &*self.dict.borrow() {
+            Some(d) => {
+                let mut out = Vec::new();
+                for (name, v) in d.pairs() {
+                    if let V::Str(s) = &name {
+                        out.push((intern_str(s), v));
+                    }
+                }
+                out
+            }
+            None => self.attrs.borrow().items().clone(),
+        }
+    }
+
+    // The dict that has the attributes from now on
+    pub fn dict(&self) -> Dict<V, V> {
+        if let Some(d) = &*self.dict.borrow() {
+            return d.clone();
+        }
+        let old = self.attrs.replace(Names::new());
+        let d = attrs_dict(old.items());
+        *self.dict.borrow_mut() = Some(d.clone());
+        d
+    }
+
+    pub fn set_dict(&self, d: &Dict<V, V>) {
+        let old = (self.attrs.replace(Names::new()), self.dict.replace(Some(d.clone())));
+        drop(old);
     }
 }
 
@@ -820,7 +881,8 @@ pub fn class_id(v: &V) -> u32 {
         V::ByteArray(_) => k::BYTEARRAY,
         V::Tuple(_) => k::TUPLE,
         V::List(_) => k::LIST,
-        V::Dict(_) => k::DICT,
+        V::Dict(d) => d.kind(),
+        V::Deque(_) => k::DEQUE,
         V::Set(_) => k::SET,
         V::Frozen(_) => k::FROZENSET,
         V::Range(_) => k::RANGE,
@@ -1203,6 +1265,7 @@ pub fn new_object(c: &Class, args: &[V], kw: &[Kw]) -> R<V> {
         k::DICT => V::Dict(Dict::new()),
         k::SET => V::Set(Set::new()),
         k::BYTEARRAY => V::ByteArray(Rc::new(RefCell::new(Vec::new()))),
+        k::DEFAULTDICT | k::ORDERED_DICT => construct_builtin(c.layout(), &[], &[])?,
         k::MODULE => V::Dict(Dict::new()),
         k::PROPERTY => construct_builtin(k::PROPERTY, args, kw)?,
         id => construct_builtin(id, args, if c.special(n::__init__).is_some() { &[] } else { kw })?,
@@ -1246,7 +1309,16 @@ pub fn builtin_init(v: &V, args: &[V], kw: &[Kw], quiet: bool) -> R<()> {
                 l.0.replace(collect(items)?);
             }
         }
-        V::Dict(d) => update_dict(&d, args, kw)?,
+        V::Dict(d) => if d.kind() == k::DEFAULTDICT {
+            if let Some(factory) = args.get(0) {
+                set_factory(&d, factory);
+                update_dict(&d, &args[1..], kw)?;
+            } else {
+                update_dict(&d, args, kw)?;
+            }
+        } else {
+            update_dict(&d, args, kw)?;
+        },
         V::Set(s) => {
             if let Some(items) = args.get(0) {
                 s.clear();
@@ -1374,7 +1446,7 @@ fn own_special(v: &V, name: u32) -> Option<V> {
     match name {
         n::__class__ => Some(V::Class(class_of(v))),
         n::__dict__ => match v {
-            V::Inst(i) => Some(attrs_dict(&i.items())),
+            V::Inst(i) => Some(V::Dict(i.dict())),
             V::Obj(o) => {
                 let out = Dict::new();
                 for f in o.fields() {
@@ -1393,14 +1465,14 @@ fn own_special(v: &V, name: u32) -> Option<V> {
     }
 }
 
-fn attrs_dict(items: &Vec<(u32, V)>) -> V {
+fn attrs_dict(items: &Vec<(u32, V)>) -> Dict<V, V> {
     let out = Dict::new();
     for (name, v) in items.iter() {
         if out.set(V::Str(name_text(*name)), v.clone()).is_err() {
             break;
         }
     }
-    V::Dict(out)
+    out
 }
 
 #[inline(never)]
@@ -1427,7 +1499,7 @@ fn getattr_slow(v: &V, name: u32) -> R<V> {
             }
             match name {
                 n::__name__ => return Ok(V::Str(m.name.clone())),
-                n::__dict__ => return Ok(attrs_dict(&m.attrs.borrow().items().clone())),
+                n::__dict__ => return Ok(V::Dict(attrs_dict(m.attrs.borrow().items()))),
                 n::__class__ => return Ok(V::Class(builtin_class(k::MODULE))),
                 _ => {}
             }
@@ -1437,7 +1509,7 @@ fn getattr_slow(v: &V, name: u32) -> R<V> {
             };
             match hook {
                 Some(f) => call(&f, &[V::Str(name_text(name))], &[]),
-                None => Err(missing(v, name)),
+                None => if m.name.is("builtins") { builtin(name_text(name).as_str()) } else { Err(missing(v, name)) },
             }
         }
         V::Super(s) => super_attr(&s.0, &s.1, name),
@@ -1452,8 +1524,8 @@ fn getattr_slow(v: &V, name: u32) -> R<V> {
                 n::__defaults__ => Ok(f.defaults()),
                 n::__doc__ | n::__kwdefaults__ | n::__closure__ => Ok(V::None),
                 n::__annotations__ => Ok(V::Dict(Dict::new())),
-                n::__dict__ => Ok(attrs_dict(&f.attrs.borrow().items().iter().filter(|(k, _)| !matches!(*k,
-                    n::__name__ | n::__qualname__ | n::__doc__ | n::__module__ | n::__annotations__)).map(|x| x.clone()).collect())),
+                n::__dict__ => Ok(V::Dict(attrs_dict(&f.attrs.borrow().items().iter().filter(|(k, _)| !matches!(*k,
+                    n::__name__ | n::__qualname__ | n::__doc__ | n::__module__ | n::__annotations__)).map(|x| x.clone()).collect()))),
                 n::__class__ => Ok(V::Class(builtin_class(k::FUNCTION))),
                 n::__get__ => {
                     let f = v.clone();
@@ -1482,6 +1554,16 @@ fn getattr_slow(v: &V, name: u32) -> R<V> {
                 V::None => Ok(V::None),
                 get => getattr(get, n::__doc__),
             },
+            n::__isabstractmethod__ => {
+                for f in [&p.get, &p.set, &p.del] {
+                    if let Some(yes) = getattr_or(f, name, None)? {
+                        if truth(&yes)? {
+                            return Ok(V::Bool(true));
+                        }
+                    }
+                }
+                Ok(V::Bool(false))
+            }
             _ => builtin_attr(v, name),
         },
         V::Static(f) | V::ClassMethod(f) => match name {
@@ -1522,7 +1604,15 @@ fn class_attr(c: &Class, name: u32) -> R<V> {
         n::__mro__ => return Ok(tuple(c.mro().iter().map(|c| V::Class(c.clone())).collect())),
         n::__bases__ => return Ok(tuple(c.bases().iter().map(|c| V::Class(c.clone())).collect())),
         n::__class__ => return Ok(V::Class(class_of(&V::Class(c.clone())))),
-        n::__dict__ => return Ok(attrs_dict(&c.own_names())),
+        n::__dict__ => {
+            let mut all = c.own_names();
+            for name in builtin_names(c.id()) {
+                if let Some(f) = builtin_class_attr(c, name) {
+                    all.push((name, f));
+                }
+            }
+            return Ok(V::Dict(attrs_dict(&all)));
+        }
         n::__doc__ => return Ok(match c.own(n::__doc__) {
             Some(v) => v,
             None => V::None,
@@ -1663,13 +1753,7 @@ pub fn set_checked(v: &V, name: u32, x: &V) -> R<()> {
             match (name, x) {
                 (n::__class__, V::Class(c)) => *i.class.borrow_mut() = c.clone(),
                 (n::__dict__, V::Dict(d)) => {
-                    let mut attrs = Names::new();
-                    for (key, x) in d.pairs() {
-                        if let V::Str(s) = &key {
-                            attrs.set(intern_str(s), x);
-                        }
-                    }
-                    *i.attrs.borrow_mut() = attrs;
+                    i.set_dict(d);
                 }
                 _ => i.set(name, x.clone()),
             }

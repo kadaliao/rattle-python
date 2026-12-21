@@ -177,6 +177,8 @@ pub struct Module {
     // Whether it comes with the compiler
     pub library: bool,
     pub as_value: bool,
+    // Whether it looks at the annotations of functions and classes, which are texts otherwise
+    pub hints: bool,
 }
 
 pub fn is_copy(t: &Ty) -> bool {

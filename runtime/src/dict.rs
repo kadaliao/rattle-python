@@ -1,7 +1,7 @@
 // Dictionaries and sets.
 
 use crate::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 // `entries` has the pairs in the order they came in, and `slots` finds them by hash: 0 is a free
@@ -10,6 +10,14 @@ pub struct Table<K, W> {
     slots: Vec<u32>,
     entries: Vec<Entry<K, W>>,
     len: usize,
+    more: Option<Rc<More<W>>>,
+}
+
+// What makes a dict an OrderedDict or a defaultdict
+pub struct More<W> {
+    make: Option<Box<dyn Fn() -> R<W>>>,
+    // The default_factory, or NotImplemented for an OrderedDict
+    factory: V,
 }
 
 struct Entry<K, W> {
@@ -28,7 +36,7 @@ impl<K, W> Clone for Dict<K, W> {
 
 impl<K: Value, W: Value> Table<K, W> {
     fn new() -> Table<K, W> {
-        Table { slots: Vec::new(), entries: Vec::new(), len: 0 }
+        Table { slots: Vec::new(), entries: Vec::new(), len: 0, more: None }
     }
 
     // The slot and the entry of a key
@@ -190,8 +198,47 @@ impl<K: Value, W: Value> Dict<K, W> {
     pub fn get(&self, key: &K) -> R<W> {
         match self.find(key)? {
             Some(v) => Ok(v),
-            None => Err(no_key(key)),
+            None => self.miss(key),
         }
+    }
+
+    // What `d[key]` gives, or raises, for a key that isn't there
+    #[cold]
+    #[inline(never)]
+    pub fn miss(&self, key: &K) -> R<W> {
+        let more = self.0.borrow().more.clone();
+        if let Some(more) = more {
+            if let Some(make) = &more.make {
+                let v = make()?;
+                self.set(key.clone(), v.clone())?;
+                return Ok(v);
+            }
+        }
+        Err(no_key(key))
+    }
+
+    // The class of the dict
+    pub fn kind(&self) -> u32 {
+        match &self.0.borrow().more {
+            None => k::DICT,
+            Some(more) => if matches!(more.factory, V::NotImplemented) { k::ORDERED_DICT } else { k::DEFAULTDICT },
+        }
+    }
+
+    pub fn factory(&self) -> Option<V> {
+        match &self.0.borrow().more {
+            Some(more) if !matches!(more.factory, V::NotImplemented) => Some(more.factory.clone()),
+            _ => None,
+        }
+    }
+
+    pub fn set_ordered(&self) {
+        self.0.borrow_mut().more = Some(Rc::new(More { make: None, factory: V::NotImplemented }));
+    }
+
+    pub fn set_default_factory(&self, make: Option<Box<dyn Fn() -> R<W>>>, factory: V) {
+        let old = self.0.borrow_mut().more.replace(Rc::new(More { make, factory }));
+        drop(old);
     }
 
     pub fn get_or(&self, key: &K, default: W) -> R<W> {
@@ -294,16 +341,26 @@ impl<K: Value, W: Value> Dict<K, W> {
         let mut pairs = vec![(k, v)];
         pairs.extend(self.pairs());
         let table = Dict::of(pairs)?;
+        table.0.borrow_mut().more = self.0.borrow().more.clone();
         self.0.swap(&table.0);
         Ok(())
     }
 
     pub fn clear(&self) {
-        let gone = self.0.replace(Table::new());
+        let mut table = Table::new();
+        table.more = self.0.borrow().more.clone();
+        let gone = self.0.replace(table);
         drop(gone);
     }
 
     pub fn copy(&self) -> Dict<K, W> {
+        let out = self.plain_copy();
+        out.0.borrow_mut().more = self.0.borrow().more.clone();
+        out
+    }
+
+    // The same items in a dict that is not a defaultdict or OrderedDict
+    pub fn plain_copy(&self) -> Dict<K, W> {
         let table = self.0.borrow();
         let mut out = Table::new();
         out.entries.reserve(table.len);
@@ -380,6 +437,37 @@ impl<K: Value, W: Value> Dict<K, W> {
     }
 }
 
+impl<K: Value, W: Value> Dict<K, W> {
+    pub fn repr_plain(&self, out: &mut String) -> R<()> {
+        if enter(self.address()) {
+            out.push_str("{...}");
+            return Ok(());
+        }
+        out.push('{');
+        let done = write_pairs(&self.pairs(), out);
+        out.push('}');
+        leave();
+        done
+    }
+
+    fn repr_more(&self, kind: u32, out: &mut String) -> R<()> {
+        if kind == k::ORDERED_DICT {
+            out.push_str("OrderedDict(");
+            if self.is_empty() {
+                out.push(')');
+                return Ok(());
+            }
+        } else {
+            out.push_str("defaultdict(");
+            self.factory().unwrap_or(V::None).repr(out)?;
+            out.push_str(", ");
+        }
+        self.repr_plain(out)?;
+        out.push(')');
+        Ok(())
+    }
+}
+
 fn changed() -> Exc {
     raise(k::RUNTIME_ERROR, "dictionary changed size during iteration")
 }
@@ -392,6 +480,17 @@ impl<K: Value, W: Value> Value for Dict<K, W> {
                 if out.set(k.to_v(), v.to_v()).is_err() {
                     break;
                 }
+            }
+            let more = self.0.borrow().more.clone();
+            if let Some(more) = more {
+                let factory = more.factory.clone();
+                let make: Option<Box<dyn Fn() -> R<V>>> = if more.make.is_none() { None } else {
+                    Some(Box::new(move || match &more.make {
+                        Some(make) => Ok(make()?.to_v()),
+                        None => Ok(V::None),
+                    }))
+                };
+                out.set_default_factory(make, factory);
             }
             V::Dict(out)
         }
@@ -409,15 +508,11 @@ impl<K: Value, W: Value> Value for Dict<K, W> {
         }
     }
     fn repr(&self, out: &mut String) -> R<()> {
-        if enter(self.address()) {
-            out.push_str("{...}");
-            return Ok(());
+        let kind = self.kind();
+        if kind != k::DICT {
+            return self.repr_more(kind, out);
         }
-        out.push('{');
-        let done = write_pairs(&self.pairs(), out);
-        out.push('}');
-        leave();
-        done
+        self.repr_plain(out)
     }
     fn equal(&self, other: &Dict<K, W>) -> R<bool> {
         if self.same(other) {
@@ -425,6 +520,14 @@ impl<K: Value, W: Value> Value for Dict<K, W> {
         }
         if self.len() != other.len() {
             return Ok(false);
+        }
+        if self.kind() == k::ORDERED_DICT && other.kind() == k::ORDERED_DICT {
+            let others = other.key_list();
+            for (i, k) in self.key_list().iter().enumerate() {
+                if !k.equal(&others[i])? {
+                    return Ok(false);
+                }
+            }
         }
         for (k, v) in self.pairs() {
             match other.find(&k)? {
@@ -445,6 +548,32 @@ impl<K: Value, W: Value> Value for Dict<K, W> {
     fn truth(&self) -> R<bool> {
         Ok(!self.is_empty())
     }
+}
+
+thread_local! {
+    static NAMELESS: Cell<Option<&'static V>> = const { Cell::new(None) };
+}
+
+// The default_factory of a dict whose own one is a function that the compiler has built in
+pub fn nameless() -> V {
+    NAMELESS.with(|kept| {
+        if let Some(v) = kept.get() {
+            return v.clone();
+        }
+        let v = native("<lambda>", Rc::new(|_args: &[V], _kw: &[Kw]| -> R<V> { Ok(V::None) }));
+        kept.set(Some(Box::leak(Box::new(v.clone()))));
+        v
+    })
+}
+
+// Makes a dict of dynamic values a defaultdict.
+pub fn set_factory(d: &Dict<V, V>, factory: &V) {
+    let f = factory.clone();
+    let make: Option<Box<dyn Fn() -> R<V>>> = match factory {
+        V::None => None,
+        _ => Some(Box::new(move || call(&f, &[], &[]))),
+    };
+    d.set_default_factory(make, factory.clone());
 }
 
 fn write_pairs<K: Value, W: Value>(pairs: &Vec<(K, W)>, out: &mut String) -> R<()> {

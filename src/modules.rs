@@ -9,9 +9,10 @@ use std::rc::Rc;
 
 // What `from _rt import name` gives: the name, the function of the runtime, its parameters and its result.
 //
-// Parameters: f a float, i an int, s text, b a truth, F floats to go through, g a value to keep, v any value.
+// Parameters: L a list and T an item for it (t as the result), f a float, i an int, s text, b a truth, F floats to go through, g a value to keep, v any value.
 // Results: f, i, s, b as above, n nothing and v a value. A capital says that the function can't fail.
-pub const NATIVES: [(&str, &str, &str, &str); 55] = [
+// The parameters `C` say that it is a class of the runtime, and the function is then its number.
+pub const NATIVES: &[(&str, &str, &str, &str)] = &[
     ("sqrt", "sqrt", "f", "f"),
     ("exp", "exp", "f", "f"),
     ("expm1", "expm1", "f", "f"),
@@ -67,21 +68,64 @@ pub const NATIVES: [(&str, &str, &str, &str); 55] = [
     ("random_restore", "random_restore_v", "iv", "n"),
     ("standard_file", "standard", "i", "V"),
     ("program_args", "program_args", "", "V"),
+    ("deque", "94", "C", ""),
+    ("defaultdict", "95", "C", ""),
+    ("OrderedDict", "96", "C", ""),
+    ("it_chain", "it_chain", "v", "v"),
+    ("it_count", "it_count", "vv", "v"),
+    ("it_cycle", "it_cycle", "v", "v"),
+    ("it_repeat", "it_repeat", "vv", "v"),
+    ("it_accumulate", "it_accumulate", "vvv", "v"),
+    ("it_takewhile", "it_takewhile", "vv", "v"),
+    ("it_dropwhile", "it_dropwhile", "vv", "v"),
+    ("it_filterfalse", "it_filterfalse", "vv", "v"),
+    ("it_compress", "it_compress", "vv", "v"),
+    ("it_starmap", "it_starmap", "vv", "v"),
+    ("it_slice", "it_slice", "vvvv", "v"),
+    ("it_zip_longest", "it_zip_longest", "vv", "v"),
+    ("it_groupby", "it_groupby", "vv", "v"),
+    ("it_product", "it_product", "vi", "v"),
+    ("it_permutations", "it_permutations", "vv", "v"),
+    ("it_combinations", "it_combinations", "vi", "v"),
+    ("it_combinations_repeated", "it_combinations_repeated", "vi", "v"),
+    ("it_pairwise", "it_pairwise", "v", "v"),
+    ("it_batched", "it_batched", "vib", "v"),
+    ("it_tee", "it_tee", "vi", "v"),
+    ("it_reduce", "it_reduce", "vvv", "v"),
+    ("it_count_into", "it_count_into", "vv", "n"),
+    ("it_rest", "it_rest", "v", "v"),
+    ("memory_file", "memory", "vb", "v"),
+    ("os_getenv", "os_getenv", "s", "V"),
+    ("os_getcwd", "os_getcwd", "", "v"),
+    ("os_listdir", "os_listdir", "v", "v"),
+    ("os_stat", "os_stat", "vb", "v"),
+    ("os_mkdir", "os_mkdir", "v", "n"),
+    ("os_rmdir", "os_rmdir", "v", "n"),
+    ("os_remove", "os_remove", "v", "n"),
+    ("os_rename", "os_rename", "vv", "n"),
+    ("os_getpid", "os_getpid", "", "I"),
+    ("os_urandom", "os_urandom", "i", "v"),
+    ("lru_make", "lru_make", "vvb", "v"),
+    ("call_partial", "call_partial", "vvvvv", "v"),
+    ("get_items", "get_items", "v", "v"),
+    ("get_attrs", "get_attrs", "v", "v"),
+    ("get_method", "get_method", "svv", "v"),
+    ("heap_push", "heap_push", "LT", "n"),
+    ("heap_pop", "heap_pop", "L", "t"),
+    ("heap_make", "heap_make", "L", "n"),
+    ("heap_replace", "heap_replace", "LT", "t"),
+    ("heap_push_pop", "heap_push_pop", "LT", "t"),
+    ("list_bisect", "list_bisect", "LTivb", "i"),
 ];
 
 // The modules that come with the compiler
 pub fn library() -> Vec<(String, String)> {
-    let all = [
-        ("__future__", include_str!("../lib/__future__.py")),
-        ("abc", include_str!("../lib/abc.py")),
-        ("math", include_str!("../lib/math.py")),
-        ("pyperf", include_str!("../lib/pyperf.py")),
-        ("random", include_str!("../lib/random.py")),
-        ("sys", include_str!("../lib/sys.py")),
-        ("time", include_str!("../lib/time.py")),
-        ("typing", include_str!("../lib/typing.py")),
-    ];
-    all.iter().map(|(name, src)| (name.to_string(), src.to_string())).collect()
+    crate::library::LIBRARY.iter().map(|(name, src)| (name.to_string(), src.to_string())).collect()
+}
+
+// The number of a class of the runtime
+pub fn native_class(i: usize) -> Option<usize> {
+    if NATIVES[i].2 == "C" { NATIVES[i].1.parse::<usize>().ok() } else { None }
 }
 
 // The version of Python that programs are told of
@@ -215,6 +259,7 @@ impl Gen {
             used: false,
             library,
             as_value: false,
+            hints: !library && ["singledispatch", "__annotations__", "get_type_hints", "inspect"].iter().any(|t| src.contains(*t)),
         });
         let def = Rc::new(empty_def(sym("<module>"), Vec::new()));
         self.new_unit(UnitKind::Module, def, None, m);
@@ -446,6 +491,14 @@ impl Gen {
                             self.start_module(sub);
                             quiet("()".to_string(), Ty::Module(sub))
                         }
+                        None if self.builtin_member(m, *n) => {
+                            let v = self.builtin_name(&n.text())?;
+                            self.set_name(match other {
+                                Some(o) => *o,
+                                None => *n,
+                            }, v, false)?;
+                            continue;
+                        }
                         None => {
                             let message = format!("cannot import name '{}' from '{}' ({})", n.text(), full, self.modules[m].file);
                             let code = self.fail(&format!("raise(k::IMPORT_ERROR, {})", quote(&message)));
@@ -463,6 +516,14 @@ impl Gen {
         Ok(())
     }
 
+    // Whether the name is one that the module builtins has
+    pub fn builtin_member(&self, m: usize, name: Sym) -> bool {
+        self.modules[m].name.as_str() == "builtins" && {
+            let text = name.text();
+            crate::calls::is_builtin(&text) || crate::stmt::builtin_class_id(&text).is_some()
+        }
+    }
+
     // `module.name`
     pub fn module_attr(&mut self, m: usize, name: Sym) -> C<Val> {
         let unit = self.modules[m].unit;
@@ -477,6 +538,9 @@ impl Gen {
             return Ok(quiet("()".to_string(), Ty::Module(*sub)));
         }
         let text = name.text();
+        if self.builtin_member(m, name) {
+            return self.builtin_name(&text);
+        }
         let shown = match text.as_str() {
             "__name__" => self.modules[m].name.clone(),
             "__file__" => self.modules[m].file.clone(),

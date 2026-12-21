@@ -1,6 +1,7 @@
 // The methods of the builtin types, for dynamic values.
 
 use crate::*;
+use std::cell::Cell;
 use std::rc::Rc;
 
 const OBJECT_NAMES: &[u32] = &[
@@ -9,7 +10,7 @@ const OBJECT_NAMES: &[u32] = &[
     n::__reduce__, n::__reduce_ex__, n::__sizeof__,
 ];
 const NUMBER_NAMES: &[u32] = &[
-    n::__add__, n::__radd__, n::__sub__, n::__rsub__, n::__mul__, n::__rmul__, n::__truediv__, n::__rtruediv__,
+    n::__new__, n::__add__, n::__radd__, n::__sub__, n::__rsub__, n::__mul__, n::__rmul__, n::__truediv__, n::__rtruediv__,
     n::__floordiv__, n::__rfloordiv__, n::__mod__, n::__rmod__, n::__pow__, n::__rpow__, n::__divmod__, n::__rdivmod__,
     n::__neg__, n::__pos__, n::__abs__, n::__bool__, n::__int__, n::__float__, n::__round__, n::__trunc__, n::__floor__,
     n::__ceil__, n::conjugate, n::as_integer_ratio, n::is_integer,
@@ -19,10 +20,10 @@ const INT_NAMES: &[u32] = &[
     n::__rrshift__, n::__invert__, n::__index__, n::bit_length, n::bit_count, n::to_bytes, n::from_bytes,
 ];
 const SEQUENCE_NAMES: &[u32] = &[
-    n::__len__, n::__getitem__, n::__contains__, n::__iter__, n::__add__, n::__mul__, n::__rmul__, n::count, n::index,
+    n::__new__, n::__len__, n::__getitem__, n::__contains__, n::__iter__, n::__add__, n::__mul__, n::__rmul__, n::count, n::index,
 ];
 const STR_NAMES: &[u32] = &[
-    n::__mod__, n::capitalize, n::casefold, n::center, n::encode, n::endswith, n::expandtabs, n::find, n::format,
+    n::__str__, n::__repr__, n::__format__, n::__mod__, n::capitalize, n::casefold, n::center, n::encode, n::endswith, n::expandtabs, n::find, n::format,
     n::format_map, n::isalnum, n::isalpha, n::isascii, n::isdecimal, n::isdigit, n::isidentifier, n::islower,
     n::isnumeric, n::isprintable, n::isspace, n::istitle, n::isupper, n::join, n::ljust, n::lower, n::lstrip,
     n::maketrans, n::partition, n::removeprefix, n::removesuffix, n::replace, n::rfind, n::rindex, n::rjust,
@@ -40,12 +41,12 @@ const LIST_NAMES: &[u32] = &[
     n::insert, n::pop, n::remove, n::reverse, n::sort,
 ];
 const DICT_NAMES: &[u32] = &[
-    n::__len__, n::__getitem__, n::__contains__, n::__iter__, n::__setitem__, n::__delitem__, n::__or__, n::__ior__,
+    n::__new__, n::__len__, n::__getitem__, n::__contains__, n::__iter__, n::__setitem__, n::__delitem__, n::__or__, n::__ior__,
     n::__reversed__, n::clear, n::copy, n::fromkeys, n::get, n::items, n::keys, n::pop, n::popitem, n::setdefault,
     n::update, n::values,
 ];
 const FROZEN_NAMES: &[u32] = &[
-    n::__len__, n::__contains__, n::__iter__, n::__and__, n::__or__, n::__sub__, n::__xor__, n::__rand__, n::__ror__,
+    n::__new__, n::__len__, n::__contains__, n::__iter__, n::__and__, n::__or__, n::__sub__, n::__xor__, n::__rand__, n::__ror__,
     n::__rsub__, n::__rxor__, n::copy, n::difference, n::intersection, n::isdisjoint, n::issubset, n::issuperset,
     n::symmetric_difference, n::union,
 ];
@@ -55,15 +56,20 @@ const SET_NAMES: &[u32] = &[
 ];
 const ITER_NAMES: &[u32] = &[n::__iter__, n::__next__];
 const GENERATOR_NAMES: &[u32] = &[n::__iter__, n::__next__, n::send, n::throw, n::close, n::__await__];
-const EXCEPTION_NAMES: &[u32] = &[n::with_traceback, n::add_note, n::__setstate__];
+const EXCEPTION_NAMES: &[u32] = &[n::__new__, n::with_traceback, n::add_note, n::__setstate__];
 const FILE_NAMES: &[u32] = &[
     n::__iter__, n::__next__, n::__enter__, n::__exit__, n::read, n::readline, n::readlines, n::write, n::writelines,
     n::flush, n::close, n::fileno, n::isatty, n::getvalue, n::tell, n::seek, n::truncate,
 ];
 const PROPERTY_NAMES: &[u32] = &[n::getter, n::setter, n::deleter, n::__get__, n::__set__, n::__delete__];
-const TYPE_NAMES: &[u32] = &[n::__call__, n::__instancecheck__, n::__subclasscheck__, n::__prepare__, n::__or__];
+const TYPE_NAMES: &[u32] = &[n::__call__, n::__new__, n::__instancecheck__, n::__subclasscheck__, n::__prepare__, n::__or__, n::__ror__, n::__setattr__,
+    n::__delattr__, n::__repr__, n::__getattribute__, n::__init__, n::__init_subclass__, n::__hash__, n::__eq__];
 const VIEW_NAMES: &[u32] = &[
     n::__len__, n::__contains__, n::__iter__, n::__and__, n::__or__, n::__sub__, n::__xor__, n::isdisjoint, n::__reversed__,
+];
+const DEQUE_NAMES: &[u32] = &[
+    n::append, n::appendleft, n::clear, n::copy, n::count, n::extend, n::extendleft, n::index, n::insert, n::pop, n::popleft,
+    n::remove, n::reverse, n::rotate, n::maxlen, n::__reversed__, n::__copy__,
 ];
 const NONE_NAMES: &[u32] = &[];
 
@@ -79,6 +85,9 @@ fn names_of(id: u32) -> [&'static [u32]; 2] {
         k::TUPLE => [SEQUENCE_NAMES, NONE_NAMES],
         k::RANGE => [SEQUENCE_NAMES, &[n::__reversed__]],
         k::DICT => [DICT_NAMES, NONE_NAMES],
+        k::DEFAULTDICT => [DICT_NAMES, &[n::__missing__, n::default_factory, n::__copy__]],
+        k::ORDERED_DICT => [DICT_NAMES, &[n::move_to_end]],
+        k::DEQUE => [SEQUENCE_NAMES, DEQUE_NAMES],
         k::FROZENSET => [FROZEN_NAMES, NONE_NAMES],
         k::SET => [FROZEN_NAMES, SET_NAMES],
         k::ITERATOR => [ITER_NAMES, NONE_NAMES],
@@ -117,7 +126,32 @@ pub fn builtin_class_attr(c: &Class, name: u32) -> Option<V> {
     builtin_function(id, name)
 }
 
+thread_local! {
+    static FUNCTIONS: Cell<Option<&'static Dict<i64, V>>> = const { Cell::new(None) };
+}
+
+// Each is made once, so that `is` can compare them.
 fn builtin_function(id: u32, name: u32) -> Option<V> {
+    let all = FUNCTIONS.with(|slot| match slot.get() {
+        Some(all) => all,
+        None => {
+            let all: &'static Dict<i64, V> = Box::leak(Box::new(Dict::new()));
+            slot.set(Some(all));
+            all
+        }
+    });
+    let key = (id as i64) << 32 | name as i64;
+    if let Ok(Some(f)) = all.find(&key) {
+        return Some(f);
+    }
+    let f = make_builtin_function(id, name);
+    if all.set(key, f.clone()).is_err() {
+        return None;
+    }
+    Some(f)
+}
+
+fn make_builtin_function(id: u32, name: u32) -> V {
     let text = name_text(name);
     let f = native(text.as_str(), Rc::new(move |args: &[V], kw: &[Kw]| {
         if args.is_empty() && !is_static(id, name) {
@@ -129,13 +163,13 @@ fn builtin_function(id: u32, name: u32) -> Option<V> {
             None => Err(no_attribute(builtin_class(id).name().as_str(), name_text(name).as_str())),
         }
     }));
-    Some(if name == n::__new__ || (id == k::STR && name == n::maketrans) {
+    if name == n::__new__ || (id == k::STR && name == n::maketrans) {
         V::Static(Rc::new(f))
     } else if is_static(id, name) || name == n::__init_subclass__ || name == n::__prepare__ {
         V::ClassMethod(Rc::new(f))
     } else {
         f
-    })
+    }
 }
 
 // Methods that belong to the class
@@ -217,6 +251,9 @@ pub fn builtin_method(id: u32, name: u32, all: &[V], kw: &[Kw]) -> R<Option<V>> 
             return Ok(Some(out));
         },
         V::Dict(d) => if let Some(out) = dict_method(&all[0], d, name, args, kw)? {
+            return Ok(Some(out));
+        },
+        V::Deque(d) => if let Some(out) = Deque::call(d, name, args, kw)? {
             return Ok(Some(out));
         },
         V::Set(s) | V::Frozen(s) => if let Some(out) = set_method(&me, s, name, args)? {
@@ -423,12 +460,12 @@ fn shared_method(v: &V, me: &V, name: u32, args: &[V], kw: &[Kw]) -> R<Option<V>
         n::__init_subclass__ => V::None,
         n::__repr__ => {
             let mut out = String::new();
-            repr_plain(v, &mut out)?;
+            repr_plain(if object || is_exception(v) { v } else { me }, &mut out)?;
             V::Str(Str::from(out))
         }
         n::__str__ => {
             let mut out = String::new();
-            show_plain(v, &mut out)?;
+            show_plain(if object || is_exception(v) { v } else { me }, &mut out)?;
             V::Str(Str::from(out))
         }
         n::__eq__ | n::__ne__ => {
@@ -1145,32 +1182,34 @@ fn dict_method(v: &V, d: &Dict<V, V>, name: u32, args: &[V], kw: &[Kw]) -> R<Opt
             V::None
         }
         n::popitem => {
-            let (k, v) = d.popitem(true)?;
+            let last = match args.get(0) {
+                Some(v) => truth(v)?,
+                None => match keyword(kw, "last") {
+                    Some(v) => truth(&v)?,
+                    None => true,
+                },
+            };
+            let (k, v) = d.popitem(last)?;
             tuple(vec![k, v])
         }
         n::clear => {
             d.clear();
             V::None
         }
-        n::copy => V::Dict(d.copy()),
-        _ => match name_text(name).as_str() {
-            "move_to_end" => {
-                let last = match args.get(1) {
-                    Some(v) => truth(v)?,
-                    None => match keyword(kw, "last") {
-                        Some(v) => truth(&v)?,
-                        None => true,
-                    },
-                };
-                d.move_to_end(at(args, 0)?, last)?;
-                V::None
-            }
-            "popfirst" => {
-                let (k, v) = d.popitem(false)?;
-                tuple(vec![k, v])
-            }
-            _ => return Ok(None),
-        },
+        n::copy | n::__copy__ => V::Dict(d.copy()),
+        n::move_to_end => {
+            let last = match args.get(1) {
+                Some(v) => truth(v)?,
+                None => match keyword(kw, "last") {
+                    Some(v) => truth(&v)?,
+                    None => true,
+                },
+            };
+            d.move_to_end(at(args, 0)?, last)?;
+            V::None
+        }
+        n::__missing__ => d.miss(at(args, 0)?)?,
+        _ => return Ok(None),
     }))
 }
 
@@ -1449,6 +1488,11 @@ pub fn builtin_data(v: &V, name: u32) -> R<Option<V>> {
         (V::Slice(s), n::stop) => Some(s.1.clone()),
         (V::Slice(s), n::step) => Some(s.2.clone()),
         (V::File(f), _) => f.data(name),
+        (V::Dict(d), n::default_factory) => d.factory(),
+        (V::Deque(d), n::maxlen) => Some(match d.most {
+            Some(n) => V::Int(n as i64),
+            None => V::None,
+        }),
         _ => None,
     })
 }

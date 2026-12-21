@@ -28,6 +28,11 @@ impl Gen {
     }
 
     fn stmt(&mut self, s: &Stmt) -> C<()> {
+        if self.trace {
+            let module = self.units[self.fun.unit].module;
+            let place = format!("File \"{}\", line {}", self.modules[module].file, s.line);
+            self.line(&format!("at_line({});", quote(&place)));
+        }
         match &s.k {
             St::Expr(e) => {
                 if matches!(e.k, Ex::Str(_) | Ex::Int(_) | Ex::Ellipsis | Ex::None | Ex::Bool(_) | Ex::Float(_)) {
@@ -408,9 +413,8 @@ impl Gen {
             let val = self.dynamic(&val)?;
             self.line("{");
             self.line(&format!("let v = {};", val));
-            let code = self.q(&format!("set_in_body(&ns{}, {}, &v)", key, quote(&n.text())));
-            self.line(&format!("{};", code));
-            let line = format!("{} = Some(v);", self.var_code(v));
+            let code = self.q(&format!("set_in_body(&ns{}, {}, v)", key, quote(&n.text())));
+            let line = format!("{} = Some({});", self.var_code(v), code);
             self.line(&line);
             self.line("}");
             return Ok(());
@@ -1031,6 +1035,7 @@ pub const BUILTIN_CLASSES: [&str; 92] = [
 pub fn builtin_class_id(name: &str) -> Option<usize> {
     match name {
         "IOError" | "EnvironmentError" => return Some(48),
+        "memoryview" => return Some(97),
         "function" | "method" | "generator" | "NoneType" | "NotImplementedType" | "ellipsis" | "module" | "dict_keys" | "dict_values"
         | "dict_items" => return None,
         _ => {}

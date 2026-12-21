@@ -1,9 +1,12 @@
+
+// The number of the class defaultdict
+const DEFAULTDICT: usize = 95;
 // Calls: of functions of the program, of builtin functions, and of methods of builtin types
 
 use crate::ast::*;
 use crate::compiler::*;
 use crate::expr::literal_str;
-use crate::modules::NATIVES;
+use crate::modules::{native_class, NATIVES};
 use crate::stmt::builtin_class_id;
 use crate::types::*;
 
@@ -251,10 +254,65 @@ impl Gen {
         }
     }
 
+    // defaultdict(f), where the compiler knows what f gives
+    fn default_dict(&mut self, e: &Expr, f: &Expr) -> C<Option<Val>> {
+        let (s, w) = (self.site(e.id, 0), self.site(e.id, 1));
+        let mut shown = "nameless()".to_string();
+        self.fun.errs.push(String::new());
+        let made = match &f.k {
+            Ex::Name(n) if self.lookup(*n).is_none() => {
+                let text = n.text().to_string();
+                match (text.as_str(), builtin_class_id(&text)) {
+                    ("list" | "set" | "dict" | "int" | "float" | "str" | "bool", Some(id)) => {
+                        shown = format!("V::Class(builtin_class({}))", id);
+                        Some(self.builtin_call(f, &text, &Vec::new())?)
+                    }
+                    _ => None,
+                }
+            }
+            _ => {
+                let v = self.expr(f)?;
+                match &v.ty {
+                    Ty::Func(u) if self.units[*u].given.is_empty() && self.units[*u].params.is_empty() => {
+                        Some(self.call_val(v.clone(), &plain_args(Vec::new()))?)
+                    }
+                    Ty::Class(c) => {
+                        let class = self.class_value(*c)?;
+                        shown = self.dynamic(&class)?;
+                        Some(self.call_val(v.clone(), &plain_args(Vec::new()))?)
+                    }
+                    _ => None,
+                }
+            }
+        };
+        let made = match made {
+            Some(v) => {
+                self.flow_slot(w, &v.ty);
+                let ty = self.slot(w);
+                Some(self.convert(&v, &ty)?)
+            }
+            None => None,
+        };
+        self.fun.errs.pop();
+        let made = match made {
+            Some(code) => code,
+            None => return Ok(None),
+        };
+        let ty = Ty::Dict(s, w);
+        let code = format!("({{ let d: {} = Dict::new(); d.set_default_factory(Some(Box::new(move || Ok({}))), {}); d }})",
+            self.rty(&ty), made, shown);
+        Ok(Some(own(code, ty)))
+    }
+
     // Functions of the runtime, by the table in modules.rs
 
     pub fn call_native(&mut self, i: usize, args: &Args) -> C<Val> {
         let (name, path, params, ret) = NATIVES[i];
+        if let Some(id) = native_class(i) {
+            let (a, k) = self.dynamic_args(Vec::new(), args)?;
+            let out = own(self.q(&format!("construct_builtin({}, {}, {})", id, a, k)), Ty::Dyn);
+            return Ok(self.wrapped(args, out));
+        }
         let kinds: Vec<char> = params.chars().collect();
         if args.odd || !args.kw.is_empty() || args.pos.len() != kinds.len() {
             let f = self.native_value(i)?;
@@ -264,8 +322,34 @@ impl Gen {
         }
         let _ = name;
         let mut parts = Vec::new();
+        if kinds.first() == Some(&'L') {
+            return self.call_on_list(path, &kinds, ret, args);
+        }
         for (kind, v) in kinds.iter().zip(args.pos.iter()) {
             parts.push(self.native_arg(*kind, v)?);
+        }
+        Ok(self.native_result(path, &parts, ret))
+    }
+
+    // A function that works on the items of a list as they are
+    fn call_on_list(&mut self, path: &str, kinds: &Vec<char>, ret: &str, args: &Args) -> C<Val> {
+        let list = args.pos[0].clone();
+        if self.is_open(&list) {
+            return Ok(list);
+        }
+        let mut item = Ty::Dyn;
+        if let Ty::List(s) = &list.ty {
+            if kinds.get(1) == Some(&'T') {
+                self.flow_slot(*s, &args.pos[1].ty);
+            }
+            item = self.slot(*s);
+        }
+        let mut parts = vec![if let Ty::List(_) = &list.ty { self.by_ref(&list) } else { self.native_arg('L', &list)? }];
+        for (kind, v) in kinds.iter().zip(args.pos.iter()).skip(1) {
+            parts.push(if *kind == 'T' { self.convert(v, &item)? } else { self.native_arg(*kind, v)? });
+        }
+        if ret == "t" {
+            return Ok(own(self.q(&format!("{}({})", path, parts.join(", "))), item));
         }
         Ok(self.native_result(path, &parts, ret))
     }
@@ -306,7 +390,11 @@ impl Gen {
                     }
                 }
             }
-            ('g', _) => {
+            ('L', _) => {
+                let v = self.dynamic_ref(v)?;
+                format!("&{}", self.q(&format!("list_in({})", v)))
+            }
+            ('g' | 'T', _) => {
                 let v = self.dynamic(v)?;
                 v
             }
@@ -332,6 +420,9 @@ impl Gen {
 
     pub fn native_value(&mut self, i: usize) -> C<String> {
         let (name, path, params, ret) = NATIVES[i];
+        if let Some(id) = native_class(i) {
+            return Ok(format!("V::Class(builtin_class({}))", id));
+        }
         let kinds: Vec<char> = params.chars().collect();
         self.fun.errs.push(String::new());
         let mut parts = Vec::new();
@@ -368,6 +459,13 @@ impl Gen {
             _ => {}
         }
         let f = self.expr(f)?;
+        if let Ty::Native(i) = &f.ty {
+            if native_class(*i) == Some(DEFAULTDICT) && args.len() == 1 && args[0].kind == ArgKind::Pos {
+                if let Some(out) = self.default_dict(e, &args[0].value)? {
+                    return Ok(out);
+                }
+            }
+        }
         let args = self.args(args)?;
         self.call_val(f, &args)
     }
@@ -667,6 +765,17 @@ impl Gen {
     // A closure for the key of sorted(), min(), max() or sort(), which gets a reference to an item
     fn key_function(&mut self, f: &Expr, item: &Ty) -> C<String> {
         let x = self.temp("x");
+        let mut lets = String::new();
+        let is_len = crate::scope::is_name(f, "len") && self.lookup(sym("len")).is_none();
+        // Any other function is worked out once.
+        let made = if is_len || matches!(f.k, Ex::Lambda(_)) { None } else {
+            let v = self.expr(f)?;
+            Some(if v.quiet { v } else {
+                let k = self.temp("k");
+                lets = format!("let {} = {}; ", k, self.owned(&v));
+                reference(format!("(&{})", k), v.ty.clone())
+            })
+        };
         self.fun.errs.push(String::new());
         let out = if let Ex::Lambda(def) = &f.k {
             if self.inline.contains_key(&def.id) && def.params.len() == 1 {
@@ -692,17 +801,22 @@ impl Gen {
                 let f = self.expr(f)?;
                 self.call_value(f, vec![reference(x.clone(), item.clone())])?
             }
-        } else if crate::scope::is_name(f, "len") && self.lookup(sym("len")).is_none() {
-            self.call_builtin("len", vec![reference(x.clone(), item.clone())])?
-        } else {
-            let f = self.expr(f)?;
+        } else if let Some(f) = made {
             let v = Val { quiet: true, ..reference(x.clone(), item.clone()) };
-            self.call_value(f, vec![v])?
+            if let Ty::Dyn | Ty::Opt(_) | Ty::None = &f.ty {
+                let (f, v) = (self.dynamic_ref(&f)?, self.dynamic_ref(&v)?);
+                own(self.q(&format!("call_key({}, {})", f, v)), Ty::Dyn)
+            } else {
+                self.call_value(f, vec![v])?
+            }
+        } else {
+            self.call_builtin("len", vec![reference(x.clone(), item.clone())])?
         };
         self.fun.errs.pop();
         let ty = if out.ty == Ty::Bot { Ty::Dyn } else { self.kept(&out.ty) };
         let code = self.convert(&out, &ty)?;
-        Ok(format!("|{}: &{}| -> R<{}> {{ Ok({}) }}", x, self.rty(item), self.rty(&ty), code))
+        let code = format!("|{}: &{}| -> R<{}> {{ Ok({}) }}", x, self.rty(item), self.rty(&ty), code);
+        Ok(if lets.is_empty() { code } else { format!("({{ {}move {} }})", lets, code) })
     }
 
     // Methods
@@ -1348,7 +1462,13 @@ impl Gen {
                     if let Ty::Dict(a, b) = &v.ty {
                         self.unify(s, *a);
                         self.unify(w, *b);
-                        return Ok(own(format!("{}.copy()", self.recv(&v)), Ty::Dict(s, w)));
+                        return Ok(own(format!("{}.plain_copy()", self.recv(&v)), Ty::Dict(s, w)));
+                    }
+                    if let Ty::Dyn | Ty::Inst(_) | Ty::Opt(_) = &v.ty {
+                        self.flow_slot(s, &Ty::Dyn);
+                        self.flow_slot(w, &Ty::Dyn);
+                        let v = self.dynamic_ref(&v)?;
+                        return Ok(own(self.q(&format!("dict_of({})", v)), Ty::Dict(s, w)));
                     }
                 }
                 let (steps, ty) = self.steps(&args[0].value, false)?;
@@ -1666,7 +1786,7 @@ impl Gen {
         for a in args.iter().filter(|a| a.kind == ArgKind::Pos) {
             vals.push(self.expr(&a.value)?);
         }
-        if vals.iter().filter(|v| !v.quiet).count() > 1 {
+        if vals.iter().skip(1).any(|v| !v.quiet) {
             let mut lets = String::new();
             let mut settled = Vec::new();
             for v in vals {

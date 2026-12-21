@@ -109,6 +109,8 @@ pub struct Gen {
     pub open_classes: Vec<usize>,
     pub plain_modules: Vec<usize>,
     pub dynamic_names: Vec<(usize, Sym)>,
+    // Whether the program uses functions that look into the objects of dataclasses
+    pub dataclass_tools: bool,
     pub added: Vec<(usize, usize)>,
     pub search: Vec<String>,
     pub library: Vec<(String, String)>,
@@ -141,6 +143,8 @@ pub struct Gen {
     // Whether a class has a __format__ of its own
     pub has_format: bool,
     pub big_ints: bool,
+    // Whether the program keeps track of the line that runs
+    pub trace: bool,
     // The modules that weren't found
     pub missing: Vec<String>,
 }
@@ -233,6 +237,11 @@ pub fn int_literal(i: i64) -> String {
     }
 }
 
+// Stands for all dataclasses in Gen.dynamic_names.
+pub fn all_dataclasses() -> (usize, Sym) {
+    (usize::MAX, sym("dataclass"))
+}
+
 impl Gen {
     pub fn new(search: Vec<String>, library: Vec<(String, String)>) -> Gen {
         Gen {
@@ -255,6 +264,7 @@ impl Gen {
             open_classes: Vec::new(),
             plain_modules: Vec::new(),
             dynamic_names: Vec::new(),
+            dataclass_tools: false,
             added: Vec::new(),
             search,
             library,
@@ -278,6 +288,7 @@ impl Gen {
             rich_compare: false,
             has_format: false,
             big_ints: false,
+            trace: false,
             missing: Vec::new(),
         }
     }
@@ -562,6 +573,11 @@ impl Gen {
         if !self.units[u].reached {
             self.units[u].reached = true;
             self.order.push(u);
+            let module = &self.modules[self.units[u].module];
+            if module.library && module.name.as_str() == "dataclasses" && matches!(self.units[u].name.text().as_str(),
+                "fields" | "is_dataclass" | "_is_dataclass_instance" | "asdict" | "astuple" | "replace") {
+                self.dataclass_tools = true;
+            }
             self.change("a new function");
         }
     }
@@ -1265,6 +1281,23 @@ impl Gen {
         if let Some(text) = doc_of(&def.body) {
             attrs.push(format!("(n::__doc__, V::Str(Str::new({})))", quote(&text)));
         }
+        if self.modules[self.units[u].module].hints {
+            let mut hints = Vec::new();
+            for p in def.params.iter() {
+                if let Some(typ) = &p.typ {
+                    let hint = self.hint(typ)?;
+                    hints.push(format!("({}, {})", quote(&p.name.text()), hint));
+                }
+            }
+            if let Some(typ) = &def.returns {
+                let hint = self.hint(typ)?;
+                hints.push(format!("(\"return\", {})", hint));
+            }
+            if !hints.is_empty() {
+                let code = self.q(&format!("hints_dict(&[{}])", hints.join(", ")));
+                attrs.push(format!("(n::__annotations__, {})", code));
+            }
+        }
         Ok(format!(
             "({{ {}function(&SIG_{}, vec![{}], vec![{}], Rc::new(move |a: &[V]| -> R<V> {{ Ok({}) }})) }})",
             lets, u, defaults.join(", "), attrs.join(", "), result))
@@ -1478,6 +1511,10 @@ impl Gen {
             self.changed = false;
             let functions = self.walk()?;
             let classes = self.write_classes()?;
+            if self.dataclass_tools && !self.dynamic_names.contains(&all_dataclasses()) {
+                self.dynamic_names.push(all_dataclasses());
+                return Err(crate::classes::RESTART.to_string());
+            }
             self.settle_needs();
             rounds += 1;
             if !self.changed {

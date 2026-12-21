@@ -157,7 +157,7 @@ impl Clone for File {
     }
 }
 
-fn os_error(e: &io::Error, name: &str) -> Exc {
+pub fn os_error(e: &io::Error, name: &str) -> Exc {
     let (class, code, text) = match e.kind() {
         io::ErrorKind::NotFound => (k::FILE_NOT_FOUND_ERROR, 2, "No such file or directory"),
         io::ErrorKind::PermissionDenied => (k::PERMISSION_ERROR, 13, "Permission denied"),

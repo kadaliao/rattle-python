@@ -24,6 +24,7 @@ pub enum V {
     Dict(Dict<V, V>),
     Set(Set<V>),
     Frozen(Set<V>),
+    Deque(Rc<Deque>),
     Range(Rc<Range>),
     Slice(Rc<(V, V, V)>),
     // dict.keys(), .values() and .items()

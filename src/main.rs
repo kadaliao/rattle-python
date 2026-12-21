@@ -4,6 +4,7 @@
 // usage: rattle-python FILE.py > main.rs
 //        rattle-python --path DIR FILE.py    looks for modules in DIR too
 //        rattle-python --big-ints FILE.py    ints have no limit, but are slower
+//        rattle-python --trace FILE.py       says in which line an uncaught exception came up
 
 mod ast;
 mod calls;
@@ -11,6 +12,7 @@ mod classes;
 mod expr;
 mod compiler;
 mod lexer;
+mod library;
 mod modules;
 mod names;
 mod parser;
@@ -26,7 +28,7 @@ use std::thread;
 // Expressions may be nested deeply, and the compiler calls itself for each level.
 const STACK_BYTES: usize = 512 * 1024 * 1024;
 
-const USAGE: &str = "usage: rattle-python [--big-ints] [--path DIR] FILE.py";
+const USAGE: &str = "usage: rattle-python [--big-ints] [--trace] [--path DIR] FILE.py";
 
 fn main() {
     let args: Vec<String> = env::args().collect();
@@ -51,11 +53,13 @@ fn folder(file: &str) -> String {
 fn run(args: Vec<String>) -> i32 {
     let mut search = Vec::new();
     let mut big_ints = false;
+    let mut trace = false;
     let mut file = None;
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
             "--big-ints" => big_ints = true,
+            "--trace" => trace = true,
             "--path" if i + 1 < args.len() => {
                 i += 1;
                 search.push(args[i].clone());
@@ -87,6 +91,7 @@ fn run(args: Vec<String>) -> i32 {
     loop {
         let mut g = compiler::Gen::new(search.clone(), modules::library());
         g.big_ints = big_ints;
+        g.trace = trace;
         g.dynamic_names = dynamic.clone();
         let done = match g.add_module("__main__", &src, &file, false, false) {
             Ok(m) => {

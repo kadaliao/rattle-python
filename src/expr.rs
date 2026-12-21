@@ -133,17 +133,20 @@ impl Gen {
                 Some(c) => self.class_value(c)?,
                 None => self.throw("undefined(\"__class__\")"),
             },
-            _ => {
-                if let Some(id) = builtin_class_id(&text) {
-                    return Ok(quiet(format!("V::Class(builtin_class({}))", id), Ty::Dyn));
-                }
-                if crate::calls::is_builtin(&text) {
-                    let code = self.q(&format!("builtin({})", quote(&text)));
-                    return Ok(quiet(code, Ty::Dyn));
-                }
-                self.throw(&format!("undefined({})", quote(&text)))
-            }
+            _ => self.builtin_name(&text)?,
         })
+    }
+
+    // A builtin function or class as a value
+    pub fn builtin_name(&mut self, text: &str) -> C<Val> {
+        if let Some(id) = builtin_class_id(text) {
+            return Ok(quiet(format!("V::Class(builtin_class({}))", id), Ty::Dyn));
+        }
+        if crate::calls::is_builtin(text) {
+            let code = self.q(&format!("builtin({})", quote(text)));
+            return Ok(quiet(code, Ty::Dyn));
+        }
+        Ok(self.throw(&format!("undefined({})", quote(text))))
     }
 
     fn is_body_name(&self, v: usize) -> bool {
@@ -1245,6 +1248,12 @@ impl Gen {
             }
         }
         let v = self.expr(obj)?;
+        // `Stack[int]` is Stack.
+        if let Ty::Class(c) = &v.ty {
+            if self.classes[*c].fixed {
+                return Ok(v);
+            }
+        }
         let i = self.expr(i)?;
         self.get_item(v, i)
     }

@@ -1,7 +1,7 @@
 // Exceptions. Everything that can fail returns a Result, and `?` passes an exception on.
 
 use crate::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -22,7 +22,7 @@ impl Clone for Exc {
 }
 
 // The builtin classes, with the base of each. A class's place here is its number.
-pub const BUILTIN_CLASSES: [(&str, u32); 94] = [
+pub const BUILTIN_CLASSES: [(&str, u32); 98] = [
     ("object", 0), ("type", 0), ("int", 0), ("bool", 2), ("float", 0), ("complex", 0), ("str", 0), ("bytes", 0),
     ("bytearray", 0), ("list", 0), ("tuple", 0), ("dict", 0), ("set", 0), ("frozenset", 0), ("range", 0), ("slice", 0),
     ("function", 0), ("method", 0), ("generator", 0), ("NoneType", 0), ("NotImplementedType", 0), ("ellipsis", 0),
@@ -41,7 +41,7 @@ pub const BUILTIN_CLASSES: [(&str, u32); 94] = [
     ("UnicodeWarning", 71), ("BytesWarning", 71), ("ConnectionError", 48), ("BrokenPipeError", 82),
     ("ChildProcessError", 48), ("InterruptedError", 48), ("ProcessLookupError", 48), ("BlockingIOError", 48),
     ("IndentationError", 62), ("UnicodeTranslateError", 67), ("BaseExceptionGroup", 30), ("ExceptionGroup", 31),
-    ("iterator", 0), ("TextIOWrapper", 0),
+    ("iterator", 0), ("TextIOWrapper", 0), ("deque", 0), ("defaultdict", 11), ("OrderedDict", 11), ("memoryview", 0),
 ];
 
 // The numbers of the classes that the runtime itself names.
@@ -109,6 +109,10 @@ pub mod k {
     pub const ZERO_DIVISION_ERROR: u32 = 70;
     pub const ITERATOR: u32 = 92;
     pub const FILE: u32 = 93;
+    pub const DEQUE: u32 = 94;
+    pub const DEFAULTDICT: u32 = 95;
+    pub const ORDERED_DICT: u32 = 96;
+    pub const MEMORYVIEW: u32 = 97;
 }
 
 // Whether a builtin class is, or comes from, another.
@@ -129,13 +133,13 @@ pub fn builtin_is(class: u32, other: u32) -> bool {
 #[inline(never)]
 pub fn raise(class: u32, message: &str) -> Exc {
     let arg = if message.is_empty() { None } else { Some(V::Str(Str::new(message))) };
-    Exc(Rc::new(RefCell::new(Raised::Fresh(class, arg))))
+    made(Raised::Fresh(class, arg))
 }
 
 #[cold]
 #[inline(never)]
 pub fn raise_with(class: u32, arg: V) -> Exc {
-    Exc(Rc::new(RefCell::new(Raised::Fresh(class, Some(arg)))))
+    made(Raised::Fresh(class, Some(arg)))
 }
 
 #[cold]
@@ -174,7 +178,7 @@ pub fn raise_value(v: &V) -> Exc {
     if !is_exception(&v) {
         return type_error("exceptions must derive from BaseException");
     }
-    Exc(Rc::new(RefCell::new(Raised::Object(v))))
+    made(Raised::Object(v))
 }
 
 pub fn raise_from(v: &V, cause: &V) -> Exc {
@@ -193,11 +197,29 @@ pub fn raise_from(v: &V, cause: &V) -> Exc {
     e
 }
 
-fn is_exception(v: &V) -> bool {
+pub fn is_exception(v: &V) -> bool {
     match v {
         V::Inst(i) => i.class().is_builtin(k::BASE_EXCEPTION),
         _ => false,
     }
+}
+
+thread_local! {
+    // The statement that runs, and the one where the last exception came up, in programs compiled with --trace
+    static AT: Cell<&'static str> = const { Cell::new("") };
+    static RAISED_AT: Cell<&'static str> = const { Cell::new("") };
+}
+
+pub fn at_line(place: &'static str) {
+    AT.with(|at| at.set(place));
+}
+
+fn made(raised: Raised) -> Exc {
+    let place = AT.with(|at| at.get());
+    if !place.is_empty() {
+        RAISED_AT.with(|at| at.set(place));
+    }
+    Exc(Rc::new(RefCell::new(raised)))
 }
 
 impl Exc {
@@ -282,6 +304,10 @@ impl Exc {
         flush_output();
         if !self.is(k::SYSTEM_EXIT) {
             eprintln!("Traceback (most recent call last):");
+            let place = RAISED_AT.with(|at| at.get());
+            if !place.is_empty() {
+                eprintln!("  {}", place);
+            }
             eprintln!("{}", self.describe());
             return 1;
         }

@@ -55,6 +55,7 @@ fn type_id(t: &Ty) -> Option<usize> {
         Ty::Set(_) => 12,
         Ty::Dict(_, _) => 11,
         Ty::Tuple(_) => 10,
+        Ty::Native(i) if crate::modules::native_class(*i).is_some() => 1,
         Ty::Func(_) | Ty::Native(_) => 16,
         Ty::Class(_) => 1,
         Ty::Module(_) => 22,
@@ -763,6 +764,7 @@ impl Gen {
                 let v = self.shown(&v)?;
                 Ok(own(format!("V::Class(class_of({}))", v), Ty::Dyn))
             }
+            Ty::Dict(_, _) => Ok(own(format!("V::Class(builtin_class({}.kind()))", self.recv(&v)), Ty::Dyn)),
             t => {
                 let id = type_id(t).unwrap_or(0);
                 let code = if v.quiet { format!("V::Class(builtin_class({}))", id) } else {
@@ -804,6 +806,10 @@ impl Gen {
         let v = self.expr(e)?;
         out.push(match &v.ty {
             Ty::Class(c) => Test::Fixed(*c),
+            Ty::Native(i) => match crate::modules::native_class(*i) {
+                Some(id) => Test::Builtin(id),
+                None => Test::Other(v),
+            },
             _ => Test::Other(v),
         });
         Ok(())
@@ -816,6 +822,8 @@ impl Gen {
             (Ty::Num, Test::Builtin(id)) => if *id == 2 || *id == 4 { None } else { Some(false) },
             (Ty::Iter(_), Test::Builtin(id)) => if (2..16).contains(id) { Some(false) } else { None },
             (Ty::Inst(_), Test::Builtin(_)) => Some(false),
+            // A defaultdict or an OrderedDict
+            (Ty::Dict(_, _), Test::Builtin(95 | 96)) => None,
             (_, Test::Builtin(id)) => type_id(t).map(|own| own == *id || own == 3 && *id == 2),
             (Ty::Inst(d), Test::Fixed(c)) => {
                 if self.is_below(*d, *c) {
@@ -1082,7 +1090,8 @@ impl Gen {
         for s in def.body.iter() {
             if let St::Annotated(target, typ, _) = &s.k {
                 if let Ex::Name(n) = &target.k {
-                    hints.push(format!("({}, {})", quote(&n.text()), quote(&type_text(typ))));
+                    let hint = self.hint(typ)?;
+                    hints.push(format!("({}, {})", quote(&n.text()), hint));
                 }
             }
         }
@@ -1570,6 +1579,18 @@ impl Gen {
         self.line("_ => Ok(None),");
         self.line("}");
         Ok(())
+    }
+}
+
+impl Gen {
+    // A type hint as a value
+    pub fn hint(&mut self, e: &Expr) -> C<String> {
+        let unit = &self.units[self.fun.unit];
+        if self.modules[unit.module].hints && matches!(unit.kind, UnitKind::Module) {
+            let v = self.expr(e)?;
+            return self.dynamic(&v);
+        }
+        Ok(format!("V::Str(Str::new({}))", quote(&type_text(e))))
     }
 }
 

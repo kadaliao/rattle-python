@@ -630,6 +630,7 @@ pub fn each(v: &V) -> R<Each> {
         V::Iter(it) => Each::Iter(it.clone()),
         V::Str(s) => Each::Str(s.iter()),
         V::Dict(d) => Each::Keys(d.iter()),
+        V::Deque(d) => Each::Iter(Iter::new(Deque::iter(d, false))),
         V::Set(s) | V::Frozen(s) => Each::Set(s.iter()),
         V::View(view) => match view.0 {
             'k' => Each::Keys(view.1.iter()),
@@ -732,6 +733,7 @@ pub fn collect(v: &V) -> R<Vec<V>> {
         V::Tuple(t) => Ok(t.to_vec()),
         V::Set(s) | V::Frozen(s) => Ok(s.items()),
         V::Dict(d) => Ok(d.key_list()),
+        V::Deque(d) => Ok(d.list()),
         _ => gather(each(v)?),
     }
 }
@@ -926,6 +928,7 @@ pub fn reversed(v: &V) -> R<V> {
         V::List(l) => Iter::new(l.iter_back()),
         V::Range(r) => Iter::new(Each::Range(r.iter_back())),
         V::Dict(d) => Iter::new(d.iter_back()),
+        V::Deque(d) => Iter::new(Deque::iter(d, true)),
         V::Inst(_) | V::Obj(_) if has_special(v, n::__reversed__) => {
             return match call_special(v, n::__reversed__, &[])? {
                 Some(out) => Ok(out),

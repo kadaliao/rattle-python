@@ -399,6 +399,9 @@ pub fn binary_builtin(op: Op, a: &V, b: &V) -> R<Option<V>> {
             out.extend(bytes_of(b)?);
             Some(like_bytes(a, out))
         }
+        (Op::Add, V::Deque(d), _) => Some(d.add(b)?),
+        (Op::Mul, V::Deque(d), _) if is_whole(b) => Some(d.times(clip(b))),
+        (Op::Mul, _, V::Deque(d)) if is_whole(a) => Some(d.times(clip(a))),
         (Op::Mul, _, _) if is_sequence(a) && (is_whole(b)) => Some(times(a, clip(b))?),
         (Op::Mul, _, _) if is_sequence(b) && (is_whole(a)) => Some(times(b, clip(a))?),
         (Op::Mod, V::Str(x), _) => Some(V::Str(percent(x.as_str(), b)?)),
@@ -558,6 +561,10 @@ fn in_place_slow(op: Op, a: &V, b: &V) -> R<V> {
             }
             return Ok(a.clone());
         }
+        (Op::Add, V::Deque(d)) => {
+            d.extend(b)?;
+            return Ok(a.clone());
+        }
         (Op::Mul, V::List(l)) if is_whole(b) => {
             let out = l.repeat(clip(b));
             l.0.swap(&out.0);
@@ -598,7 +605,7 @@ fn in_place_slow(op: Op, a: &V, b: &V) -> R<V> {
             }
             if !has_special(a, op_names(op).1) {
                 let base = i.base();
-                if let V::List(_) | V::Dict(_) | V::Set(_) | V::ByteArray(_) = base {
+                if let V::List(_) | V::Dict(_) | V::Set(_) | V::ByteArray(_) | V::Deque(_) = base {
                     in_place_slow(op, &base, b)?;
                     return Ok(a.clone());
                 }
@@ -756,6 +763,7 @@ fn truth_slow(v: &V) -> R<bool> {
         V::ByteArray(b) => !b.borrow().is_empty(),
         V::Tuple(t) => !t.is_empty(),
         V::Dict(d) => !d.is_empty(),
+        V::Deque(d) => d.len() > 0,
         V::Set(s) | V::Frozen(s) => !s.is_empty(),
         V::Range(r) => r.len() > 0,
         V::View(view) => !view.1.is_empty(),
@@ -809,6 +817,7 @@ pub fn identity(v: &V) -> usize {
         },
         V::List(x) => x.address(),
         V::Dict(x) => x.address(),
+        V::Deque(x) => address(&**x),
         V::Set(x) | V::Frozen(x) => x.address(),
         V::Range(x) => address(&**x),
         V::Slice(x) => address(&**x),
@@ -899,6 +908,7 @@ fn equal_builtin(a: &V, b: &V) -> R<bool> {
         (V::Str(x), V::Str(y)) => Ok(x.same(y)),
         (V::Tuple(x), V::Tuple(y)) => equal_items(x, y),
         (V::List(x), V::List(y)) => x.equal(y),
+        (V::Deque(x), V::Deque(y)) => equal_items(&x.list(), &y.list()),
         (V::Dict(x), V::Dict(y)) => x.equal(y),
         (V::Set(x) | V::Frozen(x), V::Set(y) | V::Frozen(y)) => x.equal(y),
         (V::Range(x), V::Range(y)) => (**x).equal(y),
@@ -1028,6 +1038,7 @@ fn compare_builtin(op: &str, a: &V, b: &V) -> R<bool> {
             let (x, y) = (x.0.borrow().clone(), y.0.borrow().clone());
             compare_items(op, &x, &y)
         }
+        (V::Deque(x), V::Deque(y)) => compare_items(op, &x.list(), &y.list()),
         (V::Bytes(_) | V::ByteArray(_), V::Bytes(_) | V::ByteArray(_)) => {
             Ok(holds(op, bytes_order(&bytes_of(a)?, &bytes_of(b)?) as f64))
         }
@@ -1121,7 +1132,7 @@ pub fn hash_v(v: &V) -> R<i64> {
         }
         V::Frozen(s) => s.frozen_hash()?,
         V::Range(r) => r.hash()?,
-        V::List(_) | V::Dict(_) | V::Set(_) | V::ByteArray(_) => return Err(unhashable(&type_name(v))),
+        V::List(_) | V::Dict(_) | V::Set(_) | V::ByteArray(_) | V::Deque(_) => return Err(unhashable(&type_name(v))),
         V::Bound(b) => hash_v(&b.0)? ^ (identity(&b.1) >> 4) as i64,
         V::Inst(_) | V::Obj(_) | V::Class(_) => {
             if let Some(out) = call_special(v, n::__hash__, &[])? {
@@ -1216,6 +1227,10 @@ pub fn getitem(v: &V, key: &V) -> R<V> {
 #[inline(never)]
 fn getitem_slow(v: &V, key: &V) -> R<V> {
     match v {
+        V::Deque(d) => match index_of(key)? {
+            Some(i) => d.get(i),
+            None => Err(type_error(&format!("sequence index must be integer, not '{}'", type_name(key)))),
+        },
         V::List(l) => match key {
             V::Slice(s) => {
                 let (a, b, step) = slice_parts(s)?;
@@ -1293,7 +1308,7 @@ fn getitem_slow(v: &V, key: &V) -> R<V> {
                     Some(x) => Ok(x),
                     None => match call_special(v, n::__missing__, &[key.clone()])? {
                         Some(x) => Ok(x),
-                        None => Err(no_key(key)),
+                        None => d.miss(key),
                     },
                 },
                 base => getitem(&base, key),
@@ -1366,6 +1381,10 @@ fn setitem_slow(v: &V, key: &V, x: &V) -> R<()> {
                 None => Err(bad_index(v, key)),
             },
         },
+        V::Deque(d) => match index_of(key)? {
+            Some(i) => d.set(i, x.clone()),
+            None => Err(type_error(&format!("sequence index must be integer, not '{}'", type_name(key)))),
+        },
         V::ByteArray(bytes) => match key {
             V::Slice(s) => {
                 let (a, b, step) = slice_parts(s)?;
@@ -1426,6 +1445,7 @@ pub fn delitem(v: &V, key: &V) -> R<()> {
             },
         },
         V::Dict(d) => d.delete(key),
+        V::Deque(d) => d.delete(to_index(key)?),
         V::ByteArray(bytes) => {
             let items = List::of(bytes.borrow().iter().map(|b| *b as i64).collect());
             match key {
@@ -1466,6 +1486,7 @@ pub fn contains(v: &V, x: &V) -> R<bool> {
             Ok(false)
         }
         V::Dict(d) => d.contains(x),
+        V::Deque(d) => d.contains(x),
         V::Set(s) | V::Frozen(s) => {
             if let V::Set(inner) = x {
                 return s.contains(&V::Frozen(inner.clone()));
@@ -1553,6 +1574,7 @@ pub fn length(v: &V) -> R<i64> {
         V::Str(s) => Ok(s.len()),
         V::Tuple(t) => Ok(t.len() as i64),
         V::Dict(d) => Ok(d.len()),
+        V::Deque(d) => Ok(d.len()),
         V::Set(s) | V::Frozen(s) => Ok(s.len()),
         V::Bytes(b) => Ok(b.len() as i64),
         V::ByteArray(b) => Ok(b.borrow().len() as i64),
@@ -1620,6 +1642,7 @@ pub fn repr_v(v: &V, out: &mut String) -> R<()> {
         }
         V::List(l) => l.repr(out)?,
         V::Dict(d) => d.repr(out)?,
+        V::Deque(d) => d.repr("deque", out)?,
         V::Set(s) => s.repr(out)?,
         V::Frozen(s) => {
             if s.is_empty() {

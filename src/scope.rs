@@ -1201,7 +1201,7 @@ impl Gen {
             return None;
         }
         for d in c.decorators.iter() {
-            if !self.is_dataclass(d) {
+            if !self.is_dataclass(d) || self.dynamic_names.contains(&crate::compiler::all_dataclasses()) {
                 return None;
             }
         }

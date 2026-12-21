@@ -12,7 +12,7 @@ isdisjoint issubset issuperset symmetric_difference symmetric_difference_update 
 bit_count to_bytes from_bytes conjugate real imag numerator denominator as_integer_ratio is_integer send throw close
 args with_traceback add_note value code errno strerror filename start stop step read readline readlines write
 writelines flush fileno isatty name mode closed seek tell truncate getvalue encoding fget fset fdel getter setter
-deleter appendleft popleft extendleft rotate maxlen
+deleter default_factory move_to_end appendleft popleft extendleft rotate maxlen
 __name__ __qualname__ __doc__ __module__ __dict__ __wrapped__ __defaults__ __annotations__ __self__ __func__ __class__
 __bases__ __mro__ __init__ __new__ __del__ __repr__ __str__ __bytes__ __format__ __lt__ __le__ __eq__ __ne__ __gt__
 __ge__ __hash__ __bool__ __getattr__ __getattribute__ __setattr__ __delattr__ __dir__ __get__ __set__ __delete__
