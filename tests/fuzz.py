@@ -398,6 +398,46 @@ def first(x, *rest, key=None, **more):
 '''
 
 
+FLOWS = '''calls = 0
+class Stop(Exception):
+    pass
+class Room:
+    def __init__(self, n, calm):
+        self.n = n
+        self.calm = calm
+    def __enter__(self):
+        log(("in", self.n))
+        return self.n
+    def __exit__(self, kind, error, trace):
+        log(("out", self.n, kind.__name__ if kind else None))
+        return self.calm
+def tick():
+    global calls
+    calls += 1
+    if calls > 60:
+        raise Stop("too many calls")
+def show(v, d=3):
+    if isinstance(v, (tuple, list)):
+        return [show(x, d - 1) for x in v] if d else "..."
+    if isinstance(v, dict):
+        return [(k, show(x, d - 1)) for k, x in v.items()] if d else "..."
+    return v if v is None or isinstance(v, (int, str)) else type(v).__name__
+def log(v):
+    print(show(v))
+def add(a, b):
+    if isinstance(a, int) and isinstance(b, int):
+        return a + b
+    return (a, b) if len(repr((a, b))) < 60 else None
+def few(v):
+    if isinstance(v, (list, tuple, str)):
+        return v[:3]
+    if isinstance(v, int):
+        return list(range(min(v, 3)))
+    if v is None:
+        raise ValueError("nothing")
+    return [v]
+'''
+
 OBJECTS = '''def show(v):
     if isinstance(v, (tuple, list)):
         return [show(x) for x in v]
@@ -551,7 +591,125 @@ class Objects:
         return "\n".join(out) + "\n"
 
 
+class Flows:
+    """Programs of functions in functions, generators, loops, `try`, `with` and `match`, which jump out of each other."""
+
+    def __init__(self, seed):
+        self.r = random.Random(seed)
+        self.count = 0
+        self.gens = []
+        self.plain = []
+
+    def name(self, start):
+        self.count += 1
+        return f"{start}{self.count}"
+
+    def value(self, names, d=2):
+        r = self.r
+        if d == 0 or r.random() < 0.3:
+            return r.choice(names + names + ["0", "1", "2", "'s'", "None", "[1, 2]"])
+        a, b = self.value(names, d - 1), self.value(names, d - 1)
+        choices = [
+            f"add({a}, {b})", f"({a}, {b})", f"[{a}, {b}]", f"add({a}, 1)", f"({a} if {b} else {self.value(names, 0)})", f"({a} == {b})", f"({a} or {b})",
+            f"[add(i, {a}) for i in range(3)]", f"[i for i in few({a}) if i != {b}]", f"{{str(i): {a} for i in few({b})}}", f"(lambda q=1, *w: (q, w, {a}))({b}, 2)",
+            f"list(few({a}))", f"sum(1 for i in few({a}) for j in few({b}) if i is not j)", f"few({a})[0]", f"f'{{{r.choice(names)}}}:{{{r.choice(names)}!r:>4}}'",
+        ]
+        if self.plain:
+            choices += [f"{r.choice(self.plain)}({a})", f"{r.choice(self.plain)}({a}, {b})"] * 2
+        if self.gens:
+            choices += [f"list({r.choice(self.gens)}({a}))", f"next({r.choice(self.gens)}({a}))", f"[*{r.choice(self.gens)}({a}), {b}]"] * 2
+        return r.choice(choices)
+
+    def block(self, names, pad, d, where):
+        out = []
+        for _ in range(self.r.randrange(1, 4)):
+            out += self.statement(names, pad, d, where)
+        return out
+
+    def statement(self, names, pad, d, where):
+        """`where` has 'f' in a function, 'g' in a generator, 'l' in a loop."""
+        r, more = self.r, pad + "    "
+        n, v = r.choice(names), self.value(names)
+        kind = r.randrange(22)
+        if kind < 5 or d == 0:
+            simple = [f"{n} = {v}", f"{n} = {v}", f"log({v})", f"log({v})", f"{n}, {r.choice(names)} = {v}, {self.value(names, 1)}", f"{n} = add({n}, 1)", f"assert {v}, 'no'"]
+            if "f" in where:
+                simple.append(f"return {v}")
+            if "g" in where:
+                simple += [f"yield {v}", f"{n} = yield {v}", f"yield from few({v})"] * 2
+            if "l" in where:
+                simple += ["break", "continue"]
+            if r.random() < 0.15:
+                simple = [f"raise {r.choice(['KeyError', 'ValueError', 'Stop'])}({v})"]
+            return [pad + r.choice(simple)]
+        inner = lambda w=where: self.block(names, more, d - 1, w)
+        if kind < 8:
+            out = [f"{pad}if {v}:"] + inner()
+            return out + ([f"{pad}elif {self.value(names, 1)}:"] + inner() if r.random() < 0.3 else []) + ([f"{pad}else:"] + inner() if r.random() < 0.6 else [])
+        if kind < 11:
+            i = r.choice(names)
+            head = r.choice([f"for {i} in few({v}):", f"for {i}, {r.choice(names)} in enumerate(few({v})):", f"for {i} in range(3):"])
+            if self.gens and r.random() < 0.4:
+                head = f"for {i} in {r.choice(self.gens)}({v}):"
+            return [pad + head] + inner(where + "l") + ([f"{pad}else:"] + inner() if r.random() < 0.4 else [])
+        if kind == 11:
+            k = self.name("k")
+            return [f"{pad}{k} = 0", f"{pad}while {k} < 3:", f"{more}{k} += 1"] + inner(where + "l")
+        if kind < 16:
+            out = [f"{pad}try:"] + inner()
+            if r.random() < 0.75:
+                e = r.choice(["KeyError", "(ValueError, KeyError)", "Exception", "Stop", "TypeError"])
+                out += [f"{pad}except {e} as error:", f"{more}log(('caught', type(error).__name__))"] + inner()
+                if r.random() < 0.3:
+                    out += [f"{more}raise"]
+                if r.random() < 0.3:
+                    out += [f"{pad}else:"] + inner()
+                if r.random() < 0.4:
+                    return out
+            return out + [f"{pad}finally:"] + inner(where if r.random() < 0.2 else where.replace("l", "").replace("f", "").replace("g", ""))
+        if kind < 18:
+            return [f"{pad}with Room({r.randrange(9)}, {r.choice(['True', 'False'])}) as {n}:"] + inner()
+        if kind == 18:
+            return [f"{pad}match {v}:", f"{more}case (a_, *_) | [a_, *_]:", f"{more}    log(a_)", f"{more}case int(a_) if a_ > 1:", f"{more}    {n} = a_",
+                    f"{more}case None | 's':"] + self.block(names, more + "    ", d - 1, where) + [f"{more}case _:", f"{more}    log('other')"]
+        # A function in a function, which may set what is outside
+        f, p, w = self.name("h"), self.name("p"), self.name("w")
+        out = [f"{pad}def {f}({p}, {w}={self.value(names, 0)}):"]
+        own = [p, w] + ([x for x in names if r.random() < 0.6] if "f" in where or not pad else [])
+        word = "nonlocal" if "f" in where else "global"
+        outside = [x for x in own[2:] if r.random() < 0.6 and x != p]
+        reads = [x for x in own[2:] if x not in outside]
+        if outside:
+            out.append(f"{more}{word} {', '.join(outside)}")
+        # What the function only reads must not be set in it.
+        gen = r.random() < 0.3
+        body = Flows(r.randrange(1 << 30))
+        body.count = self.count + 100
+        out += body.block([p, w] + outside, more, 1, "fg" if gen else "f")
+        self.count = body.count
+        if gen:
+            out.append(f"{more}yield {p}")
+        out.append(f"{more}return ({', '.join(own)},)")
+        call = f"{f}({self.value(names, 1)})"
+        out.append(f"{pad}{n} = " + (f"list({call})" if gen else call))
+        return out
+
+    def program(self):
+        r, out = self.r, [FLOWS]
+        for i in range(r.randrange(2, 5)):
+            gen = r.random() < 0.4
+            out += [f"def f{i}(a, b=0):", "    tick()", "    c = d = None"] + self.block(["a", "b", "c", "d"], "    ", 3, "fg" if gen else "f")
+            out += (["    yield c"] if gen else []) + ["    return a, b, c, d", ""]
+            (self.gens if gen else self.plain).append(f"f{i}")
+        out += ["x, y, z = 1, 'text', None"]
+        for _ in range(r.randrange(8, 20)):
+            out += ["try:", "    calls = 0"] + self.block(["x", "y", "z"], "    ", 2, "") + ["except Exception as error:", "    log((type(error).__name__, str(error), type(error.__context__).__name__))"]
+        return "\n".join(out + ["log((x, y, z))"]) + "\n"
+
+
 def program(seed):
+    if seed % 6 == 5:
+        return Flows(seed).program()
     if seed % 6 == 2:
         return Objects(seed).program()
     if seed % 3 == 2:

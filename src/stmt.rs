@@ -362,8 +362,13 @@ impl Gen {
         self.line("};");
         self.line(&format!("held{} = Some(e);", id));
         self.line("}");
+        if self.asks_handled {
+            self.line(&format!("let handling{} = held{}.as_ref().map(|e| handling(e));", id, id));
+        }
         last(self, &format!("held{}", id))?;
-        let _ = swallows;
+        if self.asks_handled {
+            self.line(&format!("drop(handling{});", id));
+        }
         let code = self.fail("e");
         self.line(&format!("if let Some(e) = held{} {{ {}; }}", id, code));
         for kind in 1..4 {

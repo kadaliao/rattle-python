@@ -745,7 +745,7 @@ impl Gen {
         for v in vals[..last].iter().rev() {
             if is_single(&v.ty) {
                 let this = self.convert(v, &ty)?;
-                code = if is_and { code } else { this };
+                code = if !is_and { this } else if is_idle(v) { code } else { format!("({{ let _ = {}; {} }})", v.code, code) };
                 continue;
             }
             let t = self.temp("a");
@@ -1167,7 +1167,8 @@ impl Gen {
         let x = self.expr(a)?;
         let c = self.expr(b)?;
         let mut lets = String::new();
-        let x = if is_idle(&x) || x.quiet && is_idle(&c) { x } else { self.settle_all(x, &mut lets) };
+        let keeps = is_plain_code(&x.code) || c.quiet && x.quiet && (is_idle(&x) || is_idle(&c));
+        let x = if keeps { x } else { self.settle_all(x, &mut lets) };
         let code = self.contains(&c, &x)?;
         Ok(self.wrap(&lets, &code))
     }

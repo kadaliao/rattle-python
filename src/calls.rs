@@ -1935,6 +1935,19 @@ impl Gen {
             _ => {}
         }
         let args = self.args(args)?;
+        if name == "next" && matches!(args.pos.first(), Some(v) if v.how == How::Own && v.ty != Ty::Bot) {
+            // The iterator ends as soon as it gave the value, before anything happens to that.
+            let out = match self.typed_builtin(name, &args)? {
+                Some(out) => out,
+                None => self.dynamic_builtin(name, &args)?,
+            };
+            if is_single(&out.ty) || out.ty == Ty::Bot {
+                return Ok(self.wrapped(&args, out));
+            }
+            let n = self.temp("n");
+            let code = format!("({{ let {}: {} = {}; {} }})", n, self.rty(&out.ty), self.owned(&out), n);
+            return Ok(self.wrapped(&args, own(code, out.ty)));
+        }
         if let Some(out) = self.typed_builtin(name, &args)? {
             return Ok(self.wrapped(&args, out));
         }

@@ -2134,9 +2134,14 @@ pub fn doc_of(body: &Vec<Stmt>) -> Option<String> {
 
 // Whether a statement neither calls nor raises anything
 pub fn is_silent(s: &Stmt) -> bool {
-    !matches!(s.k, St::Raise(_, _) | St::Import(_) | St::From(_, _, _) | St::With(_, _, _)) && !stmt_exprs(s).iter().any(|e| any_expr(e, &|x| {
-        matches!(x.k, Ex::Call(_, _) | Ex::Await(_) | Ex::Yield(_) | Ex::YieldFrom(_))
-    })) && stmt_blocks(s).iter().all(|b| b.iter().all(|s| is_silent(s)))
+    let plain = |e: &Expr| !any_expr(e, &|x| !matches!(x.k, Ex::Int(_) | Ex::Float(_) | Ex::Str(_) | Ex::Bytes(_) | Ex::Bool(_) | Ex::None
+        | Ex::Name(_) | Ex::List(_) | Ex::Tuple(_) | Ex::Lambda(_)));
+    match &s.k {
+        St::Pass | St::Break | St::Continue | St::Global(_) | St::Nonlocal(_) | St::Return(None) => true,
+        St::Expr(e) | St::Return(Some(e)) => plain(e),
+        St::Assign(targets, v) => plain(v) && targets.iter().all(|t| matches!(t.k, Ex::Name(_))),
+        _ => false,
+    }
 }
 
 // Whether a statement of its own always leaves the block that it is in

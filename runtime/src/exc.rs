@@ -236,6 +236,34 @@ impl Drop for Handling {
     }
 }
 
+// How many exceptions handlers are at work on, or None in a program that doesn't ask
+#[inline]
+pub fn handled_count() -> Option<usize> {
+    match HANDLED.with(|slot| slot.get()) {
+        Some(all) => Some(all.borrow().len()),
+        None => None,
+    }
+}
+
+// A generator that stops takes those that it handles with it, and brings them back when it goes on.
+pub fn put_handled_away(count: usize) -> Vec<Exc> {
+    let mut out = Vec::new();
+    let mut all = handled().borrow_mut();
+    while all.len() > count {
+        if let Some(e) = all.pop() {
+            out.push(e);
+        }
+    }
+    out
+}
+
+pub fn bring_handled_back(mut away: Vec<Exc>) {
+    let mut all = handled().borrow_mut();
+    while let Some(e) = away.pop() {
+        all.push(e);
+    }
+}
+
 // sys.exception()
 pub fn current_exception() -> V {
     let last = match handled().borrow().last() {

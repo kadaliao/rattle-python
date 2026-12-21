@@ -1056,22 +1056,31 @@ impl Gen {
             Ex::Un("not", a) => self.static_test(a).map(|b| !b),
             Ex::And(items) => {
                 let mut out = Some(true);
+                // What comes before still has to run.
+                let mut silent = true;
                 for x in items.iter() {
                     match self.static_test(x) {
-                        Some(false) => return Some(false),
+                        Some(false) => return if silent { Some(false) } else { None },
                         Some(true) => {}
-                        None => out = None,
+                        None => {
+                            out = None;
+                            silent = silent && matches!(x.k, Ex::Name(_));
+                        }
                     }
                 }
                 out
             }
             Ex::Or(items) => {
                 let mut out = Some(false);
+                let mut silent = true;
                 for x in items.iter() {
                     match self.static_test(x) {
-                        Some(true) => return Some(true),
+                        Some(true) => return if silent { Some(true) } else { None },
                         Some(false) => {}
-                        None => out = None,
+                        None => {
+                            out = None;
+                            silent = silent && matches!(x.k, Ex::Name(_));
+                        }
                     }
                 }
                 out

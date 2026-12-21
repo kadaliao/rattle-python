@@ -246,6 +246,8 @@ pub struct Gen<T> {
     kind: u32,
     // Whether it has something to do when nobody asks for the rest
     tidy: bool,
+    // The exceptions that it handles while it waits
+    handled: RefCell<Vec<Exc>>,
 }
 
 impl<T> Drop for Gen<T> {
@@ -277,6 +279,7 @@ pub fn ended<T>(r: R<T>, kind: &str) -> R<T> {
             let out = raise(k::RUNTIME_ERROR, &format!("{} raised StopIteration", kind));
             if let V::Inst(i) = out.value() {
                 i.set(n::__cause__, e.value());
+                i.set(n::__context__, e.value());
             }
             Err(out)
         }
@@ -295,6 +298,7 @@ pub fn tidy_coroutine<T: Value>(co: &Co<T>, body: Body) -> Iter<T> {
 fn new_gen<T: Value>(co: &Co<T>, body: Body, kind: u32, tidy: bool) -> Iter<T> {
     Iter(Rc::new(Gen {
         channel: co.0.clone(), body: RefCell::new(Some(body)), started: Cell::new(false), result: RefCell::new(V::None), kind, tidy,
+        handled: RefCell::new(Vec::new()),
     }))
 }
 
@@ -324,8 +328,18 @@ impl<T: Value> Source<T> for Gen<T> {
             Some(body) => {
                 self.started.set(true);
                 let mut cx = Context::from_waker(Waker::noop());
+                let mut before = 0;
+                if let Some(count) = handled_count() {
+                    before = count;
+                    bring_handled_back(self.handled.replace(Vec::new()));
+                }
                 match body.as_mut().poll(&mut cx) {
-                    Poll::Pending => return Ok(self.channel.out.borrow_mut().take()),
+                    Poll::Pending => {
+                        if handled_count().is_some() {
+                            *self.handled.borrow_mut() = put_handled_away(before);
+                        }
+                        return Ok(self.channel.out.borrow_mut().take());
+                    }
                     Poll::Ready(done) => done,
                 }
             }
