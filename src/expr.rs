@@ -131,7 +131,7 @@ fn set_operation(op: &str) -> &'static str {
 
 // Whether a value is known without its code, which still has something to do
 fn is_known(v: &Val) -> bool {
-    (is_single(&v.ty) || v.ty == Ty::None) && !v.quiet
+    (is_single(&v.ty) || v.ty == Ty::None) && !is_idle(v)
 }
 
 impl Gen {
@@ -681,9 +681,9 @@ impl Gen {
             Ty::Bool => self.owned(v),
             Ty::Int => format!("({} != 0)", self.owned(v)),
             Ty::Float => format!("({} != 0.0)", self.owned(v)),
-            Ty::None => if v.quiet { "false".to_string() } else { format!("({{ let _ = {}; false }})", v.code) },
+            Ty::None => if is_idle(v) { "false".to_string() } else { format!("({{ let _ = {}; false }})", v.code) },
             Ty::Str | Ty::List(_) | Ty::Set(_) | Ty::Dict(_, _) | Ty::Row(_) | Ty::Frozen(_) => self.brief(&[v], format!("(!{}.is_empty())", self.peek(v))),
-            Ty::Tuple(_) => if v.quiet { "true".to_string() } else { format!("({{ let _ = {}; true }})", v.code) },
+            Ty::Tuple(_) => if is_idle(v) { "true".to_string() } else { format!("({{ let _ = {}; true }})", v.code) },
             Ty::Func(_) | Ty::Class(_) | Ty::Module(_) | Ty::Native(_) => "true".to_string(),
             Ty::Opt(x) => {
                 if self.always_true(x) {
@@ -696,7 +696,7 @@ impl Gen {
             }
             Ty::Inst(c) => {
                 if self.always_true(&v.ty) {
-                    return Ok(if v.quiet { "true".to_string() } else { format!("({{ let _ = {}; true }})", v.code) });
+                    return Ok(if is_idle(v) { "true".to_string() } else { format!("({{ let _ = {}; true }})", v.code) });
                 }
                 let parts = self.split(v, &["__bool__", "__len__"], &mut |g: &mut Gen, v: &Val| Ok(own(g.truthy(v)?, Ty::Bool)))?;
                 if let Some(out) = parts {
@@ -975,7 +975,7 @@ impl Gen {
         }
         if is_known(a) || is_known(b) {
             let mut lets = String::new();
-            let (a, b) = (self.settle(a.clone(), &mut lets), self.settle(b.clone(), &mut lets));
+            let (a, b) = (self.settle_all(a.clone(), &mut lets), self.settle_all(b.clone(), &mut lets));
             let code = self.equals(&a, &b)?;
             return Ok(self.wrap(&lets, &code));
         }
@@ -1113,7 +1113,7 @@ impl Gen {
         }
         if is_known(a) || is_known(b) {
             let mut lets = String::new();
-            let (a, b) = (self.settle(a.clone(), &mut lets), self.settle(b.clone(), &mut lets));
+            let (a, b) = (self.settle_all(a.clone(), &mut lets), self.settle_all(b.clone(), &mut lets));
             let code = self.is_same(&a, &b)?;
             return Ok(self.wrap(&lets, &code));
         }
@@ -1684,7 +1684,7 @@ impl Gen {
                 let v = self.dynamic_ref(&v)?;
                 Ok(own(self.q(&format!("getslice({}, {})", v, parts.join(", "))), Ty::Dyn))
             }
-            Ty::Inst(_) => {
+            Ty::Inst(c) if self.has_member(*c, sym("__getitem__")) => {
                 let i = self.expr(whole)?;
                 self.method_of(v, sym("__getitem__"), vec![i])
             }

@@ -1269,6 +1269,13 @@ pub fn hash_v(v: &V) -> R<i64> {
             }
             h.end()
         }
+        V::Slice(s) => {
+            let mut h = TupleHash::new();
+            for x in [&s.0, &s.1, &s.2] {
+                h.add(hash_v(x)?);
+            }
+            h.end()
+        }
         V::Frozen(s) => s.frozen_hash()?,
         V::Range(r) => r.hash()?,
         V::List(_) | V::Dict(_) | V::Set(_) | V::ByteArray(_) | V::Deque(_) => return Err(unhashable(&type_name(v))),
@@ -1648,12 +1655,12 @@ pub fn delitem(v: &V, key: &V) -> R<()> {
             }
             match plain(v) {
                 V::Inst(_) | V::Obj(_) => {
-                    Err(type_error(&format!("'{}' object doesn't support item deletion", type_name(v))))
+                    Err(type_error(&format!("'{}' object does not support item deletion", type_name(v))))
                 }
                 base => delitem(&base, key),
             }
         }
-        _ => Err(type_error(&format!("'{}' object doesn't support item deletion", type_name(v)))),
+        _ => Err(type_error(&format!("'{}' object does not support item deletion", type_name(v)))),
     }
 }
 

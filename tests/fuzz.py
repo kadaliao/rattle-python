@@ -414,10 +414,10 @@ class Mixed:
             f"{a}.get()", f"{a}.get({n})", f"{a}.swap()", f"{a}.size", f"{a}.items", f"{a}.items()", f"A({a}, {b})", f"A({a})", f"B({a})", f"C({a})",
             f"C([{a}, {b}])", f"{a}({b})", f"{a}({b}, k={c})", f"len({a})", f"str({a})", f"repr({a})", f"int({a})", f"float({a})", f"bool({a})",
             f"list({a})", f"tuple({a})", f"dict({a})", f"set({a}) == set({b})", f"sorted({a})", f"sorted({a}, key=str)", f"max({a}, {b})", f"min({a})",
-            f"sum({a})", f"abs({a})", f"-{a}", f"list(zip({a}, {b}))", f"list(enumerate({a}))", f"list(reversed({a}))", f"list(map(str, {a}))",
+            f"sum({a})", f"abs({a})", f"-{a}", f"list(zip({a}, {n}))", f"list(enumerate({a}))", f"list(reversed({a}))", f"list(map(str, {a}))",
             f"[x for x in {a} if x != {b}]", f"{{x: {b} for x in {a}}}", f"list(pairs({a}))", f"list(pairs({a}, {b}))", f"later({r.choice(['first', 'str', 'A', 'pairs', 'C'])}, {a})",
             f"first({a}, {b}, key={c})", f"first(*{a}, **{b})", f"first({a}, k={b})", f"isinstance({a}, {r.choice(['A', 'B', 'C', 'int', 'str', '(int, float)', 'list'])})",
-            f"type({a}).__name__", f"hasattr({a}, 'x')", f"getattr({a}, 'x', {b})", f"f'{{{a}}}|{{{b}!r}}'", f"'%s %r' % ({a}, {b})", f"{a}.upper()",
+            f"type({a}).__name__", f"hasattr({a}, 'x')", f"getattr({a}, 'x', {b})", f"f'{{({a})}}|{{({b})!r}}'", f"'%s %r' % ({a}, {b})", f"{a}.upper()",
             f"{a}.split({n})", f"','.join({a})", f"{a}.count({n})", f"{a}.index({n})", f"(lambda q: (q, {a}))({b})", f"({a} | {b})", f"({a} ** 2)",
         ])
 

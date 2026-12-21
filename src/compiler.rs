@@ -1153,15 +1153,32 @@ impl Gen {
     }
 
     // Puts a value in a variable of its own, unless that changes nothing.
+    // The same, where what follows may do without the value, which may fail.
+    pub fn settle_all(&mut self, v: Val, lets: &mut String) -> Val {
+        if v.ty == Ty::None {
+            if !is_idle(&v) {
+                lets.push_str(&format!("let _ = {}; ", v.code));
+            }
+            return none();
+        }
+        let v = self.settle(v, lets);
+        if is_idle(&v) {
+            return v;
+        }
+        let t = self.temp("a");
+        lets.push_str(&format!("let {} = {}{}; ", t, if v.how == How::Place && !is_copy(&v.ty) { "&" } else { "" }, v.code));
+        if v.how == How::Place && is_copy(&v.ty) { place(t, v.ty) } else { reference(t, v.ty) }
+    }
+
     pub fn settle(&mut self, v: Val, lets: &mut String) -> Val {
         if is_single(&v.ty) {
-            if !v.quiet {
+            if !is_idle(&v) {
                 lets.push_str(&format!("let _ = {}; ", v.code));
             }
             return Val { code: "()".to_string(), ty: v.ty, how: How::Own, quiet: true, name: String::new() };
         }
         if v.quiet && (v.how == How::Place || v.how == How::Ref) || is_plain_code(&v.code) && v.how == How::Own {
-            return v;
+            return Val { quiet: true, ..v };
         }
         let t = self.temp("a");
         lets.push_str(&format!("let {}: {} = {}; ", t, self.rty(&v.ty), self.owned(&v)));
@@ -2025,6 +2042,16 @@ impl Gen {
 }
 
 // Whether the code is so simple that repeating it costs nothing
+// Whether code can't fail
+pub fn is_sure(code: &str) -> bool {
+    !code.contains('?') && !code.contains("t!(")
+}
+
+// Whether the program can go without working out a value
+pub fn is_idle(v: &Val) -> bool {
+    v.quiet && is_sure(&v.code)
+}
+
 pub fn is_plain_code(code: &str) -> bool {
     code == "()" || code.chars().all(|c| c.is_ascii_digit() || c == '.') && !code.is_empty() || code == "true" || code == "false"
         || code.ends_with("i64") && code[..code.len() - 3].chars().all(|c| c.is_ascii_digit())

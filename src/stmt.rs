@@ -1176,11 +1176,6 @@ pub fn builtin_class_id(name: &str) -> Option<usize> {
 }
 
 // Whether the value of an expression may be something else than a bool or NotImplemented, by its form
-// Whether code can't fail
-fn is_sure(code: &str) -> bool {
-    !code.contains('?') && !code.contains("t!(")
-}
-
 // Whether an expression has nothing to work out
 fn is_simple(e: &Expr) -> bool {
     match &e.k {

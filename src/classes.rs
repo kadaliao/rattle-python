@@ -576,7 +576,7 @@ impl Gen {
         if self.is_unset(&v) && !is_special(&text) {
             return Ok(Val { ty: Ty::Bot, ..v });
         }
-        if is_single(&v.ty) && !v.quiet {
+        if is_single(&v.ty) && !is_idle(&v) {
             let mut lets = String::new();
             let v = self.settle(v, &mut lets);
             let out = self.get_attr(v, name)?;
@@ -652,7 +652,7 @@ impl Gen {
             if field.is_none() && groups.len() == 1 {
                 if let Some((_, Member::Static(u))) = &groups[0].0 {
                     let mut lets = String::new();
-                    self.settle(v, &mut lets);
+                    self.settle_all(v, &mut lets);
                     return Ok(self.after(&lets, &quiet("()".to_string(), Ty::Func(*u))));
                 }
             }
@@ -663,7 +663,7 @@ impl Gen {
         }
         let mut lets = String::new();
         let is_read = matches!(groups[0].0, Some((_, Member::Property(_, _))));
-        let obj = if groups.len() == 1 && field.is_none() && (is_read || v.quiet) { v } else { self.settle(v, &mut lets) };
+        let obj = if groups.len() == 1 && field.is_none() && (is_read || is_idle(&v)) { v } else { self.settle_all(v, &mut lets) };
         let mut arms = Vec::new();
         for (m, classes) in groups {
             let val = match m {
@@ -861,8 +861,8 @@ impl Gen {
         let mut lets = String::new();
         let mut obj = v;
         let mut given = args.clone();
-        if groups.len() == 1 && !matches!(groups[0].0, Some((_, Member::Method(_) | Member::Property(_, _)))) && !obj.quiet {
-            obj = self.settle(obj, &mut lets);
+        if groups.len() == 1 && !matches!(groups[0].0, Some((_, Member::Method(_) | Member::Property(_, _)))) && !is_idle(&obj) {
+            obj = self.settle_all(obj, &mut lets);
         }
         if groups.len() > 1 {
             obj = self.settle(obj, &mut lets);
@@ -1043,9 +1043,9 @@ impl Gen {
 
     // type(v)
     pub fn type_of(&mut self, v: Val) -> C<Val> {
-        if !v.quiet && !matches!(v.ty, Ty::Dyn | Ty::Bot | Ty::Opt(_) | Ty::Num | Ty::Iter(_) | Ty::Method(_, _) | Ty::Dict(_, _)) {
+        if !is_idle(&v) && !matches!(v.ty, Ty::Dyn | Ty::Bot | Ty::Opt(_) | Ty::Num | Ty::Iter(_) | Ty::Method(_, _) | Ty::Dict(_, _)) {
             let mut lets = String::new();
-            let v = self.settle(v, &mut lets);
+            let v = self.settle_all(v, &mut lets);
             let out = self.type_of(v)?;
             return Ok(self.after(&lets, &out));
         }
@@ -1080,7 +1080,7 @@ impl Gen {
             Ty::Dict(_, _) => Ok(own(format!("V::Class(builtin_class({}.kind()))", self.recv(&v)), Ty::Dyn)),
             t => {
                 let id = type_id(t).unwrap_or(0);
-                let code = if v.quiet { format!("V::Class(builtin_class({}))", id) } else {
+                let code = if is_idle(&v) { format!("V::Class(builtin_class({}))", id) } else {
                     format!("({{ let _ = {}; V::Class(builtin_class({})) }})", v.code, id)
                 };
                 Ok(own(code, Ty::Dyn))
@@ -1179,7 +1179,7 @@ impl Gen {
 
     fn passes(&mut self, v: &Val, tests: &Vec<Test>) -> C<String> {
         if let Some(b) = self.known_of(&v.ty, tests) {
-            return Ok(if v.quiet { format!("{}", b) } else { format!("({{ let _ = {}; {} }})", self.owned(v), b) });
+            return Ok(if is_idle(v) { format!("{}", b) } else { format!("({{ let _ = {}; {} }})", self.owned(v), b) });
         }
         let mut lets = String::new();
         let v = self.settle(v.clone(), &mut lets);

@@ -892,7 +892,7 @@ impl Gen {
         // Any other function is worked out once.
         let made = if is_len || matches!(f.k, Ex::Lambda(_)) { None } else {
             let v = self.expr(f)?;
-            Some(if v.quiet { v } else {
+            Some(if is_idle(&v) { v } else {
                 let k = self.temp("k");
                 lets = format!("let {} = {}; ", k, self.owned(&v));
                 reference(format!("(&{})", k), v.ty.clone())
@@ -945,7 +945,7 @@ impl Gen {
 
     pub fn method_val(&mut self, v: Val, name: Sym, args: &Args) -> C<Val> {
         let v = self.unwrap(v, &format!(".{}", name.text()));
-        if is_single(&v.ty) && !v.quiet {
+        if is_single(&v.ty) && !is_idle(&v) {
             let mut lets = String::new();
             let v = self.settle(v, &mut lets);
             let out = self.method_val(v, name, args)?;
@@ -1427,7 +1427,7 @@ impl Gen {
                     return Ok(Some(Val { quiet: is_quiet, ..own(self.brief(&[&v], format!("{}.len()", self.peek(&v))), Ty::Int) }));
                 }
                 Ty::Range => return Ok(Some(own(format!("{}.len()", self.recv(&v)), Ty::Int))),
-                Ty::Tuple(items) if is_quiet => return Ok(Some(quiet(int_literal(items.len() as i64), Ty::Int))),
+                Ty::Tuple(items) if is_idle(&v) => return Ok(Some(quiet(int_literal(items.len() as i64), Ty::Int))),
                 Ty::Inst(c) if self.has_member(*c, sym("__len__")) => {
                     let out = self.method_of(v.clone(), sym("__len__"), Vec::new())?;
                     if out.ty == Ty::Int { Some(out) } else {

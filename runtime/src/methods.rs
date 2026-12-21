@@ -242,6 +242,26 @@ fn strs(items: List<Str>) -> V {
 }
 
 // Calls a method of the builtin class `id`. `all` starts with the object. None means that there is no such method.
+// How many arguments the methods of texts, lists, dicts and sets take at most
+fn most_args(me: &V, name: u32) -> usize {
+    match name {
+        n::pop => match me {
+            V::List(_) => 1,
+            V::Set(_) => 0,
+            _ => 2,
+        },
+        n::upper | n::lower | n::capitalize | n::casefold | n::title | n::swapcase | n::isalnum | n::isalpha | n::isascii | n::isdecimal
+        | n::isdigit | n::isidentifier | n::islower | n::isnumeric | n::isprintable | n::isspace | n::istitle | n::isupper
+        | n::keys | n::values | n::items | n::popitem | n::clear | n::copy | n::reverse | n::sort => 0,
+        n::append | n::extend | n::remove | n::add | n::discard | n::join | n::strip | n::lstrip | n::rstrip | n::partition
+        | n::rpartition | n::zfill | n::removeprefix | n::removesuffix | n::format_map | n::translate | n::splitlines
+        | n::expandtabs | n::isdisjoint | n::issubset | n::issuperset | n::symmetric_difference | n::symmetric_difference_update => 1,
+        n::insert | n::get | n::setdefault | n::split | n::rsplit | n::ljust | n::rjust | n::center | n::encode | n::decode => 2,
+        n::index | n::find | n::rfind | n::rindex | n::count | n::startswith | n::endswith | n::replace => 3,
+        _ => usize::MAX,
+    }
+}
+
 pub fn builtin_method(id: u32, name: u32, all: &[V], kw: &[Kw]) -> R<Option<V>> {
     if is_static(id, name) {
         // The class may come first, or an object of it.
@@ -260,6 +280,16 @@ pub fn builtin_method(id: u32, name: u32, all: &[V], kw: &[Kw]) -> R<Option<V>> 
     }
     let me = plain(&all[0]);
     let args = &all[1..];
+    if !args.is_empty() && args.len() > most_args(&me, name) {
+        if let V::Str(_) | V::List(_) | V::Dict(_) | V::Set(_) | V::Frozen(_) | V::Tuple(_) | V::Bytes(_) = &me {
+            let (count, name) = (most_args(&me, name), name_text(name).as_str().to_string());
+            return Err(type_error(&format!("{}.{}() takes {} ({} given)", type_name(&me), name, match count {
+                0 => "no arguments".to_string(),
+                1 => "exactly one argument".to_string(),
+                _ => format!("at most {} arguments", count),
+            }, args.len())));
+        }
+    }
     match &me {
         V::Str(s) => if let Some(out) = str_method(s, name, args, kw)? {
             return Ok(Some(out));

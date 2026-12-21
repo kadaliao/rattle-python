@@ -179,13 +179,6 @@ impl<K: Value, W: Value> Table<K, W> {
         Ok(None)
     }
 
-    fn take(&mut self, key: &K) -> R<Option<(K, W)>> {
-        match self.find(key, key.slot_hash()?)? {
-            Some((at, i)) => Ok(self.take_at(at, i)),
-            None => Ok(None),
-        }
-    }
-
     fn take_at(&mut self, at: usize, i: usize) -> Option<(K, W)> {
         if at < self.slots.len() {
             self.slots[at] = 1;
@@ -350,7 +343,19 @@ impl<K: Value, W: Value> Dict<K, W> {
 
     #[inline]
     pub fn set(&self, key: K, v: W) -> R<()> {
-        let old = self.0.borrow_mut().set(key, v)?;
+        let hash = key.slot_hash()?;
+        // The keys are compared while the program may still read the dict, as that may run code of its own.
+        let found = self.0.borrow().find(&key, hash)?;
+        let mut old = None;
+        {
+            let mut table = self.0.borrow_mut();
+            match found {
+                Some((_, i)) => if let Some(pair) = &mut table.entries[i].pair {
+                    old = Some(std::mem::replace(&mut pair.1, v));
+                },
+                None => table.add(key, hash, v),
+            }
+        }
         drop(old);
         Ok(())
     }
@@ -396,10 +401,18 @@ impl<K: Value, W: Value> Dict<K, W> {
         Ok(Dict(Rc::new(RefCell::new(table))))
     }
 
+    fn take_pair(&self, key: &K) -> R<Option<(K, W)>> {
+        let hash = key.slot_hash()?;
+        let found = self.0.borrow().find(key, hash)?;
+        Ok(match found {
+            Some((at, i)) => self.0.borrow_mut().take_at(at, i),
+            None => None,
+        })
+    }
+
     // The value that the dict loses
     pub fn take(&self, key: &K) -> R<Option<W>> {
-        let taken = self.0.borrow_mut().take(key)?;
-        match taken {
+        match self.take_pair(key)? {
             Some((_, v)) => Ok(Some(v)),
             None => Ok(None),
         }
@@ -458,8 +471,7 @@ impl<K: Value, W: Value> Dict<K, W> {
 
     // OrderedDict.move_to_end()
     pub fn move_to_end(&self, key: &K, last: bool) -> R<()> {
-        let taken = self.0.borrow_mut().take(key)?;
-        let (k, v) = match taken {
+        let (k, v) = match self.take_pair(key)? {
             Some(pair) => pair,
             None => return Err(no_key(key)),
         };
