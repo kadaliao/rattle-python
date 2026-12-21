@@ -66,3 +66,29 @@ def local():
     print(lists, mine)
 
 local()
+
+# The left side comes first, also where the code has to turn the sides around.
+level = 1.5
+
+def lower():
+    global level
+    level -= 1.0
+    return 1
+
+def say(x):
+    print("say", x)
+    return x
+
+items = [1, 2, 5]
+print(new_items() in items, items)
+items = [1, 2, 5]
+print(new_items() not in items, items)
+print(say(1) in (say(1), say(2)), say(2) in [say(1), say(2), say(3)])
+print(level == lower(), level, level > lower(), level)
+print(lower() < level, level)
+print(new_items() * items[1:], say(2) * "ab", say(2) * [say(3)], [say(3)] * say(2))
+x = 1
+print(x in (say(1), say(2)), x in [say(2), x])
+print(items[0] in (new_items(), 10), where in (move(), where))
+names = {"k7": 1}
+print(f"k{move()}" in names, names[f"k{move()}"], f"k{say(7)}"[say(1)])

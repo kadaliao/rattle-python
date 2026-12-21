@@ -1180,12 +1180,18 @@ impl Emitter {
         comps.iter().any(|c| self.effects(&c.iter) || c.ifs.iter().any(|x| self.effects(x)))
     }
 
-    // For two expressions that the code works out in the opposite order.
-    fn check_order(&self, a: &Expr, b: &Expr) -> C<()> {
-        if self.effects(a) && self.effects(b) {
-            return self.t.err("this expression calls functions in an order that compiled programs can't keep: split it up");
-        }
-        Ok(())
+    // Whether Python has to work out `a` before `b`, since a call in one can change the other.
+    fn in_order(&self, a: &Expr, b: &Expr) -> bool {
+        (self.effects(a) && !self.is_fixed(b)) || (self.effects(b) && !self.is_fixed(a))
+    }
+
+    // Code for `a op b` that puts the value of `a` in a variable first.
+    fn first(&mut self, op: &str, a: &Expr, b: &Expr) -> C<Code> {
+        let depth = self.t.scope.len();
+        let (before, names) = self.work_out(vec![a])?;
+        let c = if op == "*" { self.binop(op, &names[0], b)? } else { self.compare(op, &names[0], b)? };
+        self.t.scope.truncate(depth);
+        Ok(Code { s: format!("{{ {}{} }}", before, c.s), p: LOW })
     }
 
     // What a variable is: its code, and whether that is a variable, a reference or a new value.
@@ -1430,7 +1436,6 @@ impl Emitter {
                         Ok(atom(format!("{}.{}{}", a, at, if copy { "" } else { ".clone()" })))
                     }
                     Ty::Dict(_, _) => {
-                        self.check_order(a, i)?;
                         let a = self.recv(a)?;
                         Ok(atom(format!("{}.get({})", a, self.by_ref(i)?)))
                     }
@@ -1640,7 +1645,9 @@ impl Emitter {
             return Ok(Code { s: format!("rt::order({}, {}) {} 0.0", x.s, y.s, op), p: CMP });
         }
         if float(&x) && whole(&y) {
-            self.check_order(a, b)?;
+            if self.in_order(a, b) {
+                return self.first(op, a, b);
+            }
             let x = self.number(a, true)?;
             let y = self.int(b)?;
             return Ok(Code { s: format!("0.0 {} rt::order({}, {})", op, y.s, x.s), p: CMP });
@@ -1665,9 +1672,12 @@ impl Emitter {
     }
 
     fn contains(&mut self, a: &Expr, b: &Expr) -> C<Code> {
+        if self.in_order(a, b) {
+            return self.first("in", a, b);
+        }
         if let Expr::Tuple(items) | Expr::List(items) = b {
             if !items.is_empty() {
-                if is_simple(a) {
+                if is_simple(a) && !self.effects(b) {
                     let mut out = String::new();
                     for x in items.iter() {
                         let c = self.compare("==", a, x)?;
@@ -1678,12 +1688,10 @@ impl Emitter {
                     }
                     return Ok(Code { s: out, p: if items.len() > 1 { OR } else { CMP } });
                 }
-                self.check_order(a, b)?;
                 let list = format!("rt::List::of(vec![{}])", self.items(items)?);
                 return Ok(atom(format!("{}.contains({})", list, self.by_ref(a)?)));
             }
         }
-        self.check_order(a, b)?;
         if let Expr::Str(s) = b {
             return Ok(atom(format!("{}.contains({})", quote(s), self.str_ref(a)?)));
         }
@@ -1778,8 +1786,8 @@ impl Emitter {
         }
         // A string or a list, times an int.
         let (items, n) = if matches!(y, Ty::Int) { (a, b) } else { (b, a) };
-        if number(&x) {
-            self.check_order(a, b)?;
+        if number(&x) && self.in_order(a, b) {
+            return self.first(op, a, b);
         }
         if let Expr::List(parts) = items {
             if parts.len() == 1 {
