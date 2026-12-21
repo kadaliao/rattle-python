@@ -739,7 +739,7 @@ impl Gen {
                 self.scan_expr(f)?;
                 if let Some((path, _)) = Gen::plain_import(f, args) {
                     for p in crate::modules::prefixes(&path) {
-                        self.load(&p)?;
+                        self.load_imported(&p)?;
                     }
                 } else if !self.modules[self.units[self.scan.unit].module].library {
                     self.note_late(f, args);

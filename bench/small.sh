@@ -1,14 +1,14 @@
 #!/bin/bash
-# usage: bench/compiled.sh FOLDER [REFERENCE]
+# usage: bench/small.sh FOLDER [REFERENCE]
 #
-# Times the programs in bench/compiled/ as scripts/compile.sh compiled them into
+# Times the programs in bench/small/ as scripts/compile.sh compiled them into
 # FOLDER, beside REFERENCE, which is python3 unless you name another. Prints the
 # shortest of five wall-clock times of each executable and of three of
 # REFERENCE, in seconds, and whether the two print the same output.
 set -u
 if [ $# -lt 1 ]; then awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; exit 2; fi
 folder=$(cd "$1" && pwd) ref=${2:-python3}
-cd "$(dirname "$0")/compiled" || exit 1
+cd "$(dirname "$0")/small" || exit 1
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 TIMEFORMAT=%R
 # best RUNS OUTPUT COMMAND...

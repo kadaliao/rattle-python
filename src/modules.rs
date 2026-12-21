@@ -504,10 +504,20 @@ impl Gen {
         }
     }
 
+    // Loads a module that the scanned one imports.
+    pub fn load_imported(&mut self, name: &str) -> C<Option<usize>> {
+        let found = self.load(name)?;
+        let here = self.units[self.scan.unit].module;
+        if found.is_none() && !self.modules[here].library && !self.not_found.iter().any(|m| m.as_str() == name) {
+            self.not_found.push(name.to_string());
+        }
+        Ok(found)
+    }
+
     pub fn scan_import(&mut self, path: &str) -> C<()> {
         self.note_timed(path);
         for p in prefixes(path) {
-            if self.load(&p)?.is_none() {
+            if self.load_imported(&p)?.is_none() {
                 break;
             }
         }
@@ -527,7 +537,7 @@ impl Gen {
                         Some(v) => self.vars[v].global = true,
                         None if self.builtin_member(m, *n) => {}
                         None => {
-                            self.load(&format!("{}.{}", full, n.text()))?;
+                            self.load_imported(&format!("{}.{}", full, n.text()))?;
                         }
                     }
                 }

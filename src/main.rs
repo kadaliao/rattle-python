@@ -155,7 +155,7 @@ fn run(args: Vec<String>) -> i32 {
         };
         match done {
             Ok(code) => {
-                for m in g.missing.iter() {
+                for m in g.not_found.iter() {
                     eprintln!("note: there is no module '{}'", m);
                 }
                 for text in reasons.iter().chain(g.reasons.iter()) {

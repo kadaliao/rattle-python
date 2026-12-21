@@ -192,6 +192,8 @@ pub struct Gen {
     pub asks_handled: bool,
     // The modules that weren't found
     pub missing: Vec<String>,
+    // Those that the program asks for itself, not only the library
+    pub not_found: Vec<String>,
     // Whether the program imports modules by names that it makes while it runs, how such names begin, the names of
     // modules that it has as text or that the user asked for, and the modules that may be started by name
     pub late: bool,
@@ -372,6 +374,7 @@ impl Gen {
             trace: false,
             asks_handled: false,
             missing: Vec::new(),
+            not_found: Vec::new(),
             late: false,
             late_starts: Vec::new(),
             late_names: Vec::new(),
