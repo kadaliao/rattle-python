@@ -241,7 +241,7 @@ fn whole_binary(op: Op, a: &V, b: &V) -> R<Option<V>> {
         Op::Mul => x.mul(&y),
         Op::FloorDiv | Op::Mod => {
             if y.is_zero() {
-                return Err(zero_division(if op == Op::Mod { "integer modulo by zero" } else { "integer division or modulo by zero" }));
+                return Err(zero_division("division by zero"));
             }
             let (q, r) = x.divmod(&y);
             if op == Op::Mod { r } else { q }
@@ -970,6 +970,33 @@ pub fn lt(a: &V, b: &V) -> R<bool> {
         (V::Float(x), V::Float(y)) => Ok(*x < *y),
         (V::Str(x), V::Str(y)) => Ok(str_order(x, y) < 0),
         _ => compare_slow("<", a, b),
+    }
+}
+
+macro_rules! order {
+    ($name:ident, $op:tt, $text:expr) => {
+        #[inline]
+        pub fn $name(a: &V, b: &V) -> R<bool> {
+            match (a, b) {
+                (V::Int(x), V::Int(y)) => Ok(*x $op *y),
+                (V::Float(x), V::Float(y)) => Ok(*x $op *y),
+                _ => compare_slow($text, a, b),
+            }
+        }
+    };
+}
+
+order!(le, <=, "<=");
+order!(gt, >, ">");
+order!(ge, >=, ">=");
+
+#[inline]
+pub fn ne(a: &V, b: &V) -> R<bool> {
+    match (a, b) {
+        (V::Int(x), V::Int(y)) => Ok(*x != *y),
+        (V::Str(x), V::Str(y)) => Ok(!x.same(y)),
+        (V::None, V::None) => Ok(false),
+        _ => if is_object(a) || is_object(b) { truth(&rich_eq(a, b, true)?) } else { Ok(!eq_slow(a, b)?) },
     }
 }
 

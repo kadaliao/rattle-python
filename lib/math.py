@@ -1,0 +1,122 @@
+from _rt import (sqrt, exp, expm1, log_base, log2, log10, log1p, sin, cos, tan, asin, acos, atan, atan2, sinh, cosh, tanh,
+                 asinh, acosh, atanh, cbrt, fabs, degrees, radians, fmod, copysign, ldexp, fsum, gamma, lgamma, erf, erfc)
+from _rt import log as _log, hypot2, fpow, isclose as _isclose, isqrt as _isqrt, isqrt_big, floor_float, ceil_float, trunc_float
+from _rt import frexp_part, frexp_exp, gcd2
+
+pi = 3.141592653589793
+e = 2.718281828459045
+tau = 6.283185307179586
+inf = 1e400
+nan = inf - inf
+pow = fpow
+
+def log(x, base=None):
+    if base is None:
+        return _log(x)
+    return log_base(x, base)
+
+def floor(x):
+    if isinstance(x, float):
+        return floor_float(x)
+    if isinstance(x, int):
+        return x
+    return x.__floor__()
+
+def ceil(x):
+    if isinstance(x, float):
+        return ceil_float(x)
+    if isinstance(x, int):
+        return x
+    return x.__ceil__()
+
+def trunc(x):
+    if isinstance(x, float):
+        return trunc_float(x)
+    if isinstance(x, int):
+        return x
+    return x.__trunc__()
+
+def isnan(x):
+    return x != x
+
+def isinf(x):
+    return x == inf or x == -inf
+
+def isfinite(x):
+    return x - x == 0
+
+def isclose(a, b, *, rel_tol=1e-09, abs_tol=0.0):
+    return _isclose(a, b, rel_tol, abs_tol)
+
+def isqrt(n):
+    if isinstance(n, int):
+        return _isqrt(n)
+    return isqrt_big(n)
+
+def hypot(*xs):
+    if len(xs) == 2:
+        return hypot2(xs[0], xs[1])
+    return sqrt(fsum([x * x for x in xs]))
+
+def dist(p, q):
+    return sqrt(fsum([(a - b) * (a - b) for a, b in zip(p, q)]))
+
+def frexp(x):
+    return (frexp_part(x), frexp_exp(x))
+
+def modf(x):
+    if isinf(x):
+        return (copysign(0.0, x), x)
+    whole = x - fmod(x, 1.0)
+    return (copysign(x - whole, x), copysign(whole, x))
+
+def gcd(*xs):
+    out = 0
+    for x in xs:
+        out = gcd2(out, x)
+    return out
+
+def lcm(*xs):
+    out = 1
+    for x in xs:
+        if x == 0:
+            return 0
+        out = abs(out * x) // gcd2(out, x)
+    return out
+
+def factorial(n):
+    if n < 0:
+        raise ValueError("factorial() not defined for negative values")
+    out = 1
+    for i in range(2, n + 1):
+        out *= i
+    return out
+
+def comb(n, k):
+    if n < 0 or k < 0:
+        raise ValueError("n must be a non-negative integer" if n < 0 else "k must be a non-negative integer")
+    if k > n:
+        return 0
+    k = min(k, n - k)
+    out = 1
+    for i in range(k):
+        out = out * (n - i) // (i + 1)
+    return out
+
+def perm(n, k=None):
+    if k is None:
+        return factorial(n)
+    if k > n:
+        return 0
+    out = 1
+    for i in range(k):
+        out *= n - i
+    return out
+
+def prod(xs, *, start=1):
+    for x in xs:
+        start = start * x
+    return start
+
+def sumprod(p, q):
+    return sum(a * b for a, b in zip(p, q, strict=True))

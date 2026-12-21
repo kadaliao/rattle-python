@@ -49,7 +49,7 @@ pub fn abs(a: i64) -> R<i64> {
 #[inline]
 pub fn floordiv(a: i64, b: i64) -> R<i64> {
     if b == 0 {
-        return Err(zero_division("integer division or modulo by zero"));
+        return Err(zero_division("division by zero"));
     }
     if b == -1 {
         return neg(a);
@@ -61,7 +61,7 @@ pub fn floordiv(a: i64, b: i64) -> R<i64> {
 #[inline]
 pub fn modulo(a: i64, b: i64) -> R<i64> {
     if b == 0 {
-        return Err(zero_division("integer modulo by zero"));
+        return Err(zero_division("division by zero"));
     }
     if b == -1 {
         return Ok(0);
@@ -148,7 +148,7 @@ pub fn float_div(a: f64, b: f64) -> R<f64> {
 
 pub fn float_floordiv(a: f64, b: f64) -> R<f64> {
     if b == 0.0 {
-        return Err(zero_division("float floor division by zero"));
+        return Err(zero_division("division by zero"));
     }
     let rem = a % b;
     let mut div = (a - rem) / b;
@@ -165,7 +165,7 @@ pub fn float_floordiv(a: f64, b: f64) -> R<f64> {
 
 pub fn float_modulo(a: f64, b: f64) -> R<f64> {
     if b == 0.0 {
-        return Err(zero_division("float modulo by zero"));
+        return Err(zero_division("division by zero"));
     }
     let rem = a % b;
     if rem == 0.0 {

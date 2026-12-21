@@ -124,7 +124,7 @@ pub enum Ex {
     Lambda(Rc<Def>),
     IfExp(Box<Expr>, Box<Expr>, Box<Expr>),
     // The item (a dict's has a value too), and the loops
-    Comp(CompKind, Box<Expr>, Option<Box<Expr>>, Rc<Vec<For>>),
+    Comp(CompKind, Rc<Expr>, Option<Box<Expr>>, Rc<Vec<For>>),
     Yield(Option<Box<Expr>>),
     YieldFrom(Box<Expr>),
     Await(Box<Expr>),

@@ -1057,7 +1057,7 @@ impl Parser {
                 e = self.make(line, Ex::Attr(Box::new(e), n));
             } else if self.op("(") {
                 let args = self.args()?;
-                e = self.make(line, Ex::Call(Box::new(e), args));
+                e = self.call(line, e, args);
             } else if self.op("[") {
                 let i = self.subscript()?;
                 self.need("]")?;
@@ -1066,6 +1066,64 @@ impl Parser {
                 return Ok(e);
             }
         }
+    }
+
+    // `runner.bench_func(name, f, x)` of pyperf becomes `runner._bench_func(name, lambda: f(x))`, so that
+    // the compiler sees what f is called with.
+    fn call(&mut self, line: usize, f: Expr, args: Vec<Arg>) -> Expr {
+        let to = match &f.k {
+            Ex::Attr(_, name) if name.is("bench_func") => "_bench_func",
+            Ex::Attr(_, name) if name.is("bench_time_func") => "_bench_time_func",
+            Ex::Attr(_, name) if name.is("bench_async_func") => "_bench_async_func",
+            _ => return self.make(line, Ex::Call(Box::new(f), args)),
+        };
+        let fits = args.len() >= 2 && args.iter().enumerate().all(|(i, a)| match a.kind {
+            ArgKind::Pos => i == 0 || matches!(a.value.k, Ex::Name(_) | Ex::Attr(_, _) | Ex::Int(_) | Ex::Float(_) | Ex::Str(_)),
+            ArgKind::Kw(_) => i >= 2,
+            _ => false,
+        });
+        let runner = match f.k {
+            Ex::Attr(runner, _) if fits => runner,
+            k => return self.make(line, Ex::Call(Box::new(Expr { k, ..f }), args)),
+        };
+        let mut out = Vec::new();
+        let mut given = Vec::new();
+        let mut func = None;
+        let mut params = Vec::new();
+        if to == "_bench_time_func" {
+            let loops = sym("loops");
+            params.push(Param { name: loops, kind: ParamKind::Normal, default: None, typ: None });
+            let value = self.make(line, Ex::Name(loops));
+            given.push(Arg { kind: ArgKind::Pos, value });
+        }
+        for (i, a) in args.into_iter().enumerate() {
+            if i == 1 {
+                func = Some(a.value);
+            } else if i == 0 || matches!(a.kind, ArgKind::Kw(_)) {
+                out.push(a);
+            } else {
+                given.push(a);
+            }
+        }
+        let func = match func {
+            Some(f) => f,
+            None => self.make(line, Ex::None),
+        };
+        let e = self.make(line, Ex::Call(Box::new(func), given));
+        let def = Def {
+            name: sym("<lambda>"),
+            line,
+            id: self.id(),
+            params,
+            returns: None,
+            decorators: Vec::new(),
+            body: vec![Stmt { line, k: St::Return(Some(e)) }],
+            is_async: false,
+        };
+        let value = self.make(line, Ex::Lambda(Rc::new(def)));
+        out.insert(1, Arg { kind: ArgKind::Pos, value });
+        let f = self.make(line, Ex::Attr(runner, sym(to)));
+        self.make(line, Ex::Call(Box::new(f), out))
     }
 
     // The arguments of a call, up to its closing parenthesis
@@ -1155,7 +1213,7 @@ impl Parser {
             }
             fors.push(For { target, iter, ifs, is_async });
         }
-        Ok(self.make(line, Ex::Comp(kind, Box::new(item), value.map(Box::new), Rc::new(fors))))
+        Ok(self.make(line, Ex::Comp(kind, Rc::new(item), value.map(Box::new), Rc::new(fors))))
     }
 
     fn atom(&mut self) -> P<Expr> {

@@ -1,0 +1,1043 @@
+// Statements
+
+use crate::ast::*;
+use crate::compiler::*;
+use crate::scope::{any_expr, is_name, pattern_names};
+use crate::types::*;
+use std::rc::Rc;
+
+fn has_star(items: &Vec<Expr>) -> Option<usize> {
+    items.iter().position(|x| matches!(x.k, Ex::Star(_)))
+}
+
+// Whether nothing of the program runs for an expression, as far as its form tells
+fn is_still(e: &Expr) -> bool {
+    !any_expr(e, &|x| matches!(x.k, Ex::Call(_, _) | Ex::Walrus(_, _) | Ex::Yield(_) | Ex::YieldFrom(_) | Ex::Await(_)))
+}
+
+impl Gen {
+    pub fn block(&mut self, body: &Vec<Stmt>) -> C<()> {
+        for s in body.iter() {
+            self.line = s.line;
+            self.stmt(s)?;
+            if ends_block(s) {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    fn stmt(&mut self, s: &Stmt) -> C<()> {
+        match &s.k {
+            St::Expr(e) => {
+                if matches!(e.k, Ex::Str(_) | Ex::Int(_) | Ex::Ellipsis | Ex::None | Ex::Bool(_) | Ex::Float(_)) {
+                    return Ok(());
+                }
+                let v = self.expr(e)?;
+                let single = is_single(&v.ty) && v.quiet;
+                if !single && v.code != "()" {
+                    let code = if v.how == How::Held { self.owned(&v) } else { v.code };
+                    self.line(&format!("let _ = {};", code));
+                }
+            }
+            St::Assign(targets, v) => self.assign_stmt(targets, v)?,
+            St::Annotated(t, _, v) => {
+                if let Some(v) = v {
+                    let v = self.expr(v)?;
+                    self.assign(t, v, false)?;
+                }
+            }
+            St::Aug(t, op, v) => self.aug(t, op, v)?,
+            St::If(c, a, b) => {
+                match self.known_test(c)? {
+                    Some(true) => return self.block(a),
+                    Some(false) => return self.block(b),
+                    None => {}
+                }
+                let test = self.cond(c)?;
+                self.line(&format!("if {} {{", test));
+                self.block(a)?;
+                if !b.is_empty() {
+                    self.line("} else {");
+                    self.block(b)?;
+                }
+                self.line("}");
+            }
+            St::While(c, a, b) => {
+                let label = self.temp("l");
+                let known = self.static_test(c);
+                if known == Some(false) {
+                    return self.block(b);
+                }
+                let out = if b.is_empty() { label.clone() } else { self.temp("e") };
+                if !b.is_empty() {
+                    self.line(&format!("'{}: {{", out));
+                }
+                if known == Some(true) {
+                    self.line(&format!("'{}: loop {{", label));
+                } else {
+                    let test = self.cond(c)?;
+                    self.line(&format!("'{}: while {} {{", label, test));
+                }
+                self.fun.loops.push(Loop { label, out, finals: self.fun.finals.len() });
+                self.block(a)?;
+                self.fun.loops.pop();
+                self.line("}");
+                if !b.is_empty() {
+                    self.block(b)?;
+                    self.line("}");
+                }
+            }
+            St::For(t, i, a, b, is_async) => {
+                if *is_async {
+                    return self.async_for(t, i, a, b);
+                }
+                let label = self.temp("l");
+                let out = if b.is_empty() { label.clone() } else { self.temp("e") };
+                if !b.is_empty() {
+                    self.line(&format!("'{}: {{", out));
+                }
+                let finals = self.fun.finals.len();
+                let inner = label.clone();
+                self.each(i, &label, &mut |g: &mut Gen, item: Val| {
+                    g.assign(t, item, false)?;
+                    g.fun.loops.push(Loop { label: inner.clone(), out: out.clone(), finals });
+                    g.block(a)?;
+                    g.fun.loops.pop();
+                    Ok(())
+                })?;
+                if !b.is_empty() {
+                    self.block(b)?;
+                    self.line("}");
+                }
+            }
+            St::Def(def) => self.def_stmt(def)?,
+            St::Class(c) => self.class_stmt(c)?,
+            St::Return(v) => self.return_stmt(v)?,
+            St::Break => self.leave(2)?,
+            St::Continue => self.leave(3)?,
+            St::Pass | St::Global(_) | St::Nonlocal(_) => {}
+            St::Try(body, handlers, orelse, last) => {
+                if last.is_empty() {
+                    self.try_except(body, handlers, orelse)?;
+                } else {
+                    self.guard(
+                        &mut |g: &mut Gen| {
+                            if handlers.is_empty() {
+                                g.block(body)
+                            } else {
+                                g.try_except(body, handlers, orelse)
+                            }
+                        },
+                        &mut |g: &mut Gen, _| g.block(last),
+                        false)?;
+                }
+            }
+            St::Raise(e, cause) => {
+                let code = self.raise_code(e, cause)?;
+                let code = self.fail(&code);
+                self.line(&format!("{};", code));
+            }
+            St::Assert(c, message) => {
+                if self.known_test(c)? == Some(true) {
+                    return Ok(());
+                }
+                let test = self.cond(c)?;
+                self.line(&format!("if !{} {{", test));
+                let message = match message {
+                    Some(m) => {
+                        let m = self.expr(m)?;
+                        format!("Some({})", self.dynamic(&m)?)
+                    }
+                    None => "None".to_string(),
+                };
+                let code = self.fail(&format!("assertion({})", message));
+                self.line(&format!("{};", code));
+                self.line("}");
+            }
+            St::Del(items) => {
+                for t in items.iter() {
+                    self.delete(t)?;
+                }
+            }
+            St::Import(items) => self.import_stmt(items)?,
+            St::From(dots, path, names) => self.from_stmt(*dots, path, names)?,
+            St::With(items, body, is_async) => self.with(items, 0, body, *is_async)?,
+            St::Match(e, cases) => self.match_stmt(e, cases)?,
+        }
+        Ok(())
+    }
+
+    fn return_stmt(&mut self, v: &Option<Expr>) -> C<()> {
+        let val = match v {
+            Some(e) => self.expr(e)?,
+            None => none(),
+        };
+        let u = self.fun.unit;
+        let is_gen = self.units[u].is_gen;
+        let ty = if is_gen { Ty::Dyn } else {
+            self.flow_ret(u, &val.ty);
+            self.units[u].ret.clone()
+        };
+        if val.ty == Ty::Bot && self.settled && !val.quiet {
+            self.line(&format!("let _ = {};", val.code));
+            let code = self.fail("no_value()");
+            self.line(&format!("{};", code));
+            return Ok(());
+        }
+        let code = if is_gen { self.dynamic(&val)? } else { self.convert(&val, &ty)? };
+        if self.fun.finals.is_empty() {
+            self.line(&format!("return Ok({});", code));
+            return Ok(());
+        }
+        self.fun.keeps_ret = true;
+        self.line(&format!("ret = Some({});", code));
+        self.leave(1)
+    }
+
+    // Leaves the function (1), or leaves (2) or goes on with (3) the loop around, by way of the
+    // `finally` blocks in between.
+    fn leave(&mut self, kind: usize) -> C<()> {
+        let outside = if kind == 1 { 0 } else {
+            match self.fun.loops.last() {
+                Some(l) => l.finals,
+                None => return self.err("'break' or 'continue' outside a loop"),
+            }
+        };
+        let count = self.fun.finals.len();
+        if count > outside {
+            let id = {
+                let last = &mut self.fun.finals[count - 1];
+                last.used[kind - 1] = true;
+                last.id
+            };
+            self.line(&format!("exit{} = {};", id, kind));
+            self.line(&format!("break 'f{};", id));
+            return Ok(());
+        }
+        let code = match (kind, self.fun.loops.last()) {
+            (2, Some(l)) => format!("break '{};", l.out),
+            (3, Some(l)) => format!("continue '{};", l.label),
+            _ => "match ret.take() { Some(v) => return Ok(v), None => return Err(no_value()) }".to_string(),
+        };
+        self.line(&code);
+        Ok(())
+    }
+
+    // Runs `body`, and then `last`, however the body was left. When `swallows`, `last` itself deals with an
+    // exception, whose variable it gets, and sets `held` again if it goes on.
+    fn guard(
+        &mut self, body: &mut dyn FnMut(&mut Gen) -> C<()>, last: &mut dyn FnMut(&mut Gen, &str) -> C<()>, swallows: bool,
+    ) -> C<()> {
+        self.next_temp += 1;
+        let id = self.next_temp;
+        self.line(&format!("let mut exit{}: u32 = 0;", id));
+        self.line(&format!("let mut held{}: Option<Exc> = None;", id));
+        self.line(&format!("'f{}: {{", id));
+        self.line(&format!("let e: Exc = 't{}: {{", id));
+        self.fun.errs.push(format!("t{}", id));
+        self.fun.finals.push(Final { id, used: [false, false, false], errs: self.fun.errs.len() });
+        let done = body(self);
+        let used = match self.fun.finals.pop() {
+            Some(f) => f.used,
+            None => [false, false, false],
+        };
+        self.fun.errs.pop();
+        done?;
+        self.line(&format!("break 'f{};", id));
+        self.line("};");
+        self.line(&format!("held{} = Some(e);", id));
+        self.line("}");
+        last(self, &format!("held{}", id))?;
+        let _ = swallows;
+        let code = self.fail("e");
+        self.line(&format!("if let Some(e) = held{} {{ {}; }}", id, code));
+        for kind in 1..4 {
+            if used[kind - 1] {
+                self.line(&format!("if exit{} == {} {{", id, kind));
+                self.leave(kind)?;
+                self.line("}");
+            }
+        }
+        Ok(())
+    }
+
+    fn try_except(&mut self, body: &Vec<Stmt>, handlers: &Vec<Handler>, orelse: &Vec<Stmt>) -> C<()> {
+        self.next_temp += 1;
+        let id = self.next_temp;
+        let exc = format!("x{}", id);
+        self.line(&format!("'d{}: {{", id));
+        self.line(&format!("let {}: Exc = 't{}: {{", exc, id));
+        self.fun.errs.push(format!("t{}", id));
+        let done = self.block(body);
+        self.fun.errs.pop();
+        done?;
+        if !body.iter().any(|s| ends_block(s)) {
+            self.block(orelse)?;
+            self.line(&format!("break 'd{};", id));
+        }
+        self.line("};");
+        self.fun.handled.push(exc.clone());
+        for h in handlers.iter() {
+            self.line = h.line;
+            let test = match &h.typ {
+                None => "true".to_string(),
+                Some(t) => self.exc_test(&exc, t)?,
+            };
+            self.line(&format!("if {} {{", test));
+            if let Some(n) = h.name {
+                self.set_name(n, own(format!("{}.value()", exc), Ty::Dyn), false)?;
+            }
+            self.block(&h.body)?;
+            if !h.body.iter().any(|s| ends_block(s)) {
+                self.line(&format!("break 'd{};", id));
+            }
+            self.line("}");
+        }
+        self.fun.handled.pop();
+        let code = self.fail(&exc);
+        self.line(&format!("{};", code));
+        self.line("}");
+        Ok(())
+    }
+
+    // Whether an exception is one that the handler wants
+    fn exc_test(&mut self, exc: &str, t: &Expr) -> C<String> {
+        if let Ex::Tuple(items) = &t.k {
+            let mut parts = Vec::new();
+            for x in items.iter() {
+                parts.push(self.exc_test(exc, x)?);
+            }
+            return Ok(if parts.is_empty() { "false".to_string() } else { format!("({})", parts.join(" || ")) });
+        }
+        if let Ex::Name(n) = &t.k {
+            if self.lookup(*n).is_none() {
+                if let Some(k) = builtin_class_id(&n.text()) {
+                    return Ok(format!("{}.is({})", exc, k));
+                }
+            }
+        }
+        let v = self.expr(t)?;
+        let v = self.dynamic_ref(&v)?;
+        Ok(self.q(&format!("{}.matches({})", exc, v)))
+    }
+
+    fn raise_code(&mut self, e: &Option<Expr>, cause: &Option<Expr>) -> C<String> {
+        let e = match e {
+            Some(e) => e,
+            None => {
+                return Ok(match self.fun.handled.last() {
+                    Some(x) => format!("{}.clone()", x),
+                    None => "no_exception()".to_string(),
+                });
+            }
+        };
+        if let (Ex::Call(f, args), None) = (&e.k, cause) {
+            if let Ex::Name(n) = &f.k {
+                if self.lookup(*n).is_none() && args.len() == 1 && args[0].kind == ArgKind::Pos {
+                    if let Some(k) = builtin_class_id(&n.text()) {
+                        let v = self.expr(&args[0].value)?;
+                        let v = self.dynamic(&v)?;
+                        return Ok(format!("raise_with({}, {})", k, v));
+                    }
+                }
+            }
+        }
+        let v = self.expr(e)?;
+        let v = self.dynamic_ref(&v)?;
+        match cause {
+            Some(c) => {
+                let c = self.expr(c)?;
+                let c = self.dynamic_ref(&c)?;
+                Ok(format!("raise_from({}, {})", v, c))
+            }
+            None => Ok(format!("raise_value({})", v)),
+        }
+    }
+
+    // Assignment
+
+    fn assign_stmt(&mut self, targets: &Vec<Expr>, v: &Expr) -> C<()> {
+        if targets.len() == 1 {
+            // `a, b = b, a` needs no tuple.
+            if let (Ex::Tuple(names) | Ex::List(names), Ex::Tuple(values)) = (&targets[0].k, &v.k) {
+                if names.len() == values.len() && has_star(names).is_none() && has_star(values).is_none() {
+                    self.line("{");
+                    let mut parts = Vec::new();
+                    for x in values.iter() {
+                        let val = self.expr(x)?;
+                        if is_single(&val.ty) || is_plain_code(&val.code) {
+                            parts.push(val);
+                            continue;
+                        }
+                        let t = self.temp("a");
+                        let line = format!("let {}: {} = {};", t, self.rty(&val.ty), self.owned(&val));
+                        self.line(&line);
+                        parts.push(quiet(t, val.ty));
+                    }
+                    for (t, val) in names.iter().zip(parts) {
+                        self.assign(t, val, false)?;
+                    }
+                    self.line("}");
+                    return Ok(());
+                }
+            }
+            let val = self.expr(v)?;
+            return self.assign(&targets[0], val, false);
+        }
+        let val = self.expr(v)?;
+        if is_single(&val.ty) || is_plain_code(&val.code) {
+            for t in targets.iter() {
+                self.assign(t, val.clone(), false)?;
+            }
+            return Ok(());
+        }
+        let t = self.temp("a");
+        self.line("{");
+        let line = format!("let {}: {} = {};", t, self.rty(&val.ty), self.owned(&val));
+        self.line(&line);
+        for x in targets.iter() {
+            self.assign(x, place(t.clone(), val.ty.clone()), false)?;
+        }
+        self.line("}");
+        Ok(())
+    }
+
+    pub fn set_name(&mut self, n: Sym, val: Val, comp: bool) -> C<()> {
+        if let Some((v, key)) = self.body_var(n) {
+            let val = self.dynamic(&val)?;
+            self.line("{");
+            self.line(&format!("let v = {};", val));
+            let code = self.q(&format!("set_in_body(&ns{}, {}, &v)", key, quote(&n.text())));
+            self.line(&format!("{};", code));
+            let line = format!("{} = Some(v);", self.var_code(v));
+            self.line(&line);
+            self.line("}");
+            return Ok(());
+        }
+        match self.lookup(n) {
+            Some(v) if comp => self.set_comp_var(v, &val),
+            Some(v) => self.set_var(v, &val),
+            None => self.err(&format!("no variable for {}", n.text())),
+        }
+    }
+
+    // Gives a target a value. In a comprehension, `comp`, the names are variables of its own.
+    pub fn assign(&mut self, target: &Expr, val: Val, comp: bool) -> C<()> {
+        match &target.k {
+            Ex::Name(n) => self.set_name(*n, val, comp),
+            Ex::Tuple(items) | Ex::List(items) => self.assign_items(items, val, comp),
+            Ex::Attr(obj, name) => {
+                let mut lets = String::new();
+                let val = if val.quiet && is_still(obj) { val } else { self.settle(val, &mut lets) };
+                let obj = self.expr(obj)?;
+                self.line("{");
+                if !lets.is_empty() {
+                    self.line(&lets);
+                }
+                self.set_attr(obj, *name, val)?;
+                self.line("}");
+                Ok(())
+            }
+            Ex::Index(obj, i) => {
+                let mut lets = String::new();
+                let val = if val.quiet && is_still(obj) && is_still(i) { val } else { self.settle(val, &mut lets) };
+                self.line("{");
+                if !lets.is_empty() {
+                    self.line(&lets);
+                }
+                self.set_item(obj, i, val)?;
+                self.line("}");
+                Ok(())
+            }
+            Ex::Star(x) => self.assign(x, val, comp),
+            _ => self.err("can't assign to this"),
+        }
+    }
+
+    fn assign_items(&mut self, items: &Vec<Expr>, val: Val, comp: bool) -> C<()> {
+        let star = has_star(items);
+        let val = self.unwrap(val, "unpacking");
+        if let (Ty::Tuple(parts), None) = (&val.ty, star) {
+            if parts.len() != items.len() {
+                let code = self.fail(&format!("wrong_count({}, {})", parts.len(), items.len()));
+                self.line(&format!("if true {{ {}; }}", code));
+                return Ok(());
+            }
+            let names: Vec<String> = items.iter().map(|_| self.temp("a")).collect();
+            let shown: Vec<String> = names.iter().map(|n| format!("{},", n)).collect();
+            let code = self.owned(&val);
+            self.line(&format!("let ({}) = {};", shown.join(" "), code));
+            for ((t, n), ty) in items.iter().zip(names).zip(parts.iter()) {
+                let v = if is_single(ty) { quiet("()".to_string(), ty.clone()) } else { quiet(n, ty.clone()) };
+                self.assign(t, v, comp)?;
+            }
+            return Ok(());
+        }
+        let list = self.temp("a");
+        if let Some(at) = star {
+            let after = items.len() - at - 1;
+            let (values, ty) = match &val.ty {
+                Ty::List(s) => (format!("{}.0.borrow().clone()", self.recv(&val)), self.slot(*s)),
+                _ => {
+                    let ty = if self.is_open(&val) { Ty::Bot } else { Ty::Dyn };
+                    let v = self.dynamic_ref(&val)?;
+                    (self.q(&format!("collect({})", v)), ty)
+                }
+            };
+            let code = self.q(&format!("unpack_star({}, {}, {})", values, at, after));
+            self.line(&format!("let ({}a, {}b, {}c) = {};", list, list, list, code));
+            let s = self.site(items[at].id, 0);
+            self.flow_slot(s, &ty);
+            for (i, t) in items.iter().enumerate() {
+                if i == at {
+                    self.assign(t, quiet(format!("{}b", list), Ty::List(s)), comp)?;
+                } else if i < at {
+                    self.assign(t, quiet(format!("{}a[{}].clone()", list, i), ty.clone()), comp)?;
+                } else {
+                    self.assign(t, quiet(format!("{}c[{}].clone()", list, i - at - 1), ty.clone()), comp)?;
+                }
+            }
+            return Ok(());
+        }
+        if let Ty::List(s) = &val.ty {
+            let ty = self.slot(*s);
+            let code = self.owned(&val);
+            self.line(&format!("let {} = {};", list, code));
+            let check = self.q(&format!("{}.unpack({})", list, items.len()));
+            self.line(&format!("{};", check));
+            for (i, t) in items.iter().enumerate() {
+                let code = self.q(&format!("{}.get({})", list, i));
+                self.assign(t, own(code, ty.clone()), comp)?;
+            }
+            return Ok(());
+        }
+        let ty = if self.is_open(&val) { Ty::Bot } else { Ty::Dyn };
+        let v = self.dynamic_ref(&val)?;
+        let code = self.q(&format!("unpack({}, {})", v, items.len()));
+        self.line(&format!("let {} = {};", list, code));
+        for (i, t) in items.iter().enumerate() {
+            self.assign(t, quiet(format!("{}[{}].clone()", list, i), ty.clone()), comp)?;
+        }
+        Ok(())
+    }
+
+    // The value of `cur op= rhs`, which containers work out in place
+    fn in_place(&mut self, cur: Val, op: &'static str, rhs: Val) -> C<Val> {
+        let ty = cur.ty.clone();
+        let code = match (&ty, op) {
+            (Ty::Dyn, _) => {
+                let r = self.dynamic_ref(&rhs)?;
+                let t = self.temp("a");
+                let run = self.q(&format!("in_place({}, &mut {}, {})", op_name(op), t, r));
+                format!("({{ let mut {}: V = {}; {}; {} }})", t, self.owned(&cur), run, t)
+            }
+            (Ty::List(s), "+") => {
+                let t = self.temp("a");
+                let more = match &rhs.ty {
+                    Ty::List(o) => {
+                        self.unify(*s, *o);
+                        format!("{}.extend(&{})", t, self.recv(&rhs))
+                    }
+                    _ => {
+                        let v = self.dynamic_ref(&rhs)?;
+                        self.escape(&ty);
+                        format!("{}.extend(&List::of({}))", t, self.q(&format!("collect({})", v)))
+                    }
+                };
+                format!("({{ let {} = {}; {}; {} }})", t, self.owned(&cur), more, t)
+            }
+            (Ty::Set(s), "|" | "&" | "-" | "^") if matches!(rhs.ty, Ty::Set(_)) => {
+                if let Ty::Set(o) = &rhs.ty {
+                    self.unify(*s, *o);
+                }
+                let t = self.temp("a");
+                let r = self.by_ref(&rhs);
+                let run = match op {
+                    "|" => self.q(&format!("{}.update({})", t, r)),
+                    "^" => self.q(&format!("{}.symmetric_update({})", t, r)),
+                    "&" => format!("{}.take_over(&{})", t, self.q(&format!("{}.intersection({})", t, r))),
+                    _ => format!("{}.take_over(&{})", t, self.q(&format!("{}.difference({})", t, r))),
+                };
+                format!("({{ let {} = {}; {}; {} }})", t, self.owned(&cur), run, t)
+            }
+            (Ty::Dict(a, b), "|") if matches!(rhs.ty, Ty::Dict(_, _)) => {
+                if let Ty::Dict(c, d) = &rhs.ty {
+                    self.unify(*a, *c);
+                    self.unify(*b, *d);
+                }
+                let t = self.temp("a");
+                let run = self.q(&format!("{}.update({})", t, self.by_ref(&rhs)));
+                format!("({{ let {} = {}; {}; {} }})", t, self.owned(&cur), run, t)
+            }
+            (Ty::Inst(c), _) => {
+                let special = in_place_method(op);
+                let name = sym(special);
+                if self.find_member(*c, name).is_some() {
+                    return self.method_of(cur, name, vec![rhs]);
+                }
+                return self.binary(op, cur, rhs);
+            }
+            _ => return self.binary(op, cur, rhs),
+        };
+        Ok(own(code, ty))
+    }
+
+    fn aug(&mut self, t: &Expr, op: &'static str, v: &Expr) -> C<()> {
+        match &t.k {
+            Ex::Name(n) => {
+                let cur = self.expr(t)?;
+                let rhs = self.expr(v)?;
+                if cur.how == How::Place && op == "+" && cur.ty == Ty::Str && rhs.ty == Ty::Str && self.body_var(*n).is_none() {
+                    let more = self.peek(&rhs);
+                    self.line("{");
+                    let line = if rhs.how == How::Own {
+                        format!("let more = {}; {}.push(more.as_str());", more, cur.code)
+                    } else {
+                        format!("let more = {}.clone(); {}.push(more.as_str());", more, cur.code)
+                    };
+                    self.line(&line);
+                    self.line("}");
+                    return Ok(());
+                }
+                let new = self.in_place(cur, op, rhs)?;
+                self.set_name(*n, new, false)
+            }
+            Ex::Attr(obj, name) => {
+                self.line("{");
+                let mut lets = String::new();
+                let obj = self.expr(obj)?;
+                let obj = self.settle(obj, &mut lets);
+                if !lets.is_empty() {
+                    self.line(&lets);
+                }
+                let cur = self.get_attr(obj.clone(), *name)?;
+                let rhs = self.expr(v)?;
+                let new = self.in_place(cur, op, rhs)?;
+                self.set_attr(obj, *name, new)?;
+                self.line("}");
+                Ok(())
+            }
+            Ex::Index(obj, i) => {
+                self.line("{");
+                let mut lets = String::new();
+                let obj = self.expr(obj)?;
+                let obj = self.settle(obj, &mut lets);
+                let key = self.expr(i)?;
+                let key = self.settle(key, &mut lets);
+                if !lets.is_empty() {
+                    self.line(&lets);
+                }
+                let cur = self.get_item(obj.clone(), key.clone())?;
+                let rhs = self.expr(v)?;
+                let new = self.in_place(cur, op, rhs)?;
+                self.put_item(obj, key, new)?;
+                self.line("}");
+                Ok(())
+            }
+            _ => self.err("can't assign to this"),
+        }
+    }
+
+    fn delete(&mut self, t: &Expr) -> C<()> {
+        match &t.k {
+            Ex::Name(n) => {
+                if let Some((v, key)) = self.body_var(*n) {
+                    let line = format!("{} = None;", self.var_code(v));
+                    self.line(&line);
+                    let code = self.q(&format!("delitem(&ns{}, &V::Str(Str::new({})))", key, quote(&n.text())));
+                    self.line(&format!("{};", code));
+                    return Ok(());
+                }
+                if let Some(v) = self.lookup(*n) {
+                    if is_single(&self.vars[v].ty) {
+                        return Ok(());
+                    }
+                    let read = self.read_var(v);
+                    self.line(&format!("let _ = {};", if read.how == How::Held { self.owned(&read) } else { read.code }));
+                    let code = self.var_code(v);
+                    if self.vars[v].global {
+                        let line = if is_copy(&self.vars[v].ty) { format!("g.{}.set(None);", code) } else { format!("clear(&g.{});", code) };
+                        self.line(&line);
+                    } else if self.in_cell(v) {
+                        self.line(&format!("{}.clear();", code));
+                    } else {
+                        self.line(&format!("{} = None;", code));
+                    }
+                }
+                Ok(())
+            }
+            Ex::Tuple(items) | Ex::List(items) => {
+                for x in items.iter() {
+                    self.delete(x)?;
+                }
+                Ok(())
+            }
+            Ex::Attr(obj, name) => {
+                let obj = self.expr(obj)?;
+                let v = self.dynamic_ref(&obj)?;
+                self.note_get(*name);
+                let id = self.name_id(*name);
+                let code = self.q(&format!("delattr({}, {})", v, id));
+                self.line(&format!("{};", code));
+                Ok(())
+            }
+            Ex::Index(obj, i) => self.delete_item(obj, i),
+            _ => self.err("can't delete this"),
+        }
+    }
+
+    // with
+
+    fn with(&mut self, items: &Vec<(Expr, Option<Expr>)>, at: usize, body: &Vec<Stmt>, is_async: bool) -> C<()> {
+        if at == items.len() {
+            return self.block(body);
+        }
+        self.line("{");
+        let manager = self.expr(&items[at].0)?;
+        let m = self.temp("m");
+        let line = if is_single(&manager.ty) { String::new() } else { format!("let {}: {} = {};", m, self.rty(&manager.ty), self.owned(&manager)) };
+        self.line(&line);
+        let manager = place(m.clone(), manager.ty);
+        let (enter, exit) = if is_async { (sym("__aenter__"), sym("__aexit__")) } else { (sym("__enter__"), sym("__exit__")) };
+        let entered = self.method_of(manager.clone(), enter, Vec::new())?;
+        let entered = if is_async { self.await_val(entered)? } else { entered };
+        match &items[at].1 {
+            Some(t) => self.assign(t, entered, false)?,
+            None => {
+                let code = if entered.how == How::Held { self.owned(&entered) } else { entered.code };
+                self.line(&format!("let _ = {};", code));
+            }
+        }
+        self.guard(
+            &mut |g: &mut Gen| g.with(items, at + 1, body, is_async),
+            &mut |g: &mut Gen, held| {
+                let t = g.temp("x");
+                g.line(&format!("let ({}a, {}b, {}c) = exc_parts(&{});", t, t, t, held));
+                let args = vec![
+                    place(format!("{}a", t), Ty::Dyn), place(format!("{}b", t), Ty::Dyn), place(format!("{}c", t), Ty::Dyn),
+                ];
+                let out = g.method_of(manager.clone(), exit, args)?;
+                let out = if is_async { g.await_val(out)? } else { out };
+                let test = g.truthy(&out)?;
+                g.line(&format!("if {} {{ {} = None; }}", test, held));
+                Ok(())
+            },
+            true)?;
+        self.line("}");
+        Ok(())
+    }
+
+    fn async_for(&mut self, t: &Expr, i: &Expr, a: &Vec<Stmt>, b: &Vec<Stmt>) -> C<()> {
+        let it = self.expr(i)?;
+        let it = self.method_of(it, sym("__aiter__"), Vec::new())?;
+        let (label, out) = (self.temp("l"), self.temp("e"));
+        self.line(&format!("'{}: {{", out));
+        let m = self.temp("m");
+        let line = format!("let {} = {};", m, self.owned(&it));
+        self.line(&line);
+        self.line(&format!("'{}: loop {{", label));
+        let id = self.temp("t");
+        self.line(&format!("let e: Exc = '{}: {{", id));
+        self.fun.errs.push(id);
+        let step = self.method_of(place(m, it.ty), sym("__anext__"), Vec::new())?;
+        let item = self.await_val(step)?;
+        self.assign(t, item, false)?;
+        self.fun.errs.pop();
+        self.fun.loops.push(Loop { label: label.clone(), out, finals: self.fun.finals.len() });
+        self.block(a)?;
+        self.fun.loops.pop();
+        self.line(&format!("continue '{};", label));
+        self.line("};");
+        self.line(&format!("if e.is(61) {{ break '{}; }}", label));
+        let code = self.fail("e");
+        self.line(&format!("{};", code));
+        self.line("}");
+        self.block(b)?;
+        self.line("}");
+        Ok(())
+    }
+
+    // match
+
+    fn match_stmt(&mut self, e: &Expr, cases: &Vec<Case>) -> C<()> {
+        let val = self.expr(e)?;
+        self.line("{");
+        let subject = if is_single(&val.ty) { val } else {
+            let t = self.temp("s");
+            let line = format!("let {}: {} = {};", t, self.rty(&val.ty), self.owned(&val));
+            self.line(&line);
+            place(t, val.ty)
+        };
+        let done = self.temp("m");
+        self.line(&format!("'{}: {{", done));
+        for c in cases.iter() {
+            let next = self.temp("c");
+            self.line(&format!("'{}: {{", next));
+            self.pattern(&c.pattern, subject.clone(), &next)?;
+            if let Some(g) = &c.guard {
+                let test = self.cond(g)?;
+                self.line(&format!("if !{} {{ break '{}; }}", test, next));
+            }
+            self.block(&c.body)?;
+            if !c.body.iter().any(|s| ends_block(s)) {
+                self.line(&format!("break '{};", done));
+            }
+            self.line("}");
+        }
+        self.line("}");
+        self.line("}");
+        Ok(())
+    }
+
+    // Tests a value against a pattern, and binds its names. Code that leaves the block `no` runs if it doesn't fit.
+    fn pattern(&mut self, p: &Pattern, v: Val, no: &str) -> C<()> {
+        match p {
+            Pattern::Any(None) => {}
+            Pattern::Any(Some(n)) => self.set_name(*n, v, false)?,
+            Pattern::Rest(_) => return self.err("a starred pattern outside a sequence"),
+            Pattern::Value(e) => {
+                let test = if matches!(e.k, Ex::None | Ex::Bool(_)) {
+                    let w = self.expr(e)?;
+                    self.is_same(&v, &w)?
+                } else {
+                    let w = self.expr(e)?;
+                    self.equals(&v, &w)?
+                };
+                self.line(&format!("if !{} {{ break '{}; }}", test, no));
+            }
+            Pattern::Seq(items) => {
+                let star = items.iter().position(|x| matches!(x, Pattern::Rest(_)));
+                if let (Ty::Tuple(parts), None) = (&v.ty, star) {
+                    if parts.len() != items.len() {
+                        self.line(&format!("if true {{ break '{}; }}", no));
+                        return Ok(());
+                    }
+                    for (i, (x, ty)) in items.iter().zip(parts.iter()).enumerate() {
+                        self.pattern(x, place(format!("{}.{}", v.code, i), ty.clone()), no)?;
+                    }
+                    return Ok(());
+                }
+                let t = self.temp("s");
+                let from = self.dynamic_ref(&v)?;
+                let least = if star.is_some() { items.len() - 1 } else { items.len() };
+                let code = self.q(&format!("match_items({}, {}, {})", from, least, star.is_some()));
+                self.line(&format!("let {}: Vec<V> = match {} {{ Some(items) => items, None => break '{} }};", t, code, no));
+                for (i, x) in items.iter().enumerate() {
+                    match star {
+                        Some(at) if i == at => {
+                            if let Pattern::Rest(Some(n)) = x {
+                                let s = self.site(self.fun.unit, 1000 + self.line);
+                                self.flow_slot(s, &Ty::Dyn);
+                                let end = items.len() - at - 1;
+                                let code = format!("List::of({}[{}..{}.len() - {}].to_vec())", t, at, t, end);
+                                self.set_name(*n, own(code, Ty::List(s)), false)?;
+                            }
+                        }
+                        Some(at) if i > at => {
+                            self.pattern(x, place(format!("{}[{}.len() - {}]", t, t, items.len() - i), Ty::Dyn), no)?;
+                        }
+                        _ => self.pattern(x, place(format!("{}[{}]", t, i), Ty::Dyn), no)?,
+                    }
+                }
+            }
+            Pattern::Map(items, rest) => {
+                let t = self.temp("s");
+                let from = self.dynamic_ref(&v)?;
+                self.line(&format!("let {}: Dict<V, V> = match match_dict({}) {{ Some(d) => d, None => break '{} }};", t, from, no));
+                let mut keys = Vec::new();
+                for (k, x) in items.iter() {
+                    let k = self.expr(k)?;
+                    let k = self.dynamic(&k)?;
+                    let item = self.temp("s");
+                    let code = self.q(&format!("{}.find(&{})", t, k));
+                    self.line(&format!("let {}: V = match {} {{ Some(v) => v, None => break '{} }};", item, code, no));
+                    keys.push(k);
+                    self.pattern(x, place(item, Ty::Dyn), no)?;
+                }
+                if let Some(n) = rest {
+                    let code = self.q(&format!("match_rest(&{}, &[{}])", t, keys.join(", ")));
+                    self.set_name(*n, own(code, Ty::Dyn), false)?;
+                }
+            }
+            Pattern::Class(c, items, named) => {
+                let test = self.is_instance(&v, c)?;
+                self.line(&format!("if !{} {{ break '{}; }}", test, no));
+                let class = self.expr(c)?;
+                let static_class = match (&class.ty, &v.ty) {
+                    (Ty::Class(i), Ty::Inst(j)) if self.classes[*i].family == self.classes[*j].family => Some(*i),
+                    _ => None,
+                };
+                let narrowed = match static_class {
+                    Some(i) => Val { ty: Ty::Inst(i), ..v.clone() },
+                    None => v.clone(),
+                };
+                if !items.is_empty() {
+                    let builtin = matches!(&c.k, Ex::Name(n) if self.lookup(*n).is_none() && matches!(n.text().as_str(),
+                        "int" | "str" | "float" | "bool" | "bytes" | "bytearray" | "list" | "tuple" | "dict" | "set" | "frozenset"));
+                    if builtin && items.len() == 1 {
+                        self.pattern(&items[0], v.clone(), no)?;
+                    } else {
+                        let class = self.dynamic_ref(&class)?;
+                        let from = self.dynamic_ref(&v)?;
+                        let t = self.temp("s");
+                        self.any_attr = true;
+                        let code = self.q(&format!("match_args({}, {}, {})", from, class, items.len()));
+                        self.line(&format!("let {}: Vec<V> = match {} {{ Some(items) => items, None => break '{} }};", t, code, no));
+                        for (i, x) in items.iter().enumerate() {
+                            self.pattern(x, place(format!("{}[{}]", t, i), Ty::Dyn), no)?;
+                        }
+                    }
+                }
+                for (n, x) in named.iter() {
+                    let t = self.temp("s");
+                    if static_class.is_some() {
+                        let got = self.get_attr(narrowed.clone(), *n)?;
+                        let line = format!("let {}: {} = {};", t, self.rty(&got.ty), self.owned(&got));
+                        self.line(&line);
+                        self.pattern(x, place(t, got.ty), no)?;
+                    } else {
+                        let from = self.dynamic_ref(&v)?;
+                        self.note_get(*n);
+                        let id = self.name_id(*n);
+                        let code = self.q(&format!("getattr_or({}, {}, None)", from, id));
+                        self.line(&format!("let {}: V = match {} {{ Some(v) => v, None => break '{} }};", t, code, no));
+                        self.pattern(x, place(t, Ty::Dyn), no)?;
+                    }
+                }
+            }
+            Pattern::Or(items) => {
+                let done = self.temp("o");
+                // Rust wants to see that all names have a value in the end, which only a flag could show.
+                let mut names = Vec::new();
+                pattern_names(p, &mut names);
+                self.line(&format!("'{}: {{", done));
+                for x in items.iter() {
+                    let next = self.temp("p");
+                    self.line(&format!("'{}: {{", next));
+                    self.pattern(x, v.clone(), &next)?;
+                    self.line(&format!("break '{};", done));
+                    self.line("}");
+                }
+                self.line(&format!("break '{};", no));
+                self.line("}");
+            }
+            Pattern::As(x, n) => {
+                self.pattern(x, v.clone(), no)?;
+                self.set_name(*n, v, false)?;
+            }
+        }
+        Ok(())
+    }
+
+    // Functions
+
+    fn def_stmt(&mut self, def: &Rc<Def>) -> C<()> {
+        let val = self.def_value(def)?;
+        self.set_name(def.name, val, false)
+    }
+
+    // Works out the defaults of a function, makes it a value if the program needs that, and applies its decorators.
+    pub fn def_value(&mut self, def: &Rc<Def>) -> C<Val> {
+        let u = match self.unit_of.get(&def.id) {
+            Some(u) => *u,
+            None => return self.err("an unknown function"),
+        };
+        let mut decorators = Vec::new();
+        for d in def.decorators.iter() {
+            decorators.push(self.expr(d)?);
+        }
+        self.set_defaults(u, def)?;
+        if !decorators.is_empty() || self.fun.body.len() > 0 {
+            self.free(u);
+        }
+        if self.units[u].as_value {
+            if let Some(v) = self.units[u].value {
+                let code = self.make_function(u)?;
+                self.set_var(v, &own(code, Ty::Dyn))?;
+            }
+        }
+        let mut val = quiet("()".to_string(), Ty::Func(u));
+        for d in decorators.into_iter().rev() {
+            val = self.call_value(d, vec![val])?;
+        }
+        Ok(val)
+    }
+
+    pub fn set_defaults(&mut self, u: usize, def: &Rc<Def>) -> C<()> {
+        for (i, p) in def.params.iter().enumerate() {
+            if let (Some(d), Some(v)) = (&p.default, self.units[u].defaults[i]) {
+                let val = self.expr(d)?;
+                self.set_var(v, &val)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+pub fn op_name(op: &str) -> &'static str {
+    match op {
+        "+" => "Op::Add",
+        "-" => "Op::Sub",
+        "*" => "Op::Mul",
+        "@" => "Op::MatMul",
+        "/" => "Op::Div",
+        "//" => "Op::FloorDiv",
+        "%" => "Op::Mod",
+        "**" => "Op::Pow",
+        "<<" => "Op::Shl",
+        ">>" => "Op::Shr",
+        "&" => "Op::And",
+        "|" => "Op::Or",
+        _ => "Op::Xor",
+    }
+}
+
+pub fn in_place_method(op: &str) -> &'static str {
+    match op {
+        "+" => "__iadd__",
+        "-" => "__isub__",
+        "*" => "__imul__",
+        "@" => "__imatmul__",
+        "/" => "__itruediv__",
+        "//" => "__ifloordiv__",
+        "%" => "__imod__",
+        "**" => "__ipow__",
+        "<<" => "__ilshift__",
+        ">>" => "__irshift__",
+        "&" => "__iand__",
+        "|" => "__ior__",
+        _ => "__ixor__",
+    }
+}
+
+pub const BUILTIN_CLASSES: [&str; 92] = [
+    "object", "type", "int", "bool", "float", "complex", "str", "bytes", "bytearray", "list", "tuple", "dict", "set", "frozenset",
+    "range", "slice", "function", "method", "generator", "NoneType", "NotImplementedType", "ellipsis", "module", "property",
+    "staticmethod", "classmethod", "super", "dict_keys", "dict_values", "dict_items", "BaseException", "Exception",
+    "ArithmeticError", "AssertionError", "AttributeError", "BufferError", "EOFError", "FloatingPointError", "GeneratorExit",
+    "ImportError", "ModuleNotFoundError", "LookupError", "IndexError", "KeyError", "KeyboardInterrupt", "MemoryError", "NameError",
+    "UnboundLocalError", "OSError", "FileNotFoundError", "FileExistsError", "PermissionError", "IsADirectoryError",
+    "NotADirectoryError", "TimeoutError", "OverflowError", "ReferenceError", "RuntimeError", "NotImplementedError",
+    "RecursionError", "StopIteration", "StopAsyncIteration", "SyntaxError", "SystemError", "SystemExit", "TypeError",
+    "ValueError", "UnicodeError", "UnicodeDecodeError", "UnicodeEncodeError", "ZeroDivisionError", "Warning",
+    "DeprecationWarning", "UserWarning", "RuntimeWarning", "FutureWarning", "PendingDeprecationWarning", "ImportWarning",
+    "ResourceWarning", "SyntaxWarning", "UnicodeWarning", "BytesWarning", "ConnectionError", "BrokenPipeError",
+    "ChildProcessError", "InterruptedError", "ProcessLookupError", "BlockingIOError", "IndentationError", "UnicodeTranslateError",
+    "BaseExceptionGroup", "ExceptionGroup",
+];
+
+// The number of a builtin class that a program can name
+pub fn builtin_class_id(name: &str) -> Option<usize> {
+    match name {
+        "IOError" | "EnvironmentError" => return Some(48),
+        "function" | "method" | "generator" | "NoneType" | "NotImplementedType" | "ellipsis" | "module" | "dict_keys" | "dict_values"
+        | "dict_items" => return None,
+        _ => {}
+    }
+    BUILTIN_CLASSES.iter().position(|n| *n == name)
+}
+
+pub fn is_true(e: &Expr) -> bool {
+    matches!(e.k, Ex::Bool(true)) || is_name(e, "__debug__")
+}

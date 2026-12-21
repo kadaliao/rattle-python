@@ -1,0 +1,716 @@
+// Modules: finding and loading them, what `import` does, and the functions that the runtime gives them
+
+use crate::ast::*;
+use crate::compiler::*;
+use crate::scope::dotted;
+use crate::types::*;
+use std::fs;
+use std::rc::Rc;
+
+// What `from _rt import name` gives: the name, the function of the runtime, its parameters and its result.
+//
+// Parameters: f a float, i an int, s text, b a truth, F floats to go through, g a value to keep, v any value.
+// Results: f, i, s, b as above, n nothing and v a value. A capital says that the function can't fail.
+pub const NATIVES: [(&str, &str, &str, &str); 55] = [
+    ("sqrt", "sqrt", "f", "f"),
+    ("exp", "exp", "f", "f"),
+    ("expm1", "expm1", "f", "f"),
+    ("log", "log", "f", "f"),
+    ("log_base", "log_base", "ff", "f"),
+    ("log2", "log2", "f", "f"),
+    ("log10", "log10", "f", "f"),
+    ("log1p", "log1p", "f", "f"),
+    ("sin", "sin", "f", "f"),
+    ("cos", "cos", "f", "f"),
+    ("tan", "tan", "f", "f"),
+    ("asin", "asin", "f", "f"),
+    ("acos", "acos", "f", "f"),
+    ("atan", "atan", "f", "f"),
+    ("atan2", "atan2", "ff", "f"),
+    ("sinh", "sinh", "f", "f"),
+    ("cosh", "cosh", "f", "f"),
+    ("tanh", "tanh", "f", "f"),
+    ("asinh", "asinh", "f", "f"),
+    ("acosh", "acosh", "f", "f"),
+    ("atanh", "atanh", "f", "f"),
+    ("hypot2", "hypot", "ff", "F"),
+    ("cbrt", "cbrt", "f", "f"),
+    ("fabs", "fabs", "f", "f"),
+    ("degrees", "degrees", "f", "f"),
+    ("radians", "radians", "f", "f"),
+    ("fmod", "fmod", "ff", "f"),
+    ("copysign", "copysign", "ff", "f"),
+    ("fpow", "pow", "ff", "f"),
+    ("ldexp", "ldexp", "fi", "f"),
+    ("isclose", "isclose", "ffff", "b"),
+    ("isqrt", "isqrt", "i", "i"),
+    ("isqrt_big", "isqrt_v", "v", "v"),
+    ("fsum", "fsum", "F", "f"),
+    ("gamma", "gamma", "f", "f"),
+    ("lgamma", "lgamma", "f", "f"),
+    ("erf", "erf", "f", "f"),
+    ("erfc", "erfc", "f", "f"),
+    ("floor_float", "floor_float", "f", "i"),
+    ("ceil_float", "ceil_float", "f", "i"),
+    ("trunc_float", "trunc_float", "f", "i"),
+    ("frexp_part", "frexp_part", "f", "F"),
+    ("frexp_exp", "frexp_exp", "f", "I"),
+    ("gcd2", "gcd", "ii", "i"),
+    ("now", "now", "", "F"),
+    ("now_ns", "now_ns", "", "I"),
+    ("sleep", "sleep", "f", "n"),
+    ("random_new", "random_new", "", "i"),
+    ("random_seed", "random_seed", "iv", "n"),
+    ("random_float", "random_float", "i", "f"),
+    ("random_bits", "random_bits", "ii", "i"),
+    ("random_state", "random_state_v", "i", "v"),
+    ("random_restore", "random_restore_v", "iv", "n"),
+    ("standard_file", "standard", "i", "V"),
+    ("program_args", "program_args", "", "V"),
+];
+
+// The modules that come with the compiler
+pub fn library() -> Vec<(String, String)> {
+    let all = [
+        ("__future__", include_str!("../lib/__future__.py")),
+        ("abc", include_str!("../lib/abc.py")),
+        ("math", include_str!("../lib/math.py")),
+        ("pyperf", include_str!("../lib/pyperf.py")),
+        ("random", include_str!("../lib/random.py")),
+        ("sys", include_str!("../lib/sys.py")),
+        ("time", include_str!("../lib/time.py")),
+        ("typing", include_str!("../lib/typing.py")),
+    ];
+    all.iter().map(|(name, src)| (name.to_string(), src.to_string())).collect()
+}
+
+// The version of Python that programs are told of
+const VERSION: [i64; 2] = [3, 13];
+
+fn parent_of(name: &str) -> Option<&str> {
+    match name.rfind('.') {
+        Some(at) => Some(&name[..at]),
+        None => None,
+    }
+}
+
+fn prefixes(path: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for part in path.split('.') {
+        let next = match out.last() {
+            Some(before) => format!("{}.{}", before, part),
+            None => part.to_string(),
+        };
+        out.push(next);
+    }
+    out
+}
+
+// The strings of a list or tuple of them
+fn texts_of(e: &Expr) -> Option<Vec<Sym>> {
+    match &e.k {
+        Ex::List(items) | Ex::Tuple(items) => {
+            let mut out = Vec::new();
+            for x in items.iter() {
+                match &x.k {
+                    Ex::Str(s) => out.push(sym(s)),
+                    _ => return None,
+                }
+            }
+            Some(out)
+        }
+        Ex::Bin(a, "+", b) => match (texts_of(a), texts_of(b)) {
+            (Some(mut a), Some(b)) => {
+                a.extend(b);
+                Some(a)
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+impl Gen {
+    fn module_named(&self, name: &str) -> Option<usize> {
+        self.modules.iter().position(|m| m.name.as_str() == name)
+    }
+
+    // The source of a module: its text, its file and whether it is a package
+    fn find_source(&self, name: &str) -> Option<(String, String, bool, bool)> {
+        let path = name.replace(".", "/");
+        for (i, dir) in self.search.iter().enumerate() {
+            // The program's own folder comes before the library, and all others after it.
+            if i == 1 {
+                if let Some(found) = self.find_library(name) {
+                    return Some(found);
+                }
+            }
+            for (file, package) in [(format!("{}/{}/__init__.py", dir, path), true), (format!("{}/{}.py", dir, path), false)] {
+                if let Ok(src) = fs::read_to_string(file.as_str()) {
+                    return Some((src, file, package, false));
+                }
+            }
+        }
+        if self.search.len() < 2 { self.find_library(name) } else { None }
+    }
+
+    fn find_library(&self, name: &str) -> Option<(String, String, bool, bool)> {
+        let (_, src) = self.library.iter().find(|(n, _)| n.as_str() == name)?;
+        let start = format!("{}.", name);
+        let package = self.library.iter().any(|(n, _)| n.starts_with(start.as_str()));
+        Some((src.clone(), format!("<{}>", name), package, true))
+    }
+
+    // Loads a module, and those around it, unless the program has it already.
+    pub fn load(&mut self, name: &str) -> C<Option<usize>> {
+        if let Some(m) = self.module_named(name) {
+            return Ok(Some(m));
+        }
+        if self.missing.iter().any(|m| m.as_str() == name) {
+            return Ok(None);
+        }
+        let outer = match parent_of(name) {
+            Some(p) => match self.load(p)? {
+                Some(m) => Some(m),
+                None => return Ok(None),
+            },
+            None => None,
+        };
+        // Loading the package may have loaded it.
+        if let Some(m) = self.module_named(name) {
+            return Ok(Some(m));
+        }
+        match self.find_source(name) {
+            Some((src, file, package, library)) => {
+                let m = self.add_module(name, &src, &file, package, library)?;
+                if let (Some(p), Some(part)) = (outer, name.split('.').last()) {
+                    self.modules[p].parts.push((sym(part), m));
+                }
+                Ok(Some(m))
+            }
+            None => {
+                self.missing.push(name.to_string());
+                Ok(None)
+            }
+        }
+    }
+
+    pub fn add_module(&mut self, name: &str, src: &str, file: &str, package: bool, library: bool) -> C<usize> {
+        let (mut body, next) = match crate::parser::parse(src, self.next_id) {
+            Ok(done) => done,
+            Err(e) => return Err(format!("  File \"{}\"\nSyntaxError: {}", file, e)),
+        };
+        self.next_id = next;
+        let m = self.modules.len();
+        let unit = self.units.len();
+        self.modules.push(Module {
+            name: name.to_string(),
+            file: file.to_string(),
+            unit,
+            body: Rc::new(empty_def(sym("<module>"), Vec::new())),
+            path: file.to_string(),
+            package,
+            scanned: false,
+            parts: Vec::new(),
+            used: false,
+            library,
+            as_value: false,
+        });
+        let def = Rc::new(empty_def(sym("<module>"), Vec::new()));
+        self.new_unit(UnitKind::Module, def, None, m);
+        let place = (self.line, self.scanned_module);
+        let classes = std::mem::replace(&mut self.open_classes, Vec::new());
+        self.spread_stars(m, &mut body)?;
+        let def = Rc::new(empty_def(sym("<module>"), body));
+        self.units[unit].def = def.clone();
+        self.modules[m].body = def;
+        self.scanned_module = unit;
+        self.scan_module(unit)?;
+        self.modules[m].scanned = true;
+        self.open_classes = classes;
+        self.line = place.0;
+        self.scanned_module = place.1;
+        Ok(m)
+    }
+
+    // Puts the names in place of the star of `from m import *`.
+    fn spread_stars(&mut self, m: usize, body: &mut Vec<Stmt>) -> C<()> {
+        for s in body.iter_mut() {
+            self.line = s.line;
+            match &mut s.k {
+                St::From(dots, path, names) if names.is_empty() => {
+                    let full = self.full_path(m, *dots, path);
+                    if let Some(from) = self.load(&full)? {
+                        for n in self.public_names(from) {
+                            names.push((n, None));
+                        }
+                    }
+                    if names.is_empty() {
+                        s.k = St::Import(vec![(full, Some(sym("%star")))]);
+                    }
+                }
+                St::If(_, a, b) | St::While(_, a, b) => {
+                    self.spread_stars(m, a)?;
+                    self.spread_stars(m, b)?;
+                }
+                St::Try(a, handlers, b, c) => {
+                    self.spread_stars(m, a)?;
+                    for h in handlers.iter_mut() {
+                        self.spread_stars(m, &mut h.body)?;
+                    }
+                    self.spread_stars(m, b)?;
+                    self.spread_stars(m, c)?;
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn public_names(&self, m: usize) -> Vec<Sym> {
+        let body = self.modules[m].body.clone();
+        let mut listed: Option<Vec<Sym>> = None;
+        for s in body.body.iter() {
+            match &s.k {
+                St::Assign(targets, v) if crate::scope::is_name(&targets[0], "__all__") => listed = texts_of(v),
+                St::Aug(t, "+", v) if crate::scope::is_name(t, "__all__") => {
+                    if let (Some(all), Some(more)) = (&mut listed, texts_of(v)) {
+                        all.extend(more);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let unit = &self.units[self.modules[m].unit];
+        if let Some(all) = listed {
+            return all;
+        }
+        let mut found: Vec<(usize, Sym)> = Vec::new();
+        for (n, v) in unit.names.iter() {
+            if !n.text().starts_with('_') {
+                found.push((*v, *n));
+            }
+        }
+        found.sort_by_key(|x| x.0);
+        found.iter().map(|x| x.1).collect()
+    }
+
+    // The full name of the module that `from ..path import` names in module `m`
+    fn full_path(&self, m: usize, dots: usize, path: &str) -> String {
+        if dots == 0 {
+            return path.to_string();
+        }
+        let mut at = self.modules[m].name.clone();
+        let mut up = if self.modules[m].package { dots - 1 } else { dots };
+        while up > 0 {
+            at = match parent_of(&at) {
+                Some(p) => p.to_string(),
+                None => String::new(),
+            };
+            up -= 1;
+        }
+        if path.is_empty() {
+            at
+        } else if at.is_empty() {
+            path.to_string()
+        } else {
+            format!("{}.{}", at, path)
+        }
+    }
+
+    // What importing means for the variables
+
+    pub fn scan_import(&mut self, path: &str) -> C<()> {
+        for p in prefixes(path) {
+            if self.load(&p)?.is_none() {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn scan_from(&mut self, dots: usize, path: &str, names: &Vec<(Sym, Option<Sym>)>) -> C<()> {
+        let here = self.units[self.scan.unit].module;
+        let full = self.full_path(here, dots, path);
+        if full.as_str() != "_rt" {
+            self.scan_import(&full)?;
+            if let Some(m) = self.module_named(&full) {
+                for (n, _) in names.iter() {
+                    let unit = self.modules[m].unit;
+                    match self.units[unit].names.get(n).copied() {
+                        Some(v) => self.vars[v].global = true,
+                        None => {
+                            self.load(&format!("{}.{}", full, n.text()))?;
+                        }
+                    }
+                }
+            }
+        }
+        for (n, other) in names.iter() {
+            let target = match other {
+                Some(o) => *o,
+                None => *n,
+            };
+            self.bind_name(target);
+        }
+        Ok(())
+    }
+
+    // Statements
+
+    // Runs a module, unless it has run.
+    fn start_module(&mut self, m: usize) {
+        self.modules[m].used = true;
+        let unit = self.modules[m].unit;
+        self.reach(unit);
+        if m == 0 {
+            return;
+        }
+        let g = self.g();
+        let code = self.q(&format!("start_{}({})", m, g));
+        self.line(&format!("if !{}.started_{}.get() {{ {}; }}", g, m, code));
+    }
+
+    // Runs a module and those around it. Gives None, after code that raises an exception, if there is no such module.
+    fn run_module(&mut self, path: &str) -> C<Option<usize>> {
+        let mut found = None;
+        for p in prefixes(path) {
+            match self.module_named(&p) {
+                Some(m) => {
+                    self.start_module(m);
+                    found = Some(m);
+                }
+                None => {
+                    let code = self.fail(&format!("raise(k::MODULE_NOT_FOUND_ERROR, {})", quote(&format!("No module named '{}'", p))));
+                    self.line(&format!("{};", code));
+                    return Ok(None);
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    pub fn import_stmt(&mut self, items: &Vec<(String, Option<Sym>)>) -> C<()> {
+        for (path, other) in items.iter() {
+            let last = match self.run_module(path)? {
+                Some(m) => m,
+                None => return Ok(()),
+            };
+            let (name, m) = match other {
+                Some(o) if o.is("%star") => continue,
+                Some(o) => (*o, last),
+                None => {
+                    let first = crate::scope::first_part(path);
+                    match self.module_named(first) {
+                        Some(m) => (sym(first), m),
+                        None => continue,
+                    }
+                }
+            };
+            self.set_name(name, quiet("()".to_string(), Ty::Module(m)), false)?;
+        }
+        Ok(())
+    }
+
+    pub fn from_stmt(&mut self, dots: usize, path: &str, names: &Vec<(Sym, Option<Sym>)>) -> C<()> {
+        let here = self.units[self.fun.unit].module;
+        let full = self.full_path(here, dots, path);
+        if full.as_str() == "_rt" {
+            for (n, other) in names.iter() {
+                let text = n.text();
+                match NATIVES.iter().position(|(name, _, _, _)| *name == text.as_str()) {
+                    Some(i) => self.set_name(match other {
+                        Some(o) => *o,
+                        None => *n,
+                    }, quiet("()".to_string(), Ty::Native(i)), false)?,
+                    None => return self.err(&format!("the runtime has no function {}", text)),
+                }
+            }
+            return Ok(());
+        }
+        let m = match self.run_module(&full)? {
+            Some(m) => m,
+            None => return Ok(()),
+        };
+        for (n, other) in names.iter() {
+            let unit = self.modules[m].unit;
+            let val = match self.units[unit].names.get(n).copied() {
+                Some(v) => {
+                    self.vars[v].global = true;
+                    self.read_var(v)
+                }
+                None => {
+                    let part = self.modules[m].parts.iter().find(|(p, _)| p == n).map(|(_, m)| *m);
+                    match part {
+                        Some(sub) => {
+                            self.start_module(sub);
+                            quiet("()".to_string(), Ty::Module(sub))
+                        }
+                        None => {
+                            let message = format!("cannot import name '{}' from '{}' ({})", n.text(), full, self.modules[m].file);
+                            let code = self.fail(&format!("raise(k::IMPORT_ERROR, {})", quote(&message)));
+                            self.line(&format!("{};", code));
+                            return Ok(());
+                        }
+                    }
+                }
+            };
+            self.set_name(match other {
+                Some(o) => *o,
+                None => *n,
+            }, val, false)?;
+        }
+        Ok(())
+    }
+
+    // `module.name`
+    pub fn module_attr(&mut self, m: usize, name: Sym) -> C<Val> {
+        let unit = self.modules[m].unit;
+        if let Some(v) = self.units[unit].names.get(&name).copied() {
+            if !self.vars[v].global {
+                self.vars[v].global = true;
+                self.change("a variable of another module");
+            }
+            return Ok(self.read_var(v));
+        }
+        if let Some((_, sub)) = self.modules[m].parts.iter().find(|(p, _)| *p == name) {
+            return Ok(quiet("()".to_string(), Ty::Module(*sub)));
+        }
+        let text = name.text();
+        let shown = match text.as_str() {
+            "__name__" => self.modules[m].name.clone(),
+            "__file__" => self.modules[m].file.clone(),
+            "__package__" => match parent_of(&self.modules[m].name) {
+                Some(p) if !self.modules[m].package => p.to_string(),
+                _ => self.modules[m].name.clone(),
+            },
+            "__doc__" => match doc_of(&self.modules[m].body.body) {
+                Some(d) => d,
+                None => return Ok(none()),
+            },
+            "__dict__" => {
+                let code = self.names_of(m)?;
+                return Ok(own(code, Ty::Dyn));
+            }
+            _ => {
+                let message = format!("module '{}' has no attribute '{}'", self.modules[m].name, text);
+                return Ok(self.throw(&format!("raise(k::ATTRIBUTE_ERROR, {})", quote(&message))));
+            }
+        };
+        Ok(self.str_literal(&shown))
+    }
+
+    // The value of a global as an `Option<V>`
+    fn if_set(&mut self, v: usize) -> C<String> {
+        let ty = self.vars[v].ty.clone();
+        if !self.vars[v].global {
+            self.vars[v].global = true;
+            self.change("a variable by name");
+        }
+        self.vars[v].used = true;
+        if is_single(&ty) {
+            if matches!(ty, Ty::Module(_) | Ty::Native(_)) {
+                return Ok("None".to_string());
+            }
+            return Ok(format!("Some({})", self.dynamic(&quiet("()".to_string(), ty))?));
+        }
+        self.escape(&ty);
+        let g = self.g();
+        let code = format!("{}.{}", g, self.var_code(v));
+        if self.is_bare(v) {
+            return Ok(format!("Some({})", self.cast(format!("{}.get()", code), &ty, &Ty::Dyn)?));
+        }
+        if is_copy(&ty) {
+            let shown = self.cast("x".to_string(), &ty, &Ty::Dyn)?;
+            return Ok(format!("(match {}.get() {{ Some(x) => Some({}), None => None }})", code, shown));
+        }
+        Ok(if self.is_static(v) {
+            format!("(match {}.get() {{ Some(x) => Some(x.to_v()), None => None }})", code)
+        } else {
+            format!("(match &*{}.borrow() {{ Some(x) => Some(x.to_v()), None => None }})", code)
+        })
+    }
+
+    // The names of a module with their values, as a dict that doesn't change along with them
+    fn names_of(&mut self, m: usize) -> C<String> {
+        let unit = self.modules[m].unit;
+        let mut all: Vec<(Sym, usize)> = self.units[unit].names.iter().map(|(n, v)| (*n, *v)).collect();
+        all.sort_by_key(|x| x.1);
+        let mut parts = vec![format!("(\"__name__\", Some(V::Str(Str::new({}))))", quote(&self.modules[m].name))];
+        for (n, v) in all {
+            let code = self.if_set(v)?;
+            parts.push(format!("({}, {})", quote(&n.text()), code));
+        }
+        Ok(self.q(&format!("names_dict(vec![{}])", parts.join(", "))))
+    }
+
+    pub fn globals_dict(&mut self) -> C<String> {
+        let m = self.units[self.fun.unit].module;
+        self.names_of(m)
+    }
+
+    // A module as a value
+    pub fn module_value(&mut self, m: usize) -> C<String> {
+        if !self.modules[m].as_value {
+            self.modules[m].as_value = true;
+            self.change("a module as a value");
+        }
+        let g = self.g();
+        Ok(self.q(&format!("value_of_{}({})", m, g)))
+    }
+
+    // The functions that run modules, and those that make values of them
+    pub fn write_modules(&mut self, out: &mut String) -> C<()> {
+        for m in 0..self.modules.len() {
+            let unit = self.modules[m].unit;
+            if self.modules[m].used && m != 0 {
+                let call = if self.units[unit].uses_g { "g" } else { "" };
+                out.push_str(&format!(
+                    "fn start_{}(g: G) -> R<()> {{\ng.started_{}.set(true);\nf_{}({})?;\nOk(())\n}}\n\n", m, m, self.unit_name(unit), call));
+            }
+            if !self.modules[m].as_value {
+                continue;
+            }
+            self.fun = fresh_fun(unit);
+            self.scan = self.fresh_scan(unit);
+            let mut all: Vec<(Sym, usize)> = self.units[unit].names.iter().map(|(n, v)| (*n, *v)).collect();
+            all.sort_by_key(|x| x.1);
+            let mut parts = Vec::new();
+            for (n, v) in all {
+                if self.any_attr || self.dyn_gets.contains(&n) || self.dyn_calls.iter().any(|(c, _)| *c == n) {
+                    let code = self.if_set(v)?;
+                    let id = self.name_id(n);
+                    parts.push(format!("({}, {})", id, code));
+                }
+            }
+            out.push_str(&format!(
+                "fn value_of_{}(g: G) -> R<V> {{\nif let Some(v) = &*g.module_{}.borrow() {{\nreturn Ok(v.clone());\n}}\n\
+                 let v = module_of({}, vec![{}]);\nstore(&g.module_{}, v.clone());\nOk(v)\n}}\n\n",
+                m, m, quote(&self.modules[m].name.clone()), parts.join(", "), m));
+        }
+        Ok(())
+    }
+
+    // Tests whose result the compiler knows
+
+    pub fn static_test(&self, e: &Expr) -> Option<bool> {
+        match &e.k {
+            Ex::Bool(b) => Some(*b),
+            Ex::Int(i) => Some(*i != 0),
+            Ex::Name(n) => {
+                if n.is("TYPE_CHECKING") {
+                    Some(false)
+                } else if n.is("__debug__") {
+                    Some(true)
+                } else {
+                    None
+                }
+            }
+            Ex::Attr(_, n) if n.is("TYPE_CHECKING") => Some(false),
+            Ex::Un("not", a) => self.static_test(a).map(|b| !b),
+            Ex::And(items) => {
+                let mut out = Some(true);
+                for x in items.iter() {
+                    match self.static_test(x) {
+                        Some(false) => return Some(false),
+                        Some(true) => {}
+                        None => out = None,
+                    }
+                }
+                out
+            }
+            Ex::Or(items) => {
+                let mut out = Some(false);
+                for x in items.iter() {
+                    match self.static_test(x) {
+                        Some(true) => return Some(true),
+                        Some(false) => {}
+                        None => out = None,
+                    }
+                }
+                out
+            }
+            Ex::Cmp(a, rest) if rest.len() == 1 => self.static_compare(a, rest[0].0, &rest[0].1),
+            Ex::Call(f, args) if args.len() == 1 => match (&f.k, &args[0].value.k) {
+                (Ex::Attr(a, n), Ex::Str(s)) if n.is("startswith") && is_path(a, "sys.platform") => Some("linux".starts_with(s.as_str())),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn static_compare(&self, a: &Expr, op: &str, b: &Expr) -> Option<bool> {
+        if let Ex::Str(s) = &b.k {
+            let text = if crate::scope::is_name(a, "__name__") {
+                let unit = self.scan.unit;
+                if unit >= self.units.len() {
+                    return None;
+                }
+                self.modules[self.units[unit].module].name.clone()
+            } else if is_path(a, "sys.platform") {
+                "linux".to_string()
+            } else if is_path(a, "os.name") {
+                "posix".to_string()
+            } else {
+                return None;
+            };
+            return match op {
+                "==" => Some(text.as_str() == s.as_str()),
+                "!=" => Some(text.as_str() != s.as_str()),
+                _ => None,
+            };
+        }
+        let ordering = if is_path(a, "sys.version_info") {
+            let items = match &b.k {
+                Ex::Tuple(items) => items,
+                _ => return None,
+            };
+            let mut found = std::cmp::Ordering::Greater;
+            for (i, x) in items.iter().enumerate() {
+                let n = match &x.k {
+                    Ex::Int(n) => *n,
+                    _ => return None,
+                };
+                let own = if i < 2 { VERSION[i] } else { 0 };
+                if own != n {
+                    found = own.cmp(&n);
+                    break;
+                }
+            }
+            found
+        } else {
+            let own = match &a.k {
+                Ex::Index(x, i) if is_path(x, "sys.version_info") => match &i.k {
+                    Ex::Int(i) if *i == 0 || *i == 1 => VERSION[*i as usize],
+                    _ => return None,
+                },
+                Ex::Attr(x, n) if is_path(x, "sys.version_info") && n.is("major") => VERSION[0],
+                Ex::Attr(x, n) if is_path(x, "sys.version_info") && n.is("minor") => VERSION[1],
+                _ => return None,
+            };
+            match &b.k {
+                Ex::Int(n) => own.cmp(n),
+                _ => return None,
+            }
+        };
+        let order = ordering as i64;
+        Some(match op {
+            "<" => order < 0,
+            "<=" => order <= 0,
+            ">" => order > 0,
+            ">=" => order >= 0,
+            "==" => order == 0,
+            "!=" => order != 0,
+            _ => return None,
+        })
+    }
+}
+
+fn is_path(e: &Expr, path: &str) -> bool {
+    matches!(dotted(e), Some(p) if p.as_str() == path)
+}
+
+pub fn empty_def(name: Sym, body: Vec<Stmt>) -> Def {
+    Def { name, line: 0, id: 0, params: Vec::new(), returns: None, decorators: Vec::new(), body, is_async: false }
+}
+

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Writes runtime/src/names.rs: the attribute names that the runtime knows, with a number for each."""
+"""Writes the attribute names that the runtime knows: runtime/src/names.rs, with a number for each, and src/names.rs for the compiler."""
 import pathlib
 
 NAMES = """
@@ -40,15 +40,17 @@ out.append("}")
 out.append("")
 out.append(f"pub const NAME_COUNT: usize = {len(NAMES)};")
 out.append("")
-out.append("pub const NAME_TEXTS: [&str; NAME_COUNT] = [")
+table = ["pub const NAME_TEXTS: [&str; NAME_COUNT] = ["]
 line = "   "
 for name in NAMES:
     item = f' "{name}",'
     if len(line) + len(item) > 118:
-        out.append(line)
+        table.append(line)
         line = "   "
     line += item
-out.append(line)
-out.append("];")
-path = pathlib.Path(__file__).parent.parent / "runtime/src/names.rs"
-path.write_text("\n".join(out) + "\n")
+table.append(line)
+table.append("];")
+root = pathlib.Path(__file__).parent.parent
+(root / "runtime/src/names.rs").write_text("\n".join(out + table) + "\n")
+head = ["// Written by scripts/names.py: the attribute names that the runtime knows.", "", f"const NAME_COUNT: usize = {len(NAMES)};", ""]
+(root / "src/names.rs").write_text("\n".join(head + table) + "\n")

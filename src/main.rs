@@ -1,14 +1,21 @@
-// A Python interpreter and compiler, written in Rattle's Rust dialect.
+// A compiler for Python, written in Rattle's Rust dialect. It turns a program, with the modules that it
+// imports, into Rattle code, which Rattle compiles and proves memory safe.
 //
-// usage: python FILE.py
-//        python -c 'print(1 + 2)'
-//        python --emit FILE.py    writes the program out as Rattle code
+// usage: rattle-python FILE.py > main.rs
+//        rattle-python --path DIR FILE.py    looks for modules in DIR too
+//        rattle-python --big-ints FILE.py    ints have no limit, but are slower
 
 mod ast;
-mod emit;
-mod interp;
+mod calls;
+mod classes;
+mod expr;
+mod compiler;
 mod lexer;
+mod modules;
+mod names;
 mod parser;
+mod scope;
+mod stmt;
 mod types;
 
 use std::env;
@@ -16,79 +23,95 @@ use std::fs;
 use std::process;
 use std::thread;
 
-// Python code may nest 1000 calls before it gets a RecursionError. In a build that isn't optimized,
-// one call can take more than 60 KB of stack, so the usual 8 MiB would overflow long before that.
+// Expressions may be nested deeply, and the compiler calls itself for each level.
 const STACK_BYTES: usize = 512 * 1024 * 1024;
+
+const USAGE: &str = "usage: rattle-python [--big-ints] [--path DIR] FILE.py";
 
 fn main() {
     let args: Vec<String> = env::args().collect();
     let code = match thread::Builder::new().stack_size(STACK_BYTES).spawn(move || run(args)) {
         Ok(worker) => worker.join().unwrap_or(1),
         Err(_) => {
-            eprintln!("python: can't start the interpreter's thread");
+            eprintln!("rattle-python: can't start the compiler's thread");
             1
         }
     };
     process::exit(code);
 }
 
-// Runs the program that the arguments name, and returns the exit code.
-fn run(args: Vec<String>) -> i32 {
-    if args.len() < 2 {
-        eprintln!("usage: python FILE.py | python -c CODE | python --emit FILE.py");
-        return 2;
+fn folder(file: &str) -> String {
+    match file.rfind('/') {
+        Some(at) => file[..at].to_string(),
+        None => ".".to_string(),
     }
-    let emits = args[1].as_str() == "--emit" && args.len() > 2;
-    let (name, src) = if args[1].as_str() == "-c" && args.len() > 2 {
-        ("<string>".to_string(), args[2].clone())
-    } else {
-        let file = &args[if emits { 2 } else { 1 }];
-        match fs::read_to_string(file.as_str()) {
-            Ok(text) => (file.clone(), text),
-            Err(_) => {
-                eprintln!("python: can't open file '{}'", file);
+}
+
+// Compiles the program that the arguments name, and returns the exit code.
+fn run(args: Vec<String>) -> i32 {
+    let mut search = Vec::new();
+    let mut big_ints = false;
+    let mut file = None;
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--big-ints" => big_ints = true,
+            "--path" if i + 1 < args.len() => {
+                i += 1;
+                search.push(args[i].clone());
+            }
+            _ if file.is_none() && !args[i].starts_with("-") => file = Some(args[i].clone()),
+            _ => {
+                eprintln!("{}", USAGE);
                 return 2;
             }
         }
-    };
-    let toks = match lexer::tokenize(&src) {
-        Ok(t) => t,
-        Err(msg) => {
-            eprintln!("  File \"{}\"\nSyntaxError: {}", name, msg);
-            return 1;
-        }
-    };
-    let mut p = parser::Parser::new(toks);
-    let prog = match p.parse_program() {
-        Ok(prog) => prog,
-        Err(msg) => {
-            eprintln!("  File \"{}\"\nSyntaxError: {}", name, msg);
-            return 1;
-        }
-    };
-    if emits {
-        let base = match name.split('/').last() {
-            Some(b) => b.to_string(),
-            None => name.clone(),
-        };
-        return match emit::compile(prog, &base) {
-            Ok(code) => {
-                print!("{}", code);
-                0
-            }
-            Err(msg) => {
-                eprintln!("{}: {}", name, msg);
-                1
-            }
-        };
+        i += 1;
     }
-    let mut it = interp::Interp::new();
-    match it.run(&prog) {
-        Ok(()) => 0,
-        Err(exc) => {
-            let text = it.describe(&exc);
-            eprintln!("Traceback (most recent call last):\n  File \"{}\"\n{}", name, text);
-            1
+    let file = match file {
+        Some(f) => f,
+        None => {
+            eprintln!("{}", USAGE);
+            return 2;
+        }
+    };
+    let src = match fs::read_to_string(file.as_str()) {
+        Ok(text) => text,
+        Err(_) => {
+            eprintln!("rattle-python: can't open file '{}'", file);
+            return 2;
+        }
+    };
+    search.insert(0, folder(&file));
+    let mut dynamic = Vec::new();
+    loop {
+        let mut g = compiler::Gen::new(search.clone(), modules::library());
+        g.big_ints = big_ints;
+        g.dynamic_names = dynamic.clone();
+        let done = match g.add_module("__main__", &src, &file, false, false) {
+            Ok(m) => {
+                g.find_shared();
+                g.compile(m)
+            }
+            Err(e) => Err(e),
+        };
+        match done {
+            Ok(code) => {
+                for m in g.missing.iter() {
+                    eprintln!("note: there is no module '{}'", m);
+                }
+                print!("{}", code);
+                return 0;
+            }
+            Err(e) => {
+                // A class turned out to need more than a struct has.
+                if g.dynamic_names.len() > dynamic.len() {
+                    dynamic = g.dynamic_names.clone();
+                    continue;
+                }
+                eprintln!("{}", e);
+                return 1;
+            }
         }
     }
 }

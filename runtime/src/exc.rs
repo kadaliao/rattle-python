@@ -3,6 +3,7 @@
 use crate::*;
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub type R<T> = Result<T, Exc>;
 
@@ -81,6 +82,7 @@ pub mod k {
     pub const EOF_ERROR: u32 = 36;
     pub const GENERATOR_EXIT: u32 = 38;
     pub const IMPORT_ERROR: u32 = 39;
+    pub const MODULE_NOT_FOUND_ERROR: u32 = 40;
     pub const LOOKUP_ERROR: u32 = 41;
     pub const INDEX_ERROR: u32 = 42;
     pub const KEY_ERROR: u32 = 43;
@@ -305,6 +307,28 @@ impl Exc {
             }
         }
     }
+}
+
+// The address that the stack must not grow past. Only one thread runs the program.
+static STACK_END: AtomicUsize = AtomicUsize::new(0);
+
+// Notes where the stack is, and how much of it the program's calls may take.
+pub fn limit_stack(bytes: usize) {
+    let here = 0u8;
+    STACK_END.store(address(&here).saturating_sub(bytes), Ordering::Relaxed);
+}
+
+// Whether calls are nested so deeply that no more may follow
+#[inline]
+pub fn is_deep() -> bool {
+    let here = 0u8;
+    address(&here) < STACK_END.load(Ordering::Relaxed)
+}
+
+#[cold]
+#[inline(never)]
+pub fn too_deep() -> Exc {
+    raise(k::RECURSION_ERROR, "maximum recursion depth exceeded")
 }
 
 // The exception that `raise` without a value raises again.

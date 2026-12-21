@@ -17,6 +17,7 @@ mod methods;
 mod names;
 mod num;
 mod ops;
+mod support;
 mod text;
 mod value;
 
@@ -34,5 +35,6 @@ pub use methods::*;
 pub use names::*;
 pub use num::*;
 pub use ops::*;
+pub use support::*;
 pub use text::*;
 pub use value::*;

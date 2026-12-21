@@ -246,6 +246,9 @@ pub fn generator<T: Value>(co: &Co<T>, body: Body) -> Iter<T> {
 impl<T: Value> Source<T> for Gen<T> {
     #[inline]
     fn next(&self) -> R<Option<T>> {
+        if is_deep() {
+            return Err(too_deep());
+        }
         let mut slot = match self.body.try_borrow_mut() {
             Ok(slot) => slot,
             Err(_) => return Err(value_error("generator already executing")),

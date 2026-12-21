@@ -20,6 +20,7 @@ thread_local! {
 pub fn start(names: &'static [&'static str], program: fn() -> R<()>) {
     let run = move || {
         start_names(names);
+        limit_stack(512 * 1024 * 1024);
         LINES.with(|l| l.set(io::stdout().is_terminal()));
         match program() {
             Ok(()) => {

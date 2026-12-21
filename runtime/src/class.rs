@@ -899,6 +899,9 @@ impl Func {
     pub fn call(&self, args: &[V], kw: &[Kw]) -> R<V> {
         match &self.code {
             Code::Full(code) => {
+                if is_deep() {
+                    return Err(too_deep());
+                }
                 if args.len() as i64 == self.sig.plain && kw.is_empty() {
                     return code(args);
                 }
@@ -1778,9 +1781,14 @@ pub fn call_method(name: u32, all: &[V], kw: &[Kw]) -> R<V> {
                 }
             }
         }
-        V::Obj(o) => if let Some(out) = o.call(name, all, kw)? {
-            return Ok(out);
-        },
+        V::Obj(o) => {
+            if is_deep() {
+                return Err(too_deep());
+            }
+            if let Some(out) = o.call(name, all, kw)? {
+                return Ok(out);
+            }
+        }
         V::Module(m) => {
             let f = match m.attrs.borrow().get(name) {
                 Some(f) => Some(f.clone()),
@@ -1803,6 +1811,9 @@ pub fn call_special(v: &V, name: u32, args: &[V]) -> R<Option<V>> {
     let class = match v {
         V::Inst(i) => i.class(),
         V::Obj(o) => {
+            if is_deep() {
+                return Err(too_deep());
+            }
             let mut all = Vec::with_capacity(args.len() + 1);
             all.push(v.clone());
             all.extend_from_slice(args);

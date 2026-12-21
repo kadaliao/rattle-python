@@ -1,7 +1,7 @@
 // Lists.
 
 use crate::*;
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 
 pub struct List<T>(pub Rc<RefCell<Vec<T>>>);
@@ -46,7 +46,7 @@ impl<T: Value> List<T> {
         self.address() == other.address()
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn len(&self) -> i64 {
         self.0.borrow().len() as i64
     }
@@ -56,7 +56,7 @@ impl<T: Value> List<T> {
     }
 
     // The item at a place, or None beyond the end
-    #[inline]
+    #[inline(always)]
     pub fn at(&self, i: usize) -> Option<T> {
         match self.0.borrow().get(i) {
             Some(v) => Some(v.clone()),
@@ -64,16 +64,16 @@ impl<T: Value> List<T> {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn get(&self, i: i64) -> R<T> {
         let items = self.0.borrow();
         match items.get(place(i, items.len())) {
             Some(v) => Ok(v.clone()),
-            None => Err(index_error("list index out of range")),
+            None => Err(out_of_range()),
         }
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn set(&self, i: i64, v: T) -> R<()> {
         let mut items = self.0.borrow_mut();
         let i = place(i, items.len());
@@ -82,11 +82,11 @@ impl<T: Value> List<T> {
                 *slot = v;
                 Ok(())
             }
-            None => Err(index_error("list assignment index out of range")),
+            None => Err(out_of_range_to_set()),
         }
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn append(&self, v: T) {
         self.0.borrow_mut().push(v);
     }
@@ -115,7 +115,7 @@ impl<T: Value> List<T> {
         let mut items = self.0.borrow_mut();
         let i = place(i, items.len());
         if i >= items.len() {
-            return Err(index_error("list assignment index out of range"));
+            return Err(out_of_range_to_set());
         }
         let gone = items.remove(i);
         drop(items);
@@ -412,23 +412,35 @@ fn merge_keyed<K: Value>(pairs: Vec<Keyed<K>>, reverse: bool) -> R<Vec<Keyed<K>>
     Ok(v)
 }
 
+#[cold]
+#[inline(never)]
+fn out_of_range() -> Exc {
+    index_error("list index out of range")
+}
+
+#[cold]
+#[inline(never)]
+fn out_of_range_to_set() -> Exc {
+    index_error("list assignment index out of range")
+}
+
 // `rows[i][j]` without a new reference to the row
 impl<T: Value> List<List<T>> {
-    #[inline]
+    #[inline(always)]
     pub fn get2(&self, i: i64, j: i64) -> R<T> {
         let rows = self.0.borrow();
         match rows.get(place(i, rows.len())) {
             Some(row) => row.get(j),
-            None => Err(index_error("list index out of range")),
+            None => Err(out_of_range()),
         }
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn set2(&self, i: i64, j: i64, v: T) -> R<()> {
         let rows = self.0.borrow();
         match rows.get(place(i, rows.len())) {
             Some(row) => row.set(j, v),
-            None => Err(index_error("list index out of range")),
+            None => Err(out_of_range()),
         }
     }
 }
@@ -436,7 +448,6 @@ impl<T: Value> List<List<T>> {
 thread_local! {
     // The containers that repr() is writing, of which one may hold itself
     static OPEN: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
-    static DEPTH: Cell<u32> = const { Cell::new(0) };
 }
 
 // Whether repr() is already writing this container
@@ -588,12 +599,4 @@ impl<T: Value> Steps for Back<T> {
             }
         }
     }
-}
-
-// How deep the program's calls are, where that is counted
-pub fn go_deeper(limit: u32) -> R<()> {
-    DEPTH.with(|d| {
-        d.set(d.get() + 1);
-        if d.get() > limit { Err(raise(k::RECURSION_ERROR, "maximum recursion depth exceeded")) } else { Ok(()) }
-    })
 }
