@@ -22,7 +22,7 @@ impl Clone for Exc {
 }
 
 // The builtin classes, with the base of each. A class's place here is its number.
-pub const BUILTIN_CLASSES: [(&str, u32); 100] = [
+pub const BUILTIN_CLASSES: [(&str, u32); 102] = [
     ("object", 0), ("type", 0), ("int", 0), ("bool", 2), ("float", 0), ("complex", 0), ("str", 0), ("bytes", 0),
     ("bytearray", 0), ("list", 0), ("tuple", 0), ("dict", 0), ("set", 0), ("frozenset", 0), ("range", 0), ("slice", 0),
     ("function", 0), ("method", 0), ("generator", 0), ("NoneType", 0), ("NotImplementedType", 0), ("ellipsis", 0),
@@ -42,7 +42,7 @@ pub const BUILTIN_CLASSES: [(&str, u32); 100] = [
     ("ChildProcessError", 48), ("InterruptedError", 48), ("ProcessLookupError", 48), ("BlockingIOError", 48),
     ("IndentationError", 62), ("UnicodeTranslateError", 67), ("BaseExceptionGroup", 30), ("ExceptionGroup", 31),
     ("iterator", 0), ("TextIOWrapper", 0), ("deque", 0), ("defaultdict", 11), ("OrderedDict", 11), ("memoryview", 0),
-    ("coroutine", 0), ("async_generator", 0),
+    ("coroutine", 0), ("async_generator", 0), ("code", 0), ("builtin_function_or_method", 0),
 ];
 
 // The numbers of the classes that the runtime itself names.
@@ -117,6 +117,8 @@ pub mod k {
     pub const MEMORYVIEW: u32 = 97;
     pub const COROUTINE: u32 = 98;
     pub const ASYNC_GENERATOR: u32 = 99;
+    pub const CODE: u32 = 100;
+    pub const BUILTIN_FUNCTION: u32 = 101;
 }
 
 // Whether a builtin class is, or comes from, another.
@@ -185,6 +187,53 @@ pub fn raise_value(v: &V) -> Exc {
     made(Raised::Object(v))
 }
 
+// The exceptions that handlers are at work on, the newest last, in programs that ask for them
+thread_local! {
+    static HANDLED: Cell<Option<&'static RefCell<Vec<Exc>>>> = const { Cell::new(None) };
+}
+
+fn handled() -> &'static RefCell<Vec<Exc>> {
+    HANDLED.with(|slot| match slot.get() {
+        Some(all) => all,
+        None => {
+            let all: &'static RefCell<Vec<Exc>> = Box::leak(Box::new(RefCell::new(Vec::new())));
+            slot.set(Some(all));
+            all
+        }
+    })
+}
+
+pub struct Handling(Exc);
+
+// The exception is the one at hand until the result goes away.
+pub fn handling(e: &Exc) -> Handling {
+    handled().borrow_mut().push(e.clone());
+    Handling(e.clone())
+}
+
+impl Drop for Handling {
+    fn drop(&mut self) {
+        let mut all = handled().borrow_mut();
+        let mut i = all.len();
+        while i > 0 {
+            i -= 1;
+            if Rc::ptr_eq(&all[i].0, &self.0.0) {
+                all.remove(i);
+                return;
+            }
+        }
+    }
+}
+
+// sys.exception()
+pub fn current_exception() -> V {
+    let last = match handled().borrow().last() {
+        Some(e) => e.clone(),
+        None => return V::None,
+    };
+    last.value()
+}
+
 pub fn raise_from(v: &V, cause: &V) -> Exc {
     let e = raise_value(v);
     let cause = match cause {
@@ -223,7 +272,21 @@ fn made(raised: Raised) -> Exc {
     if !place.is_empty() {
         RAISED_AT.with(|at| at.set(place));
     }
-    Exc(Rc::new(RefCell::new(raised)))
+    let out = Exc(Rc::new(RefCell::new(raised)));
+    let last = HANDLED.with(|slot| match slot.get() {
+        Some(all) => all.borrow().last().map(|e| e.clone()),
+        None => None,
+    });
+    if let Some(before) = last {
+        // It comes up while another one is handled.
+        let before = before.value();
+        if let (V::Inst(new), V::Inst(old)) = (&out.value(), &before) {
+            if !Rc::ptr_eq(new, old) && new.get(n::__context__).is_none() {
+                new.set(n::__context__, before.clone());
+            }
+        }
+    }
+    out
 }
 
 impl Exc {

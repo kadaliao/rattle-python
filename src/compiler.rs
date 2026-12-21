@@ -6,7 +6,7 @@
 use crate::ast::*;
 use crate::modules::NATIVES;
 use crate::names::NAME_TEXTS;
-use crate::scope::Scan;
+use crate::scope::{any_expr, stmt_blocks, stmt_exprs, Scan};
 use crate::types::*;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -145,6 +145,8 @@ pub struct Gen {
     pub big_ints: bool,
     // Whether the program keeps track of the line that runs
     pub trace: bool,
+    // Whether the program asks which exception is at hand
+    pub asks_handled: bool,
     // The modules that weren't found
     pub missing: Vec<String>,
 }
@@ -289,6 +291,7 @@ impl Gen {
             has_format: false,
             big_ints: false,
             trace: false,
+            asks_handled: false,
             missing: Vec::new(),
         }
     }
@@ -1603,9 +1606,19 @@ impl Gen {
                 params.push(format!("({}, '{}', {})", quote(&p.name.text()), kind, p.default.is_some()));
             }
             let count = if plain { params.len() as i64 } else { -1 };
+            let mut flags = 3;
+            for p in def.params.iter() {
+                flags |= match p.kind {
+                    ParamKind::VarPos => 4,
+                    ParamKind::VarKw => 8,
+                    _ => 0,
+                };
+            }
+            flags |= if self.units[u].is_agen { 512 } else if def.is_async { 128 } else if self.units[u].is_gen { 32 } else { 0 };
+            let file = self.modules[self.units[u].module].file.clone();
             out.push_str(&format!(
-                "static SIG_{}: Sig = Sig {{ name: {}, params: &[{}], plain: {} }};\n",
-                u, quote(&self.units[u].name.text()), params.join(", "), count));
+                "static SIG_{}: Sig = Sig {{ name: {}, params: &[{}], plain: {}, flags: {}, file: {}, line: {} }};\n",
+                u, quote(&self.units[u].name.text()), params.join(", "), count, flags, quote(&file), def.line));
         }
         // Globals
         let mut fields = String::new();
@@ -1690,6 +1703,13 @@ pub fn doc_of(body: &Vec<Stmt>) -> Option<String> {
         },
         None => None,
     }
+}
+
+// Whether a statement neither calls nor raises anything
+pub fn is_silent(s: &Stmt) -> bool {
+    !matches!(s.k, St::Raise(_, _) | St::Import(_) | St::From(_, _, _) | St::With(_, _, _)) && !stmt_exprs(s).iter().any(|e| any_expr(e, &|x| {
+        matches!(x.k, Ex::Call(_, _) | Ex::Await(_) | Ex::Yield(_) | Ex::YieldFrom(_))
+    })) && stmt_blocks(s).iter().all(|b| b.iter().all(|s| is_silent(s)))
 }
 
 // Whether a statement of its own always leaves the block that it is in

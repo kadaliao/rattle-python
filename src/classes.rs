@@ -936,7 +936,9 @@ impl Gen {
             let (n, v) = match &s.k {
                 St::Def(d) => {
                     if let Some(u) = self.unit_of.get(&d.id) {
-                        self.set_defaults(*u, d)?;
+                        let u = *u;
+                        self.set_defaults(u, d)?;
+                        self.set_function(u)?;
                     }
                     continue;
                 }
@@ -961,6 +963,7 @@ impl Gen {
             if c == i {
                 let d = self.units[u].def.clone();
                 self.set_defaults(u, &d)?;
+                self.set_function(u)?;
             }
         }
         if self.has_value(i) {
@@ -1006,7 +1009,13 @@ impl Gen {
             }
             let id = self.name_id(name);
             let code = match m {
-                Member::Method(u) => self.make_function(u)?,
+                Member::Method(u) => match self.units[u].value {
+                    Some(v) if self.units[u].as_value => {
+                        let v = self.read_var(v);
+                        self.dynamic(&v)?
+                    }
+                    _ => self.make_function(u)?,
+                },
                 Member::Static(u) => format!("V::Static(Rc::new({}))", self.make_function(u)?),
                 Member::ClassMethod(u) => format!("V::ClassMethod(Rc::new({}))", self.make_function(u)?),
                 Member::Property(get, set) => {

@@ -96,6 +96,8 @@ pub const NATIVES: &[(&str, &str, &str, &str)] = &[
     ("it_count_into", "it_count_into", "vv", "n"),
     ("it_rest", "it_rest", "v", "v"),
     ("memory_file", "memory", "vb", "v"),
+    ("at_exit", "at_exit", "", "V"),
+    ("current_exception", "current_exception", "", "V"),
     ("os_getenv", "os_getenv", "s", "V"),
     ("os_getcwd", "os_getcwd", "", "v"),
     ("os_listdir", "os_listdir", "v", "v"),
@@ -249,6 +251,12 @@ impl Gen {
             Err(e) => return Err(format!("  File \"{}\"\nSyntaxError: {}", file, e)),
         };
         self.next_id = next;
+        for word in ["exc_info", "sys.exception", "__context__"] {
+            // The library's own modules say nothing: that a program uses them does not mean that it asks.
+            if src.contains(word) && (!library || name == "traceback" || name == "logging") {
+                self.asks_handled = true;
+            }
+        }
         if src.contains("ExceptionGroup") && name != "_groups" {
             let names = vec![(sym("ExceptionGroup"), None), (sym("BaseExceptionGroup"), None)];
             body.insert(0, Stmt { line: 1, k: St::From(0, "_groups".to_string(), names) });

@@ -894,8 +894,11 @@ pub fn class_id(v: &V) -> u32 {
             'v' => k::DICT_KEYS + 1,
             _ => k::DICT_KEYS + 2,
         },
-        V::Func(_) => k::FUNCTION,
-        V::Bound(_) => k::METHOD,
+        V::Func(f) => if f.is_builtin() { k::BUILTIN_FUNCTION } else { k::FUNCTION },
+        V::Bound(b) => match &b.0 {
+            V::Func(f) if f.is_builtin() => k::BUILTIN_FUNCTION,
+            _ => k::METHOD,
+        },
         V::Class(_) => k::TYPE,
         V::Inst(i) => i.class().id(),
         V::Obj(o) => o.class().id(),
@@ -925,6 +928,10 @@ pub struct Sig {
     pub params: &'static [(&'static str, char, bool)],
     // How many arguments a plain call has that gives all of them in place, or -1 if there is no such call
     pub plain: i64,
+    // As co_flags: what the parameters are, and whether it is a generator or a coroutine
+    pub flags: i64,
+    pub file: &'static str,
+    pub line: i64,
 }
 
 pub enum Code {
@@ -947,7 +954,7 @@ pub fn function(sig: &'static Sig, defaults: Vec<V>, attrs: Vec<(u32, V)>, code:
     }))
 }
 
-static NATIVE: Sig = Sig { name: "builtin", params: &[], plain: -1 };
+static NATIVE: Sig = Sig { name: "builtin", params: &[], plain: -1, flags: 0, file: "", line: 0 };
 
 pub fn native(name: &str, code: Native) -> V {
     V::Func(Rc::new(Func {
@@ -978,6 +985,49 @@ impl Func {
 
     pub fn is_builtin(&self) -> bool {
         matches!(self.code, Code::Native(_))
+    }
+
+    fn kwdefaults(&self) -> R<V> {
+        let out: Dict<V, V> = Dict::new();
+        let mut at = 0;
+        for (name, kind, has_default) in self.sig.params.iter() {
+            if *has_default {
+                if let (Some(v), 'k') = (self.defaults.borrow().get(at), *kind) {
+                    out.set(V::Str(Str::new(name)), v.clone())?;
+                }
+                at += 1;
+            }
+        }
+        Ok(if out.len() == 0 { V::None } else { V::Dict(out) })
+    }
+
+    // __code__, with what inspect looks at
+    fn code_object(&self) -> R<V> {
+        let mut names = Vec::new();
+        // Parameters that only have a name come before *args there.
+        for kinds in ["/ ", "k", "*", "2"] {
+            for (name, kind, _) in self.sig.params.iter() {
+                if kinds.contains(*kind) {
+                    names.push(V::Str(Str::new(name)));
+                }
+            }
+        }
+        let count = |kinds: &str| V::Int(self.sig.params.iter().filter(|(_, kind, _)| kinds.contains(*kind)).count() as i64);
+        let code = Instance::new(&builtin_class(k::CODE), V::None);
+        code.set(n::co_name, V::Str(Str::new(self.sig.name)));
+        code.set(n::co_qualname, V::Str(self.qualname()));
+        code.set(n::co_nlocals, V::Int(names.len() as i64));
+        code.set(n::co_varnames, tuple(names));
+        code.set(n::co_argcount, count("/ "));
+        code.set(n::co_posonlyargcount, count("/"));
+        code.set(n::co_kwonlyargcount, count("k"));
+        code.set(n::co_flags, V::Int(self.sig.flags));
+        code.set(n::co_filename, V::Str(Str::new(self.sig.file)));
+        code.set(n::co_firstlineno, V::Int(self.sig.line));
+        for name in [n::co_consts, n::co_names, n::co_freevars] {
+            code.set(name, tuple(Vec::new()));
+        }
+        Ok(V::Inst(code))
     }
 
     pub fn name(&self) -> Str {
@@ -1526,11 +1576,15 @@ fn getattr_slow(v: &V, name: u32) -> R<V> {
                 n::__qualname__ => Ok(V::Str(f.qualname())),
                 n::__module__ => Ok(V::Str(Str::new("__main__"))),
                 n::__defaults__ => Ok(f.defaults()),
-                n::__doc__ | n::__kwdefaults__ | n::__closure__ => Ok(V::None),
+                n::__doc__ | n::__closure__ => Ok(V::None),
+                n::__kwdefaults__ => f.kwdefaults(),
+                n::__code__ if !f.is_builtin() => f.code_object(),
+                n::__globals__ if !f.is_builtin() => Ok(V::Dict(Dict::new())),
+                n::__type_params__ => Ok(tuple(Vec::new())),
                 n::__annotations__ => Ok(V::Dict(Dict::new())),
                 n::__dict__ => Ok(V::Dict(attrs_dict(&f.attrs.borrow().items().iter().filter(|(k, _)| !matches!(*k,
                     n::__name__ | n::__qualname__ | n::__doc__ | n::__module__ | n::__annotations__)).map(|x| x.clone()).collect()))),
-                n::__class__ => Ok(V::Class(builtin_class(k::FUNCTION))),
+                n::__class__ => Ok(V::Class(class_of(v))),
                 n::__get__ => {
                     let f = v.clone();
                     Ok(native("__get__", Rc::new(move |args: &[V], _kw: &[Kw]| match args.get(0) {
@@ -1545,7 +1599,7 @@ fn getattr_slow(v: &V, name: u32) -> R<V> {
         V::Bound(b) => match name {
             n::__self__ => Ok(b.1.clone()),
             n::__func__ => Ok(b.0.clone()),
-            n::__class__ => Ok(V::Class(builtin_class(k::METHOD))),
+            n::__class__ => Ok(V::Class(class_of(v))),
             n::__call__ => Ok(v.clone()),
             n::__get__ => Err(missing(v, name)),
             _ => getattr(&b.0, name),

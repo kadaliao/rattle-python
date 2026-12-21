@@ -1,6 +1,6 @@
 // Written by scripts/names.py: the attribute names that the runtime knows.
 
-const NAME_COUNT: usize = 288;
+const NAME_COUNT: usize = 301;
 
 pub const NAME_TEXTS: [&str; NAME_COUNT] = [
     "capitalize", "casefold", "center", "count", "encode", "endswith", "expandtabs", "find", "format", "format_map",
@@ -36,5 +36,7 @@ pub const NAME_TEXTS: [&str; NAME_COUNT] = [
     "__subclasses__", "__prepare__", "mro", "__sizeof__", "__reduce_ex__", "__package__", "__spec__", "__loader__",
     "__type_params__", "__kwdefaults__", "__code__", "__globals__", "__closure__", "__builtins__", "__version__",
     "__main__", "__abstractmethods__", "__isabstractmethod__", "__orig_bases__", "__static_attributes__",
-    "__firstlineno__", "__next_in_mro__", "asend", "athrow", "aclose",
+    "__firstlineno__", "__next_in_mro__", "asend", "athrow", "aclose", "co_name", "co_qualname", "co_varnames",
+    "co_argcount", "co_posonlyargcount", "co_kwonlyargcount", "co_flags", "co_filename", "co_firstlineno",
+    "co_consts", "co_names", "co_freevars", "co_nlocals",
 ];

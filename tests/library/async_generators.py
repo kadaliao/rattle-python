@@ -7,6 +7,13 @@ async def ag(n):
             r = await A(); s = yield (i, r)
             if s is not None: print("sent", s)
     finally: print("closed")
+class It:
+    def __init__(self): self.i = 0
+    def __aiter__(self): return self
+    async def __anext__(self):
+        self.i += 1
+        if self.i > 3: raise StopAsyncIteration
+        return self.i
 async def c():
     async for x in ag(2): print("item", x)
     else: print("over")
@@ -28,13 +35,6 @@ try:
     while True:
         co.send(n or None); n += 1
 except StopIteration as e: print("end", e.value, n)
-class It:
-    def __init__(self): self.i = 0
-    def __aiter__(self): return self
-    async def __anext__(self):
-        self.i += 1
-        if self.i > 3: raise StopAsyncIteration
-        return self.i
 class Ctx:
     async def __aenter__(self): print("in"); return self
     async def __aexit__(self, *a): print("out", a[0]); return True

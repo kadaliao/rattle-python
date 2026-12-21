@@ -22,17 +22,13 @@ pub fn start(names: &'static [&'static str], program: fn() -> R<()>) {
         start_names(names);
         limit_stack(512 * 1024 * 1024);
         LINES.with(|l| l.set(io::stdout().is_terminal()));
-        match program() {
-            Ok(()) => {
-                finish_output();
-                0
-            }
-            Err(e) => {
-                let code = e.finish();
-                finish_output();
-                code
-            }
-        }
+        let code = match program() {
+            Ok(()) => 0,
+            Err(e) => e.finish(),
+        };
+        run_at_exit();
+        finish_output();
+        code
     };
     let code = match thread::Builder::new().stack_size(4 * 1024 * 1024 * 1024).spawn(run) {
         Ok(worker) => match worker.join() {
@@ -45,6 +41,39 @@ pub fn start(names: &'static [&'static str], program: fn() -> R<()>) {
         }
     };
     std::process::exit(code);
+}
+
+thread_local! {
+    // The functions that atexit was given
+    static AT_EXIT: Cell<Option<&'static RefCell<Vec<V>>>> = const { Cell::new(None) };
+}
+
+// The list of the functions to call at the end
+pub fn at_exit() -> V {
+    AT_EXIT.with(|slot| {
+        if slot.get().is_none() {
+            slot.set(Some(Box::leak(Box::new(RefCell::new(vec![V::List(List::new())])))));
+        }
+        match slot.get() {
+            Some(all) => all.borrow()[0].clone(),
+            None => V::None,
+        }
+    })
+}
+
+fn run_at_exit() {
+    if AT_EXIT.with(|slot| slot.get().is_none()) {
+        return;
+    }
+    while let V::List(all) = at_exit() {
+        let next = all.0.borrow_mut().pop();
+        match next {
+            Some(f) => if let Err(e) = call(&f, &[], &[]) {
+                e.finish();
+            },
+            None => return,
+        }
+    }
 }
 
 pub fn set_stdout(v: &V) {

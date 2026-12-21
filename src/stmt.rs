@@ -302,6 +302,9 @@ impl Gen {
             if let Some(n) = h.name {
                 self.set_name(n, own(format!("{}.value()", exc), Ty::Dyn), false)?;
             }
+            if self.asks_handled && !h.body.iter().all(|s| is_silent(s)) {
+                self.line(&format!("let _handling = handling(&{});", exc));
+            }
             self.block(&h.body)?;
             if !h.body.iter().any(|s| ends_block(s)) {
                 self.line(&format!("break 'd{};", id));
@@ -951,17 +954,23 @@ impl Gen {
         if !decorators.is_empty() || self.fun.body.len() > 0 {
             self.free(u);
         }
+        self.set_function(u)?;
+        let mut val = quiet("()".to_string(), Ty::Func(u));
+        for d in decorators.into_iter().rev() {
+            val = self.call_value(d, vec![val])?;
+        }
+        Ok(val)
+    }
+
+    // Makes a function a value, if the program needs that.
+    pub fn set_function(&mut self, u: usize) -> C<()> {
         if self.units[u].as_value {
             if let Some(v) = self.units[u].value {
                 let code = self.make_function(u)?;
                 self.set_var(v, &own(code, Ty::Dyn))?;
             }
         }
-        let mut val = quiet("()".to_string(), Ty::Func(u));
-        for d in decorators.into_iter().rev() {
-            val = self.call_value(d, vec![val])?;
-        }
-        Ok(val)
+        Ok(())
     }
 
     pub fn set_defaults(&mut self, u: usize, def: &Rc<Def>) -> C<()> {

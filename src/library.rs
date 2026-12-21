@@ -1,6 +1,6 @@
 // Written by scripts/library.py: the modules that come with the compiler.
 
-pub const LIBRARY: [(&str, &str); 40] = [
+pub const LIBRARY: [(&str, &str); 44] = [
     ("__future__", include_str!("../lib/__future__.py")),
     ("_collections_abc", include_str!("../lib/cpython/_collections_abc.py")),
     ("_groups", include_str!("../lib/_groups.py")),
@@ -8,6 +8,7 @@ pub const LIBRARY: [(&str, &str); 40] = [
     ("_weakrefset", include_str!("../lib/_weakrefset.py")),
     ("abc", include_str!("../lib/abc.py")),
     ("asyncio", include_str!("../lib/asyncio.py")),
+    ("atexit", include_str!("../lib/atexit.py")),
     ("bisect", include_str!("../lib/bisect.py")),
     ("builtins", include_str!("../lib/builtins.py")),
     ("collections", include_str!("../lib/collections.py")),
@@ -21,6 +22,7 @@ pub const LIBRARY: [(&str, &str); 40] = [
     ("functools", include_str!("../lib/functools.py")),
     ("gc", include_str!("../lib/gc.py")),
     ("heapq", include_str!("../lib/heapq.py")),
+    ("inspect", include_str!("../lib/inspect.py")),
     ("io", include_str!("../lib/io.py")),
     ("itertools", include_str!("../lib/itertools.py")),
     ("keyword", include_str!("../lib/cpython/keyword.py")),
@@ -36,7 +38,9 @@ pub const LIBRARY: [(&str, &str); 40] = [
     ("string", include_str!("../lib/cpython/string.py")),
     ("sys", include_str!("../lib/sys.py")),
     ("textwrap", include_str!("../lib/cpython/textwrap.py")),
+    ("threading", include_str!("../lib/threading.py")),
     ("time", include_str!("../lib/time.py")),
+    ("traceback", include_str!("../lib/traceback.py")),
     ("types", include_str!("../lib/types.py")),
     ("typing", include_str!("../lib/typing.py")),
     ("warnings", include_str!("../lib/warnings.py")),

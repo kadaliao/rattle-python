@@ -29,8 +29,8 @@ NotImplementedType = type(NotImplemented)
 UnionType = type(int | str)
 GenericAlias = type(list[int])
 
-import sys as _sys
-ModuleType = type(_sys)
+import builtins as _builtins
+ModuleType = type(_builtins)
 
 class MemberDescriptorType:
     pass
@@ -44,8 +44,7 @@ class TracebackType:
 class FrameType:
     pass
 
-class CodeType:
-    pass
+CodeType = type((lambda: None).__code__)
 
 class CellType:
     pass
