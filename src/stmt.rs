@@ -16,9 +16,86 @@ fn is_still(e: &Expr) -> bool {
 }
 
 impl Gen {
+    // Whether the code is that of a module of the library, which leaves out what nothing uses
+    pub fn is_lazy(&self) -> bool {
+        let unit = &self.units[self.fun.unit];
+        unit.kind == UnitKind::Module && self.modules[unit.module].library && self.fun.body.is_empty()
+    }
+
+    // Whether anything reads a global of the module
+    pub fn is_wanted(&self, n: Sym) -> bool {
+        match self.lookup(n) {
+            Some(v) => self.vars[v].wanted,
+            None => true,
+        }
+    }
+
+    // Whether anything reads a class of the module that this one comes from, and that asks this one what belongs to it
+    fn is_part_wanted(&self, n: Sym) -> bool {
+        let body = &self.units[self.fun.unit].def.body;
+        let class = body.iter().find_map(|s| match &s.k {
+            St::Class(c) if c.name == n => Some(c.clone()),
+            _ => None,
+        });
+        class.is_some_and(|c| c.bases.iter().any(|b| match &b.value.k {
+            Ex::Name(b) => {
+                let answers = body.iter().any(|s| matches!(&s.k, St::Class(c) if c.name == *b
+                    && c.body.iter().any(|s| matches!(&s.k, St::Def(d) if d.name.is("__subclasshook__")))));
+                !answers && (self.is_wanted(*b) && !b.is("ABC") && !b.is("object")) || self.is_part_wanted(*b)
+            }
+            _ => false,
+        }))
+    }
+
+    // Whether a statement of a module only makes things that nothing uses
+    fn is_idle(&self, s: &Stmt) -> bool {
+        let idle = |e: &Expr| {
+            let mut at = e;
+            loop {
+                match &at.k {
+                    Ex::Name(n) => return !self.is_wanted(*n),
+                    Ex::Attr(x, _) | Ex::Index(x, _) => at = &**x,
+                    _ => return false,
+                }
+            }
+        };
+        match &s.k {
+            St::Def(d) => !self.is_wanted(d.name),
+            St::Class(c) => !self.is_wanted(c.name),
+            St::Assign(targets, _) => targets.iter().all(|t| match &t.k {
+                Ex::Tuple(items) | Ex::List(items) => items.iter().all(|x| idle(x)),
+                _ => idle(t),
+            }),
+            St::Annotated(t, _, _) | St::Aug(t, _, _) => idle(t),
+            // `Mapping.register(dict)`
+            St::Expr(e) => match &e.k {
+                Ex::Str(_) => true,
+                Ex::Call(f, _) => match &f.k {
+                    Ex::Attr(x, _) => idle(f) && !matches!(&x.k, Ex::Name(n) if self.is_part_wanted(*n)),
+                    _ => false,
+                },
+                _ => false,
+            },
+            St::Del(items) => items.iter().all(|x| idle(x)),
+            St::Import(items) => items.iter().all(|(path, other)| match other {
+                Some(o) => !o.is("%star") && !self.is_wanted(*o),
+                None => !self.is_wanted(sym(crate::scope::first_part(path))),
+            }),
+            St::From(_, _, names) => !names.is_empty() && names.iter().all(|(n, other)| !self.is_wanted(match other {
+                Some(o) => *o,
+                None => *n,
+            })),
+            _ => false,
+        }
+    }
+
     pub fn block(&mut self, body: &Vec<Stmt>) -> C<()> {
+        let lazy = self.is_lazy();
         for s in body.iter() {
             self.line = s.line;
+            if lazy && self.is_idle(s) {
+                continue;
+            }
             self.stmt(s)?;
             if ends_block(s) {
                 break;
@@ -468,7 +545,7 @@ impl Gen {
             Ex::Tuple(items) | Ex::List(items) => self.assign_items(items, val, comp),
             Ex::Attr(obj, name) => {
                 let mut lets = String::new();
-                let val = if val.quiet && is_still(obj) { val } else { self.settle(val, &mut lets) };
+                let val = if val.quiet && (is_sure(&val.code) || is_simple(obj)) && is_still(obj) { val } else { self.settle(val, &mut lets) };
                 let on = obj;
                 let obj = self.expr(obj)?;
                 if obj.ty == Ty::Dyn {
@@ -484,7 +561,7 @@ impl Gen {
             }
             Ex::Index(obj, i) => {
                 let mut lets = String::new();
-                let val = if val.quiet && is_still(obj) && is_still(i) { val } else { self.settle(val, &mut lets) };
+                let val = if val.quiet && (is_sure(&val.code) || is_simple(obj) && is_simple(i)) && is_still(obj) && is_still(i) { val } else { self.settle(val, &mut lets) };
                 self.line("{");
                 if !lets.is_empty() {
                     self.line(&lets);
@@ -1096,6 +1173,20 @@ pub fn builtin_class_id(name: &str) -> Option<usize> {
 }
 
 // Whether the value of an expression may be something else than a bool or NotImplemented, by its form
+// Whether code can't fail
+fn is_sure(code: &str) -> bool {
+    !code.contains('?') && !code.contains("t!(")
+}
+
+// Whether an expression has nothing to work out
+fn is_simple(e: &Expr) -> bool {
+    match &e.k {
+        Ex::Name(_) | Ex::Int(_) | Ex::Str(_) => true,
+        Ex::Attr(x, _) => matches!(x.k, Ex::Name(_)),
+        _ => false,
+    }
+}
+
 fn may_be_odd(e: &Expr) -> bool {
     match &e.k {
         Ex::Bool(_) | Ex::Cmp(_, _) | Ex::Un("not", _) => false,

@@ -1528,6 +1528,9 @@ impl Gen {
                 if self.has_member(*c, sym(name)) {
                     return self.method_of(a.clone(), sym(name), Vec::new());
                 }
+                if let Some(out) = self.split(&a, &[name], &mut |g: &mut Gen, a: &Val| g.unary(op, a.clone()))? {
+                    return Ok(out);
+                }
                 return Ok(self.throw(&format!("type_error({})",
                     quote(&format!("bad operand type for unary {}: '{}'", op, self.py_name(&a.ty))))));
             }

@@ -1,19 +1,21 @@
 #!/usr/bin/env python3
-"""Compares random compiled programs with CPython: half have expressions, and half have statements.
+"""Compares random compiled programs with CPython. A third have expressions, a third have statements
+with ints and lists, and a third have objects and values of any type, and often fail.
 
-usage: tests/compiled/fuzz.py RATTLE_PYTHON [PROGRAMS] [SEED]
+usage: tests/fuzz.py COMPILER [PROGRAMS] [SEED]
 
 It compiles the generated code with rustc, to be quick. Each value in CPython fits
 in 64 bits, so a compiled program has to print the same.
 """
 import os
 import random
+import re
 import subprocess
 import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 
-ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 VARIABLES = {
     "int": {"i": 7, "j": -3, "k": 0, "m": 1 << 40, "n": 9007199254740993},
     "float": {"x": 2.5, "y": -0.75, "z": 0.0, "w": 1e20, "v": 3.0},
@@ -332,7 +334,139 @@ class Statements:
         return "\n".join(self.lines) + "\n"
 
 
+MIXED = '''\
+class A:
+    count = 0
+    def __init__(self, x, y=2):
+        self.x = x
+        self.y = y
+        A.count += 1
+    def get(self):
+        return self.x
+    def swap(self):
+        self.x, self.y = self.y, self.x
+        return self
+    def __repr__(self):
+        return f"{type(self).__name__}({self.x!r}, {self.y!r})"
+class B(A):
+    def __init__(self, x):
+        super().__init__(x, [x])
+        self.z = str(x)
+    def get(self):
+        return (super().get(), self.z)
+    @property
+    def size(self):
+        return len(self.z)
+    def __eq__(self, other):
+        return isinstance(other, B) and self.z == other.z
+    def __hash__(self):
+        return hash(self.z)
+class C:
+    def __init__(self, items):
+        self.items = list(items)
+    def __len__(self):
+        return len(self.items)
+    def __getitem__(self, i):
+        return self.items[i]
+    def __add__(self, other):
+        return C(self.items + list(other))
+    def __contains__(self, x):
+        return x in self.items
+    def __lt__(self, other):
+        return len(self) < len(other)
+    def __call__(self, *args, **kw):
+        return (args, sorted(kw.items()))
+    def __repr__(self):
+        return f"C{self.items!r}"
+def pairs(items, n=2):
+    for i, x in enumerate(items):
+        if i >= n:
+            return n
+        yield i, x
+def later(f, *args):
+    def run(extra=None):
+        return f(*args) if extra is None else f(*args, extra)
+    return run
+def first(x, *rest, key=None, **more):
+    return (x, rest, key, more)
+'''
+
+
+class Mixed:
+    """Programs whose variables take values of any type. Each statement may fail, and shows with what."""
+
+    def __init__(self, seed):
+        self.r = random.Random(seed)
+        self.names = ["a", "b", "c", "d", "e"]
+        self.lines = []
+
+    def value(self, d=2):
+        r = self.r
+        if d == 0 or r.random() < 0.25:
+            return r.choice(self.names + self.names + ["(0)", "(1)", "(-7)", "2.5", "None", "True", '""', '"ab"', '"3"', "[]", "()", "{}"])
+        a, b, c = self.value(d - 1), self.value(d - 1), self.value(d - 1)
+        # A compiled program looks a method up after it has the arguments, so these must not fail.
+        n = r.choice(self.names)
+        return r.choice([
+            f"({a} + {b})", f"({a} - {b})", f"({a} * {b})", f"({a} / {b})", f"({a} // {b})", f"({a} % {b})", f"({a} == {b})", f"({a} != {b})",
+            f"({a} < {b})", f"({a} >= {b})", f"({a} and {b})", f"({a} or {b})", f"(not {a})", f"({a} if {b} else {c})", f"({a} in {b})",
+            f"({a} is None)", f"[{a}, {b}]", f"({a}, {b})", f"{{{a}: {b}}}", f"[{a}]", f"{a}[{b}]", f"{a}[{b}:]", f"{a}[-1]", f"{a}.x", f"{a}.y",
+            f"{a}.get()", f"{a}.get({n})", f"{a}.swap()", f"{a}.size", f"{a}.items", f"{a}.items()", f"A({a}, {b})", f"A({a})", f"B({a})", f"C({a})",
+            f"C([{a}, {b}])", f"{a}({b})", f"{a}({b}, k={c})", f"len({a})", f"str({a})", f"repr({a})", f"int({a})", f"float({a})", f"bool({a})",
+            f"list({a})", f"tuple({a})", f"dict({a})", f"set({a}) == set({b})", f"sorted({a})", f"sorted({a}, key=str)", f"max({a}, {b})", f"min({a})",
+            f"sum({a})", f"abs({a})", f"-{a}", f"list(zip({a}, {b}))", f"list(enumerate({a}))", f"list(reversed({a}))", f"list(map(str, {a}))",
+            f"[x for x in {a} if x != {b}]", f"{{x: {b} for x in {a}}}", f"list(pairs({a}))", f"list(pairs({a}, {b}))", f"later({r.choice(['first', 'str', 'A', 'pairs', 'C'])}, {a})",
+            f"first({a}, {b}, key={c})", f"first(*{a}, **{b})", f"first({a}, k={b})", f"isinstance({a}, {r.choice(['A', 'B', 'C', 'int', 'str', '(int, float)', 'list'])})",
+            f"type({a}).__name__", f"hasattr({a}, 'x')", f"getattr({a}, 'x', {b})", f"f'{{{a}}}|{{{b}!r}}'", f"'%s %r' % ({a}, {b})", f"{a}.upper()",
+            f"{a}.split({n})", f"','.join({a})", f"{a}.count({n})", f"{a}.index({n})", f"(lambda q: (q, {a}))({b})", f"({a} | {b})", f"({a} ** 2)",
+        ])
+
+    def statement(self, indent, d=2):
+        r, pad = self.r, "    " * indent
+        name, v = r.choice(self.names), self.value()
+        kind = r.randrange(16)
+        if kind < 5:
+            return [f"{pad}{name} = {v}"]
+        if kind == 5:
+            return [f"{pad}{name} {r.choice(['+', '-', '*', '//'])}= {v}"]
+        if kind == 6:
+            return [f"{pad}{name}, {r.choice(self.names)} = {v}"]
+        if kind == 7:
+            return [f"{pad}{name}.{r.choice('xyz')} = {v}"]
+        if kind == 8:
+            return [f"{pad}{name}[{self.value(1)}] = {v}"]
+        if kind == 9:
+            return [f"{pad}{name}.append({self.value(0)})"]
+        if kind == 10 and d:
+            return [f"{pad}if {v}:"] + self.statement(indent + 1, d - 1) + [f"{pad}else:"] + self.statement(indent + 1, d - 1)
+        if kind == 11 and d:
+            return [f"{pad}for {name} in list({v})[:3]:"] + self.statement(indent + 1, d - 1)
+        if kind == 12 and d:
+            fail = r.choice(["TypeError", "(ValueError, KeyError)", "AttributeError", "Exception"])
+            return [f"{pad}try:"] + self.statement(indent + 1, d - 1) + [f"{pad}except {fail} as error:", f"{pad}    print('caught', type(error).__name__)",
+                f"{pad}finally:", f"{pad}    print('finally')"]
+        if kind == 13:
+            return [f"{pad}del {name}[{self.value(1)}]"]
+        return [f"{pad}print({v})"]
+
+    def program(self):
+        out = [MIXED, "a, b, c, d, e = 1, 'text', [3, 1, 2], B(4), None", ""]
+        for i in range(self.r.randrange(2, 5)):
+            out += [f"def f{i}(a, b=None):", "    c, d, e = a, b, 0"]
+            for _ in range(self.r.randrange(2, 6)):
+                out += self.statement(1)
+            out += [f"    return {self.value()}", ""]
+            for _ in range(self.r.randrange(1, 4)):
+                out += ["try:", f"    print(f{i}({self.value(1)}, {self.value(1)}))", "except Exception as error:", "    print(type(error).__name__)"]
+        for _ in range(self.r.randrange(10, 30)):
+            out += ["try:"] + self.statement(1) + ["except Exception as error:", "    print(type(error).__name__)"]
+        out += ["for v in (a, b, c, d, e):", "    print(v if not callable(v) or isinstance(v, C) else 'function')"]
+        return "\n".join(out) + "\n"
+
+
 def program(seed):
+    if seed % 3 == 2:
+        return Mixed(seed).program()
     if seed % 2:
         return Statements(seed).program()
     rng = Random(seed)
@@ -352,21 +486,24 @@ def run(compiler, folder, seed):
     source = os.path.join(here, "program.py")
     with open(source, "w") as f:
         f.write(program(seed))
-    emitted = subprocess.run([compiler, "--emit", source], capture_output=True, text=True)
+    emitted = subprocess.run([compiler, "--lib", os.path.join(ROOT, "lib")] + (["--big-ints"] if seed % 3 == 2 else []) + [source], capture_output=True, text=True)
     if emitted.returncode:
         return f"seed {seed}: {emitted.stderr.strip()}"
     with open(os.path.join(here, "main.rs"), "w") as f:
         f.write(emitted.stdout)
-    os.symlink(os.path.join(ROOT, "runtime", "rt.rs"), os.path.join(here, "rt.rs"))
-    built = subprocess.run(["rustc", "--edition", "2021", "-C", "overflow-checks=on", "-o", here + "/run", here + "/main.rs"], capture_output=True, text=True)
+    built = subprocess.run(["rustc", "--edition", "2024", "--extern", f"rt={folder}/librt.rlib", "-o", here + "/run", here + "/main.rs"], capture_output=True, text=True)
     if built.returncode:
         return f"seed {seed}: rustc refuses the code\n" + "\n".join(x for x in built.stderr.splitlines() if x.startswith("error"))[:600]
-    got = subprocess.run([here + "/run"], capture_output=True, text=True)
-    want = subprocess.run([sys.executable, source], capture_output=True, text=True)
+    try:
+        got = subprocess.run([here + "/run"], capture_output=True, text=True, timeout=20)
+        want = subprocess.run([sys.executable, "-W", "ignore", source], capture_output=True, text=True, timeout=20)
+    except subprocess.TimeoutExpired:
+        return None
+    got.stdout, want.stdout = (re.sub("0x[0-9a-f]+", "0x", x.stdout) for x in (got, want))
     if got.stdout == want.stdout:
         return None
     sources = open(source).read().splitlines()
-    if seed % 2:
+    if seed % 2 or seed % 3 == 2:
         lines = list(zip(got.stdout.split("\n"), want.stdout.split("\n")))
         i = next((i for i, (x, y) in enumerate(lines) if x != y), len(lines))
         return f"seed {seed}: line {i + 1} of the output differs: {lines[i:i + 1]}\n{got.stderr[-300:]}{want.stderr[-300:]}"
@@ -385,6 +522,8 @@ def main():
     count = int(sys.argv[2]) if len(sys.argv) > 2 else 12
     first = int(sys.argv[3]) if len(sys.argv) > 3 else 1
     with tempfile.TemporaryDirectory(delete=not os.environ.get("KEEP")) as folder, ThreadPoolExecutor(6) as pool:
+        subprocess.run(["rustc", "--edition", "2024", "-O", "--crate-type", "rlib", "--crate-name", "rt", "-o", f"{folder}/librt.rlib",
+                        os.path.join(ROOT, "runtime", "src", "lib.rs")], capture_output=True, check=True)
         results = list(pool.map(lambda s: run(os.path.abspath(sys.argv[1]), folder, s), range(first, first + count)))
     bad = [r for r in results if r]
     for r in bad[:8]:

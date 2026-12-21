@@ -76,6 +76,8 @@ pub struct Var {
     // For a global: the literal that it always is
     pub literal: Option<String>,
     pub used: bool,
+    // For a global of the library: whether anything reads it. Otherwise, the program goes without it.
+    pub wanted: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -175,6 +177,8 @@ pub struct ClassInfo {
     pub made: bool,
     // Whether it only stands for the classes below it, which the program uses together
     pub mixed: bool,
+    // The class that stands for the objects of this one and of none below it
+    pub only: Option<usize>,
 }
 
 // A class of the program by its module and name

@@ -6,6 +6,7 @@ use crate::compiler::*;
 use crate::scope::{any_expr, any_in, is_name, stmt_blocks, stmt_exprs};
 use crate::stmt::builtin_class_id;
 use crate::types::*;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 // What `compile` gives when a class can't be a struct after all, and all has to start again
@@ -273,11 +274,32 @@ impl Gen {
         let obj = self.settle(v.clone(), &mut lets);
         let mut arms = Vec::new();
         for d in self.made_below(c) {
-            let out = run(self, &Val { ty: Ty::Inst(d), ..obj.clone() })?;
+            let only = self.exactly(d);
+            let out = run(self, &Val { ty: Ty::Inst(only), ..obj.clone() })?;
             arms.push((vec![d], out));
         }
         let out = self.by_class(&obj.code, arms)?;
         Ok(Some(own(self.wrap(&lets, &out.code), out.ty)))
+    }
+
+    // The type of the objects of a class that are of no class below it: a class of its own, with nothing below
+    fn exactly(&mut self, c: usize) -> usize {
+        if self.classes[c].below.is_empty() {
+            return c;
+        }
+        if let Some(only) = self.classes[c].only {
+            return only;
+        }
+        let of = &self.classes[c];
+        let info = ClassInfo {
+            name: of.name, qual: of.qual.clone(), module: of.module, def: of.def.clone(), unit: of.unit, fixed: true, family: of.family,
+            base: Some(c), below: Vec::new(), members: Vec::new(), names: Default::default(), value: of.value, fields: Vec::new(),
+            escapes: false, needs_value: false, as_value: false, made: false, mixed: false, only: None,
+        };
+        let only = self.classes.len();
+        self.classes.push(info);
+        self.classes[c].only = Some(only);
+        only
     }
 
     fn is_multi(&self, c: usize) -> bool {
@@ -1199,6 +1221,13 @@ impl Gen {
             Some(i) => *i,
             None => return self.err("an unknown class"),
         };
+        for b in def.bases.iter() {
+            if let Ex::Name(n) = &b.value.k {
+                if let Some(v) = self.lookup(*n) {
+                    self.want(v);
+                }
+            }
+        }
         if self.classes[i].fixed { self.fixed_class(i, def) } else { self.dynamic_class(i, def) }
     }
 
@@ -1622,7 +1651,7 @@ impl Gen {
             let mut arms = String::new();
             for (at, c) in made.iter().enumerate() {
                 let v = g.classes[*c].value;
-                g.vars[v].used = true;
+                g.want(v);
                 let code = format!("class_in(g.{}.get())", g.var_code(v));
                 if made.len() == 1 {
                     g.line(&code);

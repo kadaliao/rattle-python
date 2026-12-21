@@ -619,7 +619,14 @@ impl Gen {
             Some(m) => m,
             None => return Ok(()),
         };
+        let lazy = self.is_lazy();
         for (n, other) in names.iter() {
+            if lazy && !self.is_wanted(match other {
+                Some(o) => *o,
+                None => *n,
+            }) {
+                continue;
+            }
             let unit = self.modules[m].unit;
             let val = match self.units[unit].names.get(n).copied() {
                 Some(v) => {
@@ -733,7 +740,7 @@ impl Gen {
             self.vars[v].global = true;
             self.change("a variable by name");
         }
-        self.vars[v].used = true;
+        self.want(v);
         if is_single(&ty) {
             if matches!(ty, Ty::Module(_) | Ty::Native(_)) {
                 return Ok("None".to_string());

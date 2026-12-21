@@ -1218,9 +1218,19 @@ impl Gen {
         var.global && var.sure && !var.flagged && matches!(var.ty, Ty::Int | Ty::Float | Ty::Bool)
     }
 
+    pub fn want(&mut self, v: usize) {
+        self.vars[v].used = true;
+        if !self.vars[v].wanted {
+            self.vars[v].wanted = true;
+            if self.modules[self.units[self.vars[v].unit].module].library {
+                self.change("a name of the library");
+            }
+        }
+    }
+
     pub fn read_var(&mut self, v: usize) -> Val {
         let ty = self.vars[v].ty.clone();
-        self.vars[v].used = true;
+        self.want(v);
         if is_single(&ty) {
             return quiet("()".to_string(), ty);
         }
@@ -1303,7 +1313,7 @@ impl Gen {
     pub fn set_var(&mut self, v: usize, val: &Val) -> C<()> {
         self.flow_var(v, &val.ty);
         let ty = self.vars[v].ty.clone();
-        self.vars[v].used = true;
+        self.want(v);
         if is_single(&ty) {
             if !val.quiet {
                 self.line(&format!("let _ = {};", val.code));
@@ -1914,7 +1924,7 @@ impl Gen {
         let mut values = String::new();
         for v in 0..self.vars.len() {
             let var = &self.vars[v];
-            if !var.global || !var.used || is_single(&var.ty) {
+            if !var.global || !var.used || is_single(&var.ty) || !var.wanted && self.modules[self.units[var.unit].module].library {
                 continue;
             }
             let (ty, code) = (self.rty(&var.ty), self.var_code(v));

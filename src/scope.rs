@@ -438,6 +438,7 @@ impl Gen {
             sure: false,
             literal: None,
             used: false,
+            wanted: false,
         });
         self.vars.len() - 1
     }
@@ -1446,6 +1447,7 @@ impl Gen {
             as_value: false,
             made: false,
             mixed: false,
+            only: None,
         };
         let fits = match fits {
             Some(None) => Some(self.mixed_base(module, c.name)),
@@ -1518,6 +1520,7 @@ impl Gen {
             as_value: false,
             made: false,
             mixed: true,
+            only: None,
         });
         self.mixed.insert(at, i);
         Some(i)
