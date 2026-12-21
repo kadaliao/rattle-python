@@ -1487,6 +1487,10 @@ fn getitem_slow(v: &V, key: &V) -> R<V> {
             }
             match plain(v) {
                 V::Inst(_) | V::Obj(_) => Err(type_error(&format!("'{}' object is not subscriptable", type_name(v)))),
+                V::Bytes(_) | V::ByteArray(_) if class_of(v).is_builtin(k::MEMORYVIEW) => match v {
+                    V::Inst(i) => view_item(i, key),
+                    _ => Ok(V::None),
+                },
                 V::Dict(d) => match d.find(key)? {
                     Some(x) => Ok(x),
                     None => match call_special(v, n::__missing__, &[key.clone()])? {
@@ -1509,7 +1513,9 @@ fn getitem_slow(v: &V, key: &V) -> R<V> {
             if c.id() == k::UNION {
                 return make_union(key);
             }
-            if !c.is_program() && matches!(c.id(), k::LIST | k::TUPLE | k::DICT | k::SET | k::FROZENSET | k::TYPE | k::DEQUE | k::DEFAULTDICT
+            // A class of the program inherits this from a builtin one.
+            let id = if c.is_program() { c.layout() } else { c.id() };
+            if (id == k::TYPE && !c.is_program()) || matches!(id, k::LIST | k::TUPLE | k::DICT | k::SET | k::FROZENSET | k::DEQUE | k::DEFAULTDICT
                 | k::ORDERED_DICT | k::GENERATOR | k::COROUTINE | k::ASYNC_GENERATOR | k::MEMORYVIEW | k::SLICE | k::BASE_EXCEPTION_GROUP) {
                 return Ok(generic_alias(v, key));
             }
@@ -1558,6 +1564,7 @@ fn byte_of(v: &V) -> R<u8> {
 
 fn setitem_slow(v: &V, key: &V, x: &V) -> R<()> {
     match v {
+        V::Inst(i) if i.class().is_builtin(k::MEMORYVIEW) => set_view_item(i, key, x),
         V::List(l) => match key {
             V::Slice(s) => {
                 let (a, b, step) = slice_parts(s)?;
@@ -1926,6 +1933,14 @@ pub fn repr_v(v: &V, out: &mut String) -> R<()> {
                     },
                 };
             }
+            if class_of(v).is_builtin(k::MEMORYVIEW) {
+                out.push_str(&format!("<memory at 0x{:x}>", id(v)));
+                return Ok(());
+            }
+            if class_of(v).is_builtin(k::MODULE) {
+                out.push_str(&format!("<module {}>", repr(&getattr(v, n::__name__)?)?.as_str()));
+                return Ok(());
+            }
             repr_plain(v, out)?;
         }
         V::Iter(it) => it.repr(out)?,
@@ -2018,6 +2033,16 @@ pub fn show_plain(v: &V, out: &mut String) -> R<()> {
                 }
             }
         }
+        if class.is_builtin(k::SYNTAX_ERROR) {
+            if let V::Inst(i) = v {
+                if let (Some(V::Str(file)), Some(V::Int(line))) = (i.get(n::filename), i.get(intern("lineno"))) {
+                    show_v(&i.get(intern("msg")).unwrap_or(V::None), out)?;
+                    let name = file.as_str().rsplit('/').next().unwrap_or("");
+                    out.push_str(&format!(" ({}, line {})", name, line));
+                    return Ok(());
+                }
+            }
+        }
         let decoding = class.is_builtin(k::UNICODE_DECODE_ERROR);
         if decoding || class.is_builtin(k::UNICODE_ENCODE_ERROR) {
             if let V::Inst(i) = v {
@@ -2038,7 +2063,8 @@ pub fn show_plain(v: &V, out: &mut String) -> R<()> {
         }
         return Ok(());
     }
-    if has_special(v, n::__repr__) {
+    let is_text = matches!(plain(v), V::Str(_));
+    if !is_text && has_special(v, n::__repr__) {
         return repr_v(v, out);
     }
     match plain(v) {

@@ -433,6 +433,7 @@ impl Gen {
             sets: 0,
             looped: false,
             first_set: 0,
+            firm: false,
             first_use: usize::MAX,
             def: None,
             class: None,
@@ -661,7 +662,9 @@ impl Gen {
             self.vars[v].sets += 1;
         }
         let looped = self.scan.loops > 0;
+        let firm = !elsewhere && self.scan.depth <= 1;
         let var = &mut self.vars[v];
+        var.firm = var.firm || firm;
         var.sets += 1;
         if var.sets == 1 {
             var.first_set = position;
@@ -696,6 +699,13 @@ impl Gen {
             }
             Ex::Star(x) => self.scan_target(x)?,
             _ => {
+                if let Ex::Index(on, i) = &t.k {
+                    // A module that puts another object in its place
+                    if is_name(i, "__name__") && matches!(dotted(on), Some(p) if p.as_str() == "sys.modules") {
+                        let m = self.units[self.scan.unit].module;
+                        self.modules[m].replaced = true;
+                    }
+                }
                 if let Ex::Attr(on, attr) = &t.k {
                     if let Ex::Name(n) = &on.k {
                         self.late_class_var(*n, *attr);
@@ -716,6 +726,13 @@ impl Gen {
                 if crate::modules::is_module_path(s) && !self.modules[self.units[self.scan.unit].module].library && !self.late_names.contains(s) {
                     self.late_names.push(s.to_string());
                 }
+                if s.contains("import") && !self.modules[self.units[self.scan.unit].module].library {
+                    for name in crate::modules::imports_in(s) {
+                        if !self.text_names.contains(&name) {
+                            self.text_names.push(name);
+                        }
+                    }
+                }
             }
             Ex::Imag(_) => self.any_complex = true,
             Ex::Name(n) => {
@@ -730,6 +747,9 @@ impl Gen {
                     }
                 }
                 self.use_name(*n);
+                if !self.runs_text && crate::calls::runs_text(&n.text()) && self.lookup(*n).is_none() {
+                    self.runs_text = true;
+                }
             }
             Ex::Lambda(def) => {
                 for x in children(e) {
@@ -739,6 +759,20 @@ impl Gen {
             }
             Ex::Call(f, args) => {
                 self.scan_expr(f)?;
+                if let Ex::Name(n) = &f.k {
+                    let u = self.scan.unit;
+                    let looks = match n.text().as_str() {
+                        "exec" | "eval" | "locals" => true,
+                        "vars" | "dir" => args.is_empty(),
+                        _ => false,
+                    };
+                    if looks && self.units[u].kind != UnitKind::Module && self.lookup(*n).is_none() {
+                        let all: Vec<usize> = self.units[u].names.values().copied().collect();
+                        for v in all {
+                            self.use_var(v);
+                        }
+                    }
+                }
                 if let Some((path, _)) = Gen::plain_import(f, args) {
                     for p in crate::modules::prefixes(&path) {
                         self.load_imported(&p)?;
@@ -1026,6 +1060,7 @@ impl Gen {
 
     fn scan_stmt(&mut self, s: &Stmt) -> C<()> {
         match &s.k {
+            St::Expr(e) if matches!(e.k, Ex::Str(_)) => {}
             St::Expr(e) => self.scan_expr(e)?,
             St::Assign(targets, v) => {
                 self.scan_expr(v)?;
@@ -1276,9 +1311,21 @@ impl Gen {
         Ok(())
     }
 
+    // Whether a name of a package is only that of a part which it imported something from
+    pub fn is_unset_part(&self, unit: usize, n: Sym) -> bool {
+        let u = &self.units[unit];
+        u.kind == UnitKind::Module && self.modules[u.module].parts.iter().any(|(p, _)| *p == n) && match u.names.get(&n) {
+            Some(v) => self.vars[*v].sets == 0,
+            None => true,
+        }
+    }
+
     fn scan_del(&mut self, t: &Expr) -> C<()> {
         match &t.k {
             Ex::Name(n) => {
+                if self.is_unset_part(self.scan.unit, *n) {
+                    return Ok(());
+                }
                 self.use_name(*n);
                 self.bind_name(*n);
                 if let Some(v) = self.lookup(*n) {

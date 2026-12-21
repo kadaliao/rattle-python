@@ -617,6 +617,10 @@ pub fn b_exit(args: &[V], _kw: &[Kw]) -> R<V> {
     Err(raise_value(&new_exception(&builtin_class(k::SYSTEM_EXIT), args)))
 }
 
+pub fn b_breakpoint(_args: &[V], _kw: &[Kw]) -> R<V> {
+    Err(raise(k::RUNTIME_ERROR, "a compiled program has no debugger for breakpoint()"))
+}
+
 type Plain = fn(&[V], &[Kw]) -> R<V>;
 
 pub const FUNCTIONS: &[(&str, Plain)] = &[
@@ -627,7 +631,7 @@ pub const FUNCTIONS: &[(&str, Plain)] = &[
     ("iter", b_iter), ("next", b_next), ("getattr", b_getattr), ("hasattr", b_hasattr), ("setattr", b_setattr),
     ("delattr", b_delattr), ("callable", b_callable), ("aiter", b_aiter), ("anext", b_anext), ("id", b_id), ("hash", b_hash), ("ord", b_ord), ("chr", b_chr),
     ("hex", b_hex), ("oct", b_oct), ("bin", b_bin), ("format", b_format), ("dir", b_dir), ("vars", b_vars),
-    ("input", b_input), ("open", b_open), ("exit", b_exit), ("__import__", b___import__),
+    ("input", b_input), ("open", b_open), ("exit", b_exit), ("breakpoint", b_breakpoint), ("__import__", b___import__),
 ];
 
 // A builtin by its name, as a value
@@ -909,11 +913,7 @@ pub fn construct_builtin(id: u32, args: &[V], kw: &[Kw]) -> R<V> {
             update_dict(&d, if args.is_empty() { args } else { &args[1..] }, kw)?;
             V::Dict(d)
         }
-        // The bytes themselves: slices of it copy.
-        k::MEMORYVIEW => match plain(arg("memoryview", args, 0)?) {
-            v @ (V::Bytes(_) | V::ByteArray(_)) => v,
-            v => return Err(type_error(&format!("memoryview: a bytes-like object is required, not '{}'", type_name(&v)))),
-        },
+        k::MEMORYVIEW => view(arg("memoryview", args, 0)?)?,
         k::ORDERED_DICT => {
             let d = Dict::new();
             d.set_ordered();

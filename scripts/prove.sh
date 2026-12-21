@@ -2,13 +2,15 @@
 # usage: scripts/prove.sh RATTLE_DIR OUT_DIR [PHASE...]
 #
 # Compiles the Python compiler and the runtime of compiled programs with Rattle,
-# and proves both. It leaves the verified compiler in OUT_DIR/python, and what
-# scripts/compile.sh needs in OUT_DIR.
+# with the crate that runs strings of Python code (script/), and proves all three.
+# It leaves the verified compiler in OUT_DIR/python, and what scripts/compile.sh
+# needs in OUT_DIR.
 #
 # RATTLE_DIR is the rattle/ folder of a Rattle checkout at commit 3237c149, with
 # the compiler built in build/rattle. The script first copies src/ to
-# RATTLE_DIR/examples/python/src and runtime/src/ to
-# RATTLE_DIR/examples/python-runtime/src, because the executable records the
+# RATTLE_DIR/examples/python/src, runtime/src/ to
+# RATTLE_DIR/examples/python-runtime/src and script/src/ to
+# RATTLE_DIR/examples/python-script/src, because the executable records the
 # paths of its sources for panic messages, and these paths give the same bytes as
 # the release.
 #
@@ -30,13 +32,15 @@ compiler=$R/build/rattle
 # The folder of the crate in RATTLE_DIR, and the name of its theorem. scripts/compile.sh and
 # demo/catch-a-bug.sh change them.
 crate_dir=${CRATE_DIR:-examples/python} theorem_name=${THEOREM_NAME:-python}
-runtime_dir=${RUNTIME_DIR:-examples/python-runtime}
+runtime_dir=${RUNTIME_DIR:-examples/python-runtime} script_dir=examples/python-script
 THREADS=${THREADS:-$(nproc)} OPT_LEVEL=${OPT_LEVEL--O3}
 export LC_ALL=C GLIBC_TUNABLES=glibc.malloc.top_pad=67108864:glibc.malloc.hugetlb=1:glibc.malloc.tcache_count=1000
 cd "$R"
 if [ -z "${CRATE_DIR:-}" ]; then
-  rm -rf examples/python/src "$runtime_dir/src"; mkdir -p examples/python "$runtime_dir"
+  rm -rf examples/python/src "$runtime_dir/src" "$script_dir/src"; mkdir -p examples/python "$runtime_dir" "$script_dir"
   cp -R "$repo/src" examples/python/src; cp -R "$repo/runtime/src" "$runtime_dir/src"
+  # Links to files of src/ become copies.
+  cp -RL "$repo/script/src" "$script_dir/src"
 fi
 mkdir -p "$out"
 say() { echo "== $(date +%T) $*"; }
@@ -44,18 +48,22 @@ say() { echo "== $(date +%T) $*"; }
 quiet() { grep -v OrbStack "$1" | head -"${LINES_MAX:-60}" | cut -c1-400; }
 
 LIBS="core os access global alloc heap std rt"
+# SCRIPT=1 says that the program in CRATE_DIR uses script/. The compiler doesn't.
+used=$LIBS script=
+if [ -n "${SCRIPT:-}" ]; then script=" script" used="$LIBS script"; fi
 declare -A DEPS=([core]="" [os]="core" [access]="core os" [global]="core" [alloc]="core global" [heap]="core access os"
-  [std]="core access alloc global heap os" [rt]="core std" [python]="core std rt")
+  [std]="core access alloc global heap os" [rt]="core std" [script]="core std rt" [python]="core std rt$script")
 # Every library crate below each crate
 declare -A BELOW=([core]="" [os]="core" [access]="core os" [global]="core" [alloc]="core global" [heap]="core os access"
-  [std]="core os access global alloc heap" [rt]="core os access global alloc heap std" [python]="core os access global alloc heap std rt")
-declare -A DEPTH=([core]=2 [os]=1 [access]=0 [global]="" [alloc]=6 [heap]=4 [std]=9 [rt]="" [python]="")
-declare -A CONST=([rt]=1 [python]=1 [alloc]=1 [heap]=1 [std]=1)
+  [std]="core os access global alloc heap" [rt]="core os access global alloc heap std" [script]="core os access global alloc heap std rt"
+  [python]="core os access global alloc heap std rt$script")
+declare -A DEPTH=([core]=2 [os]=1 [access]=0 [global]="" [alloc]=6 [heap]=4 [std]=9 [rt]="" [script]="" [python]="")
+declare -A CONST=([rt]=1 [script]=1 [python]=1 [alloc]=1 [heap]=1 [std]=1)
 declare -A UNPROVED=([core]="any-outline-unproved mem-unproved object-unproved slice-disjoint-unproved"
   [alloc]="alloc-unproved object-unproved vec-unproved"
   [std]="error-unproved object-unproved rc-object-counts-unproved string-unproved sync-arc-object-counts-unproved")
-folder() { if [ "$1" = python ]; then echo "$crate_dir"; elif [ "$1" = rt ]; then echo "$runtime_dir"; else echo "library/$1"; fi; }
-root() { if [ "$1" = python ]; then echo "$crate_dir/src/main.rs"; elif [ "$1" = rt ]; then echo "$runtime_dir/src/lib.rs"; else echo "library/$1/src/lib.rt"; fi; }
+folder() { case $1 in python) echo "$crate_dir" ;; rt) echo "$runtime_dir" ;; script) echo "$script_dir" ;; *) echo "library/$1" ;; esac; }
+root() { case $1 in python) echo "$crate_dir/src/main.rs" ;; rt | script) echo "$(folder "$1")/src/lib.rs" ;; *) echo "library/$1/src/lib.rt" ;; esac; }
 each() { local option=$1 ext=$2 c; shift 2; for c; do echo "$option" "$out/$c.$ext"; done; }
 
 # The logic libraries, as folder and name, each after those it uses
@@ -132,23 +140,23 @@ for phase; do
       fi ;;
     logic) run checked_logic logic checked_logic logic
       THREADS=1 run checked_linux_logic logic checked_linux_logic linux ;;
-    interfaces) for c in $LIBS python; do
+    interfaces) for c in $LIBS script python; do
         plain "$c.rti" interface "$c" $(each --interface rti ${DEPS[$c]}) $(each --codegen-interface rtc ${DEPS[$c]}) \
           --codegen-output "$out/$c.rtc" "$(root "$c")"
       done; echo "   $(ls "$out"/*.rti | wc -l) interfaces" ;;
-    contracts) for c in $LIBS; do
+    contracts) for c in $LIBS script; do
         run "$c.contracts" contracts "$c" logic --library-crates "$(echo ${BELOW[$c]} "$c" | tr ' ' ,)" \
           --checked-logic "$out/checked_logic" $(depth "$c") $(source_options "$c") $(each --contracts contracts ${BELOW[$c]}) \
           $(specs "$c") --untracked "$(root "$c")"
       done ;;
     python) theorem python ;;
-    library) for c in $LIBS; do theorem "$c"; done ;;
-    bodies) for c in $LIBS python; do
+    library) for c in $LIBS script; do theorem "$c"; done ;;
+    bodies) for c in $LIBS script python; do
         plain "$c.rtb" bodies "$c" $(each --interface rti ${DEPS[$c]}) $(each --codegen-interface rtc ${DEPS[$c]}) \
           --export-output "$out/$c.rtg" "$(root "$c")"
       done; echo "   $(ls "$out"/*.rtb | wc -l) bodies" ;;
     verdict) run python.verdict verdict python linux $OPT_LEVEL ${WHOLE_PROGRAM:+--whole-program} --checked-logic "$out/checked_linux_logic" \
-        $(each --bodies rtb $LIBS python) $(each "" theorem $LIBS python)
+        $(each --bodies rtb $used python) $(each "" theorem $used python)
       install -m 755 "$out/python.verdict" "$out/python"
       echo "   $out/python"; echo "   sha256 $(sha256sum "$out/python" | cut -d' ' -f1)" ;;
     *) echo "no phase called $phase" >&2; exit 2 ;;

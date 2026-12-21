@@ -29,7 +29,7 @@ pub fn plain_args(pos: Vec<Val>) -> Args {
 const FUNCTIONS: &[&str] = &[
     "print", "len", "repr", "ascii", "isinstance", "issubclass", "min", "max", "sum", "any", "all", "sorted", "abs", "round", "pow",
     "divmod", "enumerate", "zip", "map", "filter", "reversed", "iter", "next", "getattr", "hasattr", "setattr", "delattr",
-    "callable", "aiter", "anext", "id", "hash", "ord", "chr", "hex", "oct", "bin", "format", "dir", "vars", "input", "open", "exit",
+    "callable", "aiter", "anext", "id", "hash", "ord", "chr", "hex", "oct", "bin", "format", "dir", "vars", "input", "open", "exit", "breakpoint",
     "__import__",
 ];
 
@@ -39,7 +39,12 @@ pub fn is_plain_builtin(name: &str) -> bool {
 }
 
 pub fn is_builtin(name: &str) -> bool {
-    FUNCTIONS.iter().any(|f| *f == name) || matches!(name, "quit" | "globals" | "locals" | "breakpoint")
+    FUNCTIONS.iter().any(|f| *f == name) || matches!(name, "quit" | "globals" | "locals" | "exec" | "eval" | "compile")
+}
+
+// Builtin functions that run Python which the program only has as text
+pub fn runs_text(name: &str) -> bool {
+    matches!(name, "exec" | "eval" | "compile")
 }
 
 impl Gen {
@@ -360,7 +365,7 @@ impl Gen {
         let mut shown = "nameless()".to_string();
         self.fun.errs.push(String::new());
         let made = match &f.k {
-            Ex::Name(n) if self.lookup(*n).is_none() => {
+            Ex::Name(n) if self.is_free(*n) => {
                 let text = n.text().to_string();
                 match (text.as_str(), builtin_class_id(&text)) {
                     ("list" | "set" | "dict" | "int" | "float" | "str" | "bool", Some(id)) => {
@@ -553,7 +558,7 @@ impl Gen {
             return self.import_value(&path, last);
         }
         match &f.k {
-            Ex::Name(n) if self.body_var(*n).is_none() && self.lookup(*n).is_none() => {
+            Ex::Name(n) if self.body_var(*n).is_none() && self.is_free(*n) => {
                 let text = n.text();
                 if is_builtin(&text) || builtin_class_id(&text).is_some() {
                     return self.builtin_call(e, &text, args);
@@ -575,7 +580,7 @@ impl Gen {
                     return Ok(quiet(format!("({{ {}V::None }})", code), Ty::Dyn));
                 }
                 if let Ex::Call(s, sargs) = &obj.k {
-                    if crate::scope::is_name(s, "super") && self.lookup(sym("super")).is_none() {
+                    if crate::scope::is_name(s, "super") && self.is_free(sym("super")) {
                         if let Some(out) = self.super_call(sargs, *name, args, direct)? {
                             return Ok(out);
                         }
@@ -675,7 +680,7 @@ impl Gen {
             return Ok(out);
         }
         let args = Args { direct, ..self.args(args)? };
-        let above = v.ty == Ty::Dyn && matches!(&obj.k, Ex::Call(f, _) if crate::scope::is_name(f, "super")) && self.lookup(sym("super")).is_none();
+        let above = v.ty == Ty::Dyn && matches!(&obj.k, Ex::Call(f, _) if crate::scope::is_name(f, "super")) && self.is_free(sym("super"));
         if args.lets.is_empty() {
             self.above = above;
             let out = self.method_val(v, name, &args);
@@ -904,7 +909,7 @@ impl Gen {
     fn key_function(&mut self, f: &Expr, item: &Ty) -> C<String> {
         let x = self.temp("x");
         let mut lets = String::new();
-        let is_len = crate::scope::is_name(f, "len") && self.lookup(sym("len")).is_none();
+        let is_len = crate::scope::is_name(f, "len") && self.is_free(sym("len"));
         // Any other function is worked out once.
         let made = if is_len || matches!(f.k, Ex::Lambda(_)) { None } else {
             let v = self.expr(f)?;
@@ -1831,7 +1836,7 @@ impl Gen {
                 let fits = match name {
                     "zip" => count == 2 || count == 3,
                     "map" if count == 2 => match &args[0].value.k {
-                        Ex::Name(n) => self.lookup(*n).is_none() && is_plain_builtin(&n.text()),
+                        Ex::Name(n) => self.is_free(*n) && is_plain_builtin(&n.text()),
                         _ => false,
                     },
                     "enumerate" => count <= 2,
@@ -1913,13 +1918,44 @@ impl Gen {
             "vars" | "dir" | "globals" | "locals" => {
                 self.note_any_attr();
                 if name == "dir" && args.is_empty() {
-                    let code = self.globals_dict()?;
+                    let code = self.locals_dict()?;
                     return Ok(own(self.q(&format!("sorted_names(&{})", code)), Ty::Dyn));
                 }
-                if name == "globals" || name == "locals" {
-                    let code = self.globals_dict()?;
+                if name == "globals" || name == "locals" || name == "vars" && args.is_empty() {
+                    let code = if name == "globals" { self.globals_dict()? } else { self.locals_dict()? };
                     return Ok(own(code, Ty::Dyn));
                 }
+            }
+            "exec" | "eval" => {
+                self.note_any_attr();
+                // Without a dict of its own, the text sees and sets the names around the call.
+                let given = args.iter().any(|a| !matches!(a.kind, ArgKind::Pos)) || args.len() > 1;
+                let own_names = matches!(args.get(1), Some(a) if a.kind == ArgKind::Pos && self.is_globals(&a.value));
+                let mut kept: Vec<(ArgKind, Val)> = Vec::new();
+                for (i, a) in args.iter().enumerate() {
+                    let v = if i == 1 && own_names { quiet("V::None".to_string(), Ty::Dyn) } else { self.expr(&a.value)? };
+                    kept.push((a.kind, v));
+                }
+                let mut all = plain_args(Vec::new());
+                all.odd = true;
+                all.items = kept;
+                let (list, kw) = self.dynamic_args(Vec::new(), &all)?;
+                let (globals, locals) = if !given || own_names {
+                    let module = self.open_module()?;
+                    let is_module = self.units[self.fun.unit].kind == UnitKind::Module;
+                    let locals = if is_module || own_names { module.clone() } else { self.locals_dict()? };
+                    (module, locals)
+                } else {
+                    ("V::None".to_string(), "V::None".to_string())
+                };
+                return Ok(own(self.q(&format!("script::run_here({}, {}, {}, &{}, &{})", list, kw, quote(name), globals, locals)), Ty::Dyn));
+            }
+            "compile" => {
+                self.note_any_attr();
+                let args = self.args(args)?;
+                let (list, kw) = self.dynamic_args(Vec::new(), &args)?;
+                let out = own(self.q(&format!("script::b_compile({}, {})", list, kw)), Ty::Dyn);
+                return Ok(self.wrapped(&args, out));
             }
             "delattr" => {
                 self.note_any_attr();

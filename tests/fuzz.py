@@ -708,9 +708,9 @@ class Flows:
 
 
 def program(seed):
-    if seed % 6 == 5:
+    if seed % 12 == 5:
         return Flows(seed).program()
-    if seed % 6 == 2:
+    if seed % 12 == 2:
         return Objects(seed).program()
     if seed % 3 == 2:
         return Mixed(seed).program()

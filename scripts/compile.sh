@@ -36,7 +36,9 @@ trap clean EXIT
 for f in "$proofs"/*; do
   case $(basename "$f") in python* | programs) ;; *) cp -al "$f" "$work/";; esac
 done
-if ! CRATE_DIR=$crate "$repo/scripts/prove.sh" "$rattle" "$work" interfaces python bodies verdict > "$work/prove.txt" 2>&1; then
+# Only a program that runs strings needs the crate for that.
+script=; ! grep -q script:: "$rattle/$crate/src/main.rs" || script=1
+if ! CRATE_DIR=$crate SCRIPT=$script "$repo/scripts/prove.sh" "$rattle" "$work" interfaces python bodies verdict > "$work/prove.txt" 2>&1; then
   cat "$work/prove.txt" >&2; exit 1
 fi
 install -m 755 "$work/python" "$target"

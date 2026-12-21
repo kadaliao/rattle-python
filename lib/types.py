@@ -38,11 +38,8 @@ class MemberDescriptorType:
 class GetSetDescriptorType:
     pass
 
-class TracebackType:
-    pass
-
-class FrameType:
-    pass
+TracebackType = type(Exception().__traceback__)
+FrameType = type(Exception().__traceback__.tb_frame)
 
 CodeType = type((lambda: None).__code__)
 

@@ -65,6 +65,8 @@ pub struct Var {
     pub sets: usize,
     pub looped: bool,
     pub first_set: usize,
+    // For a name of a module: whether a statement sets it that is not in another one, like `if` or `try`
+    pub firm: bool,
     pub first_use: usize,
     // The function or class that its only `def` or `class` gives it
     pub def: Option<usize>,
@@ -202,6 +204,8 @@ pub struct Module {
     pub hints: bool,
     // Whether the program sets names in the dict that globals() gives
     pub open: bool,
+    // Whether it puts another object in its place, in sys.modules
+    pub replaced: bool,
 }
 
 pub fn is_copy(t: &Ty) -> bool {

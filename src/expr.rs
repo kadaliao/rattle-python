@@ -158,12 +158,36 @@ impl Gen {
 
     // The variable of an open class body that a name means, and the number of the body
     pub fn body_var(&self, n: Sym) -> Option<(usize, String)> {
+        if let Some(v) = self.lookup(n) {
+            // A comprehension within the body has a variable with that name.
+            if self.vars[v].comp && !self.is_body_name(v) {
+                return None;
+            }
+        }
         match self.fun.body.last() {
             Some((c, key)) => match self.classes[*c].names.get(&n) {
                 Some(v) => Some((*v, key.clone())),
                 None => None,
             },
             None => None,
+        }
+    }
+
+    // Whether the variable has the name of a builtin, which stands for that until the module sets it
+    pub fn may_be_builtin(&self, v: usize) -> bool {
+        let var = &self.vars[v];
+        if var.firm || var.comp || self.units[var.unit].kind != UnitKind::Module {
+            return false;
+        }
+        let text = var.name.text();
+        crate::calls::is_builtin(&text) || builtin_class_id(&text).is_some()
+    }
+
+    // Whether the program gives the name no meaning of its own
+    pub fn is_free(&self, n: Sym) -> bool {
+        match self.lookup(n) {
+            Some(v) => self.vars[v].ty == Ty::Bot && self.may_be_builtin(v),
+            None => true,
         }
     }
 
@@ -180,7 +204,24 @@ impl Gen {
     fn outer_name(&mut self, n: Sym) -> C<Val> {
         if let Some(v) = self.lookup(n) {
             if !self.vars[v].comp || !self.is_body_name(v) {
-                return Ok(self.read_var(v));
+                if !self.may_be_builtin(v) {
+                    return Ok(self.read_var(v));
+                }
+                // The name of a builtin, which the module may have set or not
+                let other = self.builtin_name(&n.text())?;
+                self.want(v);
+                if self.vars[v].ty == Ty::Bot {
+                    return Ok(other);
+                }
+                self.flow_var(v, &Ty::Dyn);
+                if !self.vars[v].global {
+                    self.vars[v].global = true;
+                    self.change("a name of a builtin");
+                }
+                let g = self.g();
+                let field = format!("{}.{}", g, self.var_code(v));
+                let field = if self.is_static(v) { format!("{}.get()", field) } else { format!("&*{}.borrow()", field) };
+                return Ok(own(format!("(match {} {{ Some(v) => v.clone(), None => {} }})", field, other.code), Ty::Dyn));
             }
         }
         let text = n.text();
@@ -211,6 +252,10 @@ impl Gen {
                 quiet(format!("native(\"globals\", Rc::new(|_: &[V], _: &[Kw]| -> R<V> {{ let g: G = globals(); Ok({}) }}))", code), Ty::Dyn)
             }
             _ => {
+                if crate::calls::runs_text(&text) {
+                    self.note_any_attr();
+                    return Ok(quiet(format!("native({}, Rc::new(script::b_{}))", quote(&text), text), Ty::Dyn));
+                }
                 // An imported part of a package is a name in it.
                 if let Some((_, part)) = self.modules[module].parts.iter().find(|(p, _)| *p == n) {
                     return Ok(quiet("()".to_string(), Ty::Module(*part)));
@@ -229,6 +274,9 @@ impl Gen {
         if let Some(id) = builtin_class_id(text) {
             return Ok(quiet(format!("V::Class(builtin_class({}))", id), Ty::Dyn));
         }
+        if crate::calls::runs_text(text) {
+            return Ok(quiet(format!("native({}, Rc::new(script::b_{}))", quote(text), text), Ty::Dyn));
+        }
         if crate::calls::is_builtin(text) {
             let code = self.q(&format!("builtin({})", quote(text)));
             return Ok(quiet(code, Ty::Dyn));
@@ -238,7 +286,7 @@ impl Gen {
 
     // `globals()`
     pub fn is_globals(&self, e: &Expr) -> bool {
-        matches!(&e.k, Ex::Call(f, args) if args.is_empty() && crate::scope::is_name(f, "globals")) && self.lookup(sym("globals")).is_none()
+        matches!(&e.k, Ex::Call(f, args) if args.is_empty() && crate::scope::is_name(f, "globals")) && self.is_free(sym("globals"))
     }
 
     // The module at hand, whose names the program sets by name
@@ -640,7 +688,7 @@ impl Gen {
                 };
                 Some(is_none == (rest[0].0 == "is"))
             }
-            Ex::Call(f, args) if args.len() == 2 && crate::scope::is_name(f, "isinstance") && self.lookup(sym("isinstance")).is_none() => {
+            Ex::Call(f, args) if args.len() == 2 && crate::scope::is_name(f, "isinstance") && self.is_free(sym("isinstance")) => {
                 if !matches!(args[0].value.k, Ex::Name(_)) {
                     return Ok(None);
                 }
@@ -1003,7 +1051,7 @@ impl Gen {
             (Ty::None, Ty::Opt(_)) => return Ok(self.brief(&[b], format!("{}.is_none()", self.peek(b)))),
             (Ty::Dyn, Ty::None) => return Ok(self.q(&format!("eq({}, &V::None)", self.by_ref(a)))),
             (Ty::Str, Ty::Str) => {
-                let by = if b.how == How::Held { "" } else { "&" };
+                let by = if matches!(b.how, How::Held | How::Ref) { "" } else { "&" };
                 return Ok(self.brief(&[a, b], format!("{}.same({}{})", self.peek(a), by, self.peek(b))));
             }
             (Ty::Opt(x), t) if !matches!(t, Ty::Opt(_) | Ty::Dyn | Ty::Bot) => {
@@ -2296,6 +2344,8 @@ impl Gen {
         let first = self.boxed_steps(steps, &ty, &to)?;
         let p = self.units[u].params[0];
         self.flow_var(p, &Ty::Iter(s));
+        let kept = self.vars[p].ty.clone();
+        let first = if kept == Ty::Dyn { self.cast(first, &Ty::Iter(s), &kept)? } else { first };
         let given = self.given_args(u)?;
         let code = self.unit_call(u, given, vec![format!("&{}", first)]);
         Ok(self.finish_call(u, code))
@@ -2510,7 +2560,7 @@ impl Gen {
     pub fn builtin_args<'a>(&self, e: &'a Expr, name: &str) -> Option<&'a Vec<Arg>> {
         match &e.k {
             Ex::Call(f, args) => {
-                if crate::scope::is_name(f, name) && self.lookup(sym(name)).is_none() && args.iter().all(|a| a.kind == ArgKind::Pos) {
+                if crate::scope::is_name(f, name) && self.is_free(sym(name)) && args.iter().all(|a| a.kind == ArgKind::Pos) {
                     Some(args)
                 } else {
                     None
@@ -2524,7 +2574,7 @@ impl Gen {
     fn plain_function(&mut self, e: &Expr) -> C<Option<Applied>> {
         if let Ex::Name(n) = &e.k {
             let text = n.text();
-            if self.lookup(*n).is_none() && crate::calls::is_plain_builtin(&text) {
+            if self.is_free(*n) && crate::calls::is_plain_builtin(&text) {
                 return Ok(Some(Applied::Builtin(text.to_string())));
             }
         }
@@ -2555,7 +2605,7 @@ impl Gen {
             }
         }
         if let Ex::Call(f, args) = &e.k {
-            if crate::scope::is_name(f, "enumerate") && self.lookup(sym("enumerate")).is_none() && (args.len() == 1 || args.len() == 2)
+            if crate::scope::is_name(f, "enumerate") && self.is_free(sym("enumerate")) && (args.len() == 1 || args.len() == 2)
                 && args[0].kind == ArgKind::Pos && args.iter().all(|a| !matches!(a.kind, ArgKind::Star | ArgKind::DStar))
             {
                 let (steps, ty) = self.steps(&args[0].value, keep)?;

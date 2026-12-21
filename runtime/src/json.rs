@@ -344,8 +344,7 @@ impl<'a> Reader<'a> {
         Ok(made)
     }
 
-    // The character of the \uXXXX at a place, and the place after it. Text can't have half of a
-    // surrogate pair.
+    // The character of the \uXXXX at a place, and the place after it
     fn unicode(&self, at: usize) -> R<(char, usize)> {
         let code = match hex4(self.bytes, at + 2) {
             Some(code) => code,
@@ -365,7 +364,7 @@ impl<'a> Reader<'a> {
                 None => return self.fail("Invalid \\uXXXX escape", at + 7),
             }
         }
-        self.fail("Unsupported lone surrogate in \\uXXXX escape", at + 1)
+        Ok((char_of(code), at + 6))
     }
 
     fn digits(&self, from: usize) -> usize {
@@ -655,8 +654,8 @@ fn push_escaped(out: &mut Vec<u8>, s: &str, ascii: bool) {
             '\u{8}' => out.extend_from_slice(b"\\b"),
             '\u{c}' => out.extend_from_slice(b"\\f"),
             _ => {
-                if code < 0x10000 {
-                    push_unicode(out, code);
+                if code < 0x10000 || is_half(c) {
+                    push_unicode(out, code_of(c));
                 } else {
                     push_unicode(out, 0xd800 + ((code - 0x10000) >> 10));
                     push_unicode(out, 0xdc00 + ((code - 0x10000) & 0x3ff));

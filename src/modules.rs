@@ -13,6 +13,7 @@ use std::rc::Rc;
 // Results: f, i, s, b as above, n nothing and v a value. A capital says that the function can't fail.
 // The parameters `C` say that it is a class of the runtime, and the function is then its number.
 pub const NATIVES: &[(&str, &str, &str, &str)] = &[
+    ("syntax_tree", "script::syntax_tree", "vvv", "v"),
     ("decimal_part", "decimal_part", "s", "v"),
     ("decimal_getcontext", "decimal_getcontext", "", "V"),
     ("decimal_setcontext", "decimal_setcontext", "v", "n"),
@@ -188,20 +189,40 @@ pub const NATIVES: &[(&str, &str, &str, &str)] = &[
     ("base64_decode", "base64_decode", "vvb", "v"),
     ("base32_encode", "base32_encode", "vb", "v"),
     ("base32_decode", "base32_decode", "vbb", "v"),
+    ("net_look_up", "net_look_up", "si", "v"),
+    ("net_listen", "net_listen", "si", "i"),
+    ("net_connect", "net_connect", "sif", "i"),
+    ("net_accept", "net_accept", "if", "v"),
+    ("net_address", "net_address", "ib", "v"),
+    ("net_ready", "net_ready", "if", "b"),
+    ("net_read", "net_read", "ii", "v"),
+    ("net_write", "net_write", "iv", "i"),
+    ("net_set_timeout", "net_set_timeout", "if", "n"),
+    ("net_no_delay", "net_no_delay", "ib", "n"),
+    ("net_shut_down", "net_shut_down", "ii", "n"),
+    ("net_close", "net_close", "i", "N"),
 ];
 
 // The modules of the standard library in a folder: lib/a.b.py and lib/cpython/a.b.py have the module a.b
 pub fn library_names(dir: &str) -> Vec<String> {
     let mut out = Vec::new();
     for folder in [dir.to_string(), format!("{}/cpython", dir)] {
-        if let Ok(files) = fs::read_dir(folder.as_str()) {
-            for file in files {
-                if let Ok(file) = file {
-                    if let Some(name) = file.file_name().to_str() {
-                        if let Some(name) = name.strip_suffix(".py") {
-                            out.push(name.to_string());
-                        }
-                    }
+        for file in files_in(&folder) {
+            if let Some(name) = file.strip_suffix(".py") {
+                out.push(name.to_string());
+            }
+        }
+    }
+    out
+}
+
+fn files_in(dir: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Ok(files) = fs::read_dir(dir) {
+        for file in files {
+            if let Ok(file) = file {
+                if let Some(name) = file.file_name().to_str() {
+                    out.push(name.to_string());
                 }
             }
         }
@@ -289,6 +310,11 @@ impl Gen {
                     return Some((src, file, package, false));
                 }
             }
+            // A folder without `__init__.py` is a package too.
+            let folder = format!("{}/{}", dir, path);
+            if files_in(&folder).iter().any(|f| f.ends_with(".py")) {
+                return Some((String::new(), format!("{}/__init__.py", folder), true, false));
+            }
         }
         if self.search.len() < 2 { self.find_library(name) } else { None }
     }
@@ -301,9 +327,29 @@ impl Gen {
             Ok(src) => src,
             Err(_) => fs::read_to_string(format!("{}/cpython/{}.py", self.library, name)).ok()?,
         };
+        let src = if name == "importlib.metadata" {
+            let known: Vec<String> = self.packages().iter().map(|(package, version)| format!("{}: {}", quote(package), quote(version))).collect();
+            src.replace("_versions = {}", &format!("_versions = {{{}}}", known.join(", ")))
+        } else {
+            src
+        };
         let below = format!("{}.", name);
         let package = self.library_names.iter().any(|n| n.starts_with(below.as_str()));
         Some((src, format!("<{}>", name), package, true))
+    }
+
+    // The packages that are installed beside the modules, with their versions: the folders `name-version.dist-info`
+    fn packages(&self) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        for dir in self.search.iter() {
+            for file in files_in(dir) {
+                if let Some((name, version)) = file.strip_suffix(".dist-info").and_then(|n| n.split_once('-')) {
+                    out.push((name.to_lowercase().replace(['_', '.'], "-"), version.to_string()));
+                }
+            }
+        }
+        out.sort();
+        out
     }
 
     // Loads a module, and those around it, unless the program has it already.
@@ -382,6 +428,7 @@ impl Gen {
             library,
             as_value: false,
             open: false,
+            replaced: false,
             // `from __future__ import annotations` keeps them as text.
             hints: !library && !body.iter().any(|s| matches!(&s.k, St::From(0, path, names)
                 if path.as_str() == "__future__" && names.iter().any(|(n, _)| n.is("annotations")))) && ["singledispatch", "__annotations__", "get_type_hints", "inspect"].iter().any(|t| src.contains(*t)),
@@ -537,7 +584,12 @@ impl Gen {
                 for (n, _) in names.iter() {
                     let unit = self.modules[m].unit;
                     match self.units[unit].names.get(n).copied() {
-                        Some(v) => self.vars[v].global = true,
+                        Some(v) => {
+                            self.vars[v].global = true;
+                            if m == here {
+                                self.load(&format!("{}.{}", full, n.text()))?;
+                            }
+                        }
                         None if self.builtin_member(m, *n) => {}
                         None => {
                             self.load_imported(&format!("{}.{}", full, n.text()))?;
@@ -641,12 +693,17 @@ impl Gen {
                 continue;
             }
             let unit = self.modules[m].unit;
+            // `from . import part` in the package itself means its part.
+            let is_part = m == here && self.modules[m].parts.iter().any(|(p, _)| p == n);
             let val = match self.units[unit].names.get(n).copied() {
-                Some(v) => {
+                Some(v) if !is_part => {
                     self.vars[v].global = true;
+                    if let Ty::Module(sub) = self.vars[v].ty {
+                        self.start_module(sub);
+                    }
                     self.read_var(v)
                 }
-                None => {
+                _ => {
                     let part = self.modules[m].parts.iter().find(|(p, _)| p == n).map(|(_, m)| *m);
                     match part {
                         Some(sub) => {
@@ -661,7 +718,7 @@ impl Gen {
                             }, v, false)?;
                             continue;
                         }
-                        None if self.units[unit].names.contains_key(&sym("__getattr__")) => {
+                        None if self.modules[m].replaced || self.units[unit].names.contains_key(&sym("__getattr__")) => {
                             self.note_get(*n);
                             self.note_get(sym("__getattr__"));
                             let object = self.module_value(m)?;
@@ -728,7 +785,7 @@ impl Gen {
             }
             _ => {
                 if self.any_set || self.module_sets.contains(&name) || self.modules[m].parts.iter().any(|(p, _)| *p == name) || self.dyn_sets.iter().any(|(n, _)| *n == name)
-                    || self.units[unit].names.contains_key(&sym("__getattr__"))
+                    || self.modules[m].replaced || self.units[unit].names.contains_key(&sym("__getattr__"))
                 {
                     if !self.dyn_gets.contains(&name) {
                         self.dyn_gets.push(name);
@@ -755,7 +812,16 @@ impl Gen {
         }
         self.want(v);
         if is_single(&ty) {
-            if matches!(ty, Ty::Module(_) | Ty::Native(_)) {
+            if let Ty::Module(m) = ty {
+                // What `import` gave is in the dict of a module that hands it on.
+                let unit = self.vars[v].unit;
+                if !self.modules[self.units[unit].module].replaced || !self.modules[m].used {
+                    return Ok("None".to_string());
+                }
+                let code = self.module_value(m)?;
+                return Ok(format!("if g.started_{}.get() {{ Some({}) }} else {{ None }}", m, code));
+            }
+            if let Ty::Native(_) = ty {
                 return Ok("None".to_string());
             }
             // A function or a class that isn't made yet has no value.
@@ -887,6 +953,21 @@ impl Gen {
                 None => return Err(format!("rattle-python: there is no module '{}'", name)),
             }
         }
+        if self.runs_text {
+            // compile() of a syntax tree asks the library for its text.
+            found.extend(self.module_named("ast"));
+            // The text may import what the program has.
+            let mut i = 0;
+            while i < self.text_names.len() {
+                let name = self.text_names[i].clone();
+                i += 1;
+                if self.module_named(&name).is_some() || self.find_source(&name).is_some() {
+                    if let Some(m) = self.load(&name)? {
+                        found.push(m);
+                    }
+                }
+            }
+        }
         if self.late {
             let mut i = 0;
             // Loading one may bring more names.
@@ -908,6 +989,14 @@ impl Gen {
             let name = self.modules[m].name.as_str();
             if self.late_starts.iter().any(|s| name.starts_with(s.as_str())) {
                 found.push(m);
+            }
+        }
+        found.sort();
+        found.dedup();
+        // import_module("a.b") may ask for "a" as well, whose name looks like any other word.
+        for m in found.clone() {
+            for name in prefixes(&self.modules[m].name.clone()) {
+                found.extend(self.module_named(&name));
             }
         }
         found.sort();
@@ -941,7 +1030,7 @@ impl Gen {
     pub fn shown_module(&self, m: usize) -> String {
         let name = self.modules[m].name.as_str();
         match name {
-            "_pydatetime" | "_pydecimal" if self.modules[m].library => name[3..].to_string(),
+            "_pydatetime" | "_pydecimal" | "_ast" if self.modules[m].library => name.trim_start_matches("_py").trim_start_matches('_').to_string(),
             "_collections_abc" if self.modules[m].library => "collections.abc".to_string(),
             _ => name.to_string(),
         }
@@ -962,6 +1051,34 @@ impl Gen {
         self.names_of(m)
     }
 
+    // `locals()`: a dict that doesn't change along with the variables
+    pub fn locals_dict(&mut self) -> C<String> {
+        let u = self.fun.unit;
+        if self.units[u].kind == UnitKind::Module {
+            return self.globals_dict();
+        }
+        let mut all: Vec<(Sym, usize)> = self.units[u].names.iter().map(|(n, v)| (*n, *v)).collect();
+        for v in self.units[u].captures.clone() {
+            let n = self.vars[v].name;
+            if !all.iter().any(|(m, _)| *m == n) {
+                all.push((n, v));
+            }
+        }
+        all.sort_by_key(|x| x.1);
+        let mut parts = Vec::new();
+        for (n, v) in all {
+            if n.text().contains(|c: char| !c.is_alphanumeric() && c != '_') {
+                continue;
+            }
+            self.fun.errs.push(String::new());
+            let val = self.read_var(v);
+            let code = self.dynamic(&val);
+            self.fun.errs.pop();
+            parts.push(format!("({}, (|| -> R<V> {{ Ok({}) }})().ok())", quote(&n.text()), code?));
+        }
+        Ok(self.q(&format!("names_dict(vec![{}])", parts.join(", "))))
+    }
+
     // A module as a value
     pub fn module_value(&mut self, m: usize) -> C<String> {
         if !self.modules[m].as_value {
@@ -969,6 +1086,10 @@ impl Gen {
             self.change("a module as a value");
         }
         let g = self.g();
+        if self.modules[m].replaced {
+            let name = quote(&self.modules[m].name);
+            return Ok(self.q(&format!("module_now({}, value_of_{}({})?)", name, m, g)));
+        }
         Ok(self.q(&format!("value_of_{}({})", m, g)))
     }
 
@@ -979,8 +1100,11 @@ impl Gen {
             if self.modules[m].used && m != 0 {
                 let call = if self.units[unit].uses_g { "g" } else { "" };
                 let note = if self.modules[m].as_value { format!("note_module(&value_of_{}(g)?)?;\n", m) } else { String::new() };
+                let forget = if self.modules[m].as_value { format!("forget_module({});\n", quote(&self.modules[m].name)) } else { String::new() };
+                // The next import of a module that failed runs it again.
                 out.push_str(&format!(
-                    "fn start_{}(g: G) -> R<()> {{\ng.started_{}.set(true);\n{}f_{}({})?;\nOk(())\n}}\n\n", m, m, note, self.unit_name(unit), call));
+                    "fn start_{}(g: G) -> R<()> {{\ng.started_{}.set(true);\n{}let out = f_{}({});\nif out.is_err() {{\n{}g.started_{}.set(false);\n}}\nout.map(|_| ())\n}}\n\n",
+                    m, m, note, self.unit_name(unit), call, forget, m));
             }
             if !self.modules[m].as_value {
                 continue;
@@ -1170,6 +1294,26 @@ pub fn empty_def(name: Sym, body: Vec<Stmt>) -> Def {
 }
 
 // Whether a text looks like the name of a module in a package
+// The modules that a text imports, if it is Python
+pub fn imports_in(s: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for line in s.split(['\n', ';']) {
+        let line = line.trim();
+        let rest = match (line.strip_prefix("from "), line.strip_prefix("import ")) {
+            (Some(rest), _) if rest.contains(" import") => rest.split(' ').next().unwrap_or(""),
+            (_, Some(rest)) => rest,
+            _ => continue,
+        };
+        for part in rest.split(',') {
+            let name = part.trim().split(' ').next().unwrap_or("");
+            if is_module_path(name) || is_module_path(&format!("{}.a", name)) {
+                out.push(name.to_string());
+            }
+        }
+    }
+    out
+}
+
 pub fn is_module_path(s: &str) -> bool {
     s.contains('.') && s.len() < 200 && s.split('.').all(|p| {
         !p.is_empty() && !p.starts_with(|c: char| c.is_ascii_digit()) && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')

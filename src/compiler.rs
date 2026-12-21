@@ -203,6 +203,9 @@ pub struct Gen {
     // Whether the program imports modules by names that it makes while it runs, how such names begin, the names of
     // modules that it has as text or that the user asked for, and the modules that may be started by name
     pub late: bool,
+    // Whether the program runs Python that it only has as text, and the modules that its texts import
+    pub runs_text: bool,
+    pub text_names: Vec<String>,
     pub late_starts: Vec<String>,
     pub late_names: Vec<String>,
     pub late_modules: Vec<usize>,
@@ -387,6 +390,8 @@ impl Gen {
             late: false,
             late_starts: Vec::new(),
             late_names: Vec::new(),
+            runs_text: false,
+            text_names: Vec::new(),
             late_modules: Vec::new(),
         }
     }
@@ -1037,6 +1042,15 @@ impl Gen {
                 let t = self.temp("x");
                 let inner = self.cast(t.clone(), x, &Ty::Dyn)?;
                 format!("(match {} {{ Some({}) => {}, None => V::None }})", code, t, inner)
+            }
+            (Ty::Iter(k), Ty::Dyn) if self.has_dict(&self.slot(*k)) => {
+                let item = self.slot(*k);
+                self.escape(from);
+                let x = self.temp("x");
+                self.fun.errs.push(String::new());
+                let inner = self.cast(x.clone(), &item, &Ty::Dyn);
+                self.fun.errs.pop();
+                format!("iter_by({}, move |{}| Ok({}))", code, x, inner?)
             }
             (_, Ty::Dyn) => {
                 self.escape(from);

@@ -6,4 +6,8 @@ of Rattle (https://github.com/anthropics/rattle), Copyright 2026 Anthropic PBC, 
 That library contains code adapted from other projects. The release includes Rattle's license and notices, and
 the licenses of those projects, in THIRD_PARTY/.
 
+The modules in lib/cpython/ come from CPython 3.13 (https://github.com/python/cpython), with changes. They are
+Copyright 2001 Python Software Foundation, under the license in lib/cpython/LICENSE. scripts/library.py makes the
+changes. Compiled programs contain the modules that they import.
+
 This project is independent, and isn't made or endorsed by Anthropic.

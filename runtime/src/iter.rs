@@ -157,6 +157,44 @@ impl<T: Value> Source<V> for ToV<T> {
     }
 }
 
+// The same with code of the compiler that turns an item into a value, for items that hold dicts
+struct ToVBy<T, F>(Iter<T>, F);
+
+pub fn iter_by<T: Value, F: Fn(T) -> R<V> + 'static>(it: Iter<T>, change: F) -> V {
+    V::Iter(Iter(Rc::new(ToVBy(it, change))))
+}
+
+fn step_by<T, F: Fn(T) -> R<V>>(step: Option<T>, change: &F) -> R<Option<V>> {
+    match step {
+        Some(v) => Ok(Some(change(v)?)),
+        None => Ok(None),
+    }
+}
+
+impl<T: Value, F: Fn(T) -> R<V> + 'static> Source<V> for ToVBy<T, F> {
+    fn next(&self) -> R<Option<V>> {
+        step_by(self.0.0.next()?, &self.1)
+    }
+    fn send(&self, v: V) -> R<Option<V>> {
+        step_by(self.0.0.send(v)?, &self.1)
+    }
+    fn throw(&self, e: Exc) -> R<Option<V>> {
+        step_by(self.0.0.throw(e)?, &self.1)
+    }
+    fn close(&self) -> R<()> {
+        self.0.0.close()
+    }
+    fn result(&self) -> V {
+        self.0.0.result()
+    }
+    fn kind(&self) -> u32 {
+        self.0.0.kind()
+    }
+    fn address(&self) -> usize {
+        self.0.0.address()
+    }
+}
+
 pub struct FromV<T>(pub Iter<V>, pub std::marker::PhantomData<T>);
 
 impl<T: Value> Steps for FromV<T> {
@@ -1096,6 +1134,15 @@ pub fn unpack_star<T: Value>(items: Vec<T>, before: usize, after: usize) -> R<(V
     }
     let end = items.len() - after;
     Ok((items[..before].to_vec(), List::of(items[before..end].to_vec()), items[end..].to_vec()))
+}
+
+// A list with what a function makes of each item
+pub fn list_by<T: Value, U: Value>(items: List<T>, f: impl Fn(T) -> R<U>) -> R<List<U>> {
+    let mut out = Vec::with_capacity(items.len() as usize);
+    for x in items.items() {
+        out.push(f(x)?);
+    }
+    Ok(List::of(out))
 }
 
 // map(), filter(), zip() and enumerate() of dynamic values

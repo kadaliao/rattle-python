@@ -361,8 +361,10 @@ class Timer(Thread):
         self.finished.set()
 
 class local:
-    def __init__(self):
+    def __new__(cls, /, *args, **kwargs):
+        self = object.__new__(cls)
         object.__setattr__(self, "_by_thread", {})
+        return self
 
     def _values(self):
         return object.__getattribute__(self, "_by_thread").setdefault(_current._ident, {})

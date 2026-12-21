@@ -58,10 +58,20 @@ const ITER_NAMES: &[u32] = &[n::__iter__, n::__next__];
 const GENERATOR_NAMES: &[u32] = &[n::__iter__, n::__next__, n::send, n::throw, n::close];
 const COROUTINE_NAMES: &[u32] = &[n::send, n::throw, n::close, n::__await__];
 const ASYNC_NAMES: &[u32] = &[n::__aiter__, n::__anext__, n::asend, n::athrow, n::aclose];
+const MEMORY_NAMES: &[u32] = &[
+    n::__enter__, n::__exit__, n::__len__, n::__getitem__, n::__setitem__, n::__iter__, n::__contains__, n::tobytes, n::tolist, n::release,
+    n::toreadonly, n::cast, n::hex, n::count, n::index,
+];
+const CODE_NAMES: &[u32] = &[n::replace];
+// `_run` is what runs the code of a text.
+const CODE_PARTS: [&str; 14] = [
+    "co_name", "co_qualname", "co_nlocals", "co_varnames", "co_argcount", "co_posonlyargcount", "co_kwonlyargcount", "co_flags",
+    "co_filename", "co_firstlineno", "co_consts", "co_names", "co_freevars", "_run",
+];
 const EXCEPTION_NAMES: &[u32] = &[n::__new__, n::with_traceback, n::add_note, n::__setstate__];
 const FILE_NAMES: &[u32] = &[
     n::__iter__, n::__next__, n::__enter__, n::__exit__, n::read, n::readline, n::readlines, n::write, n::writelines,
-    n::flush, n::close, n::fileno, n::isatty, n::getvalue, n::tell, n::seek, n::truncate,
+    n::flush, n::close, n::fileno, n::isatty, n::getvalue, n::tell, n::seek, n::truncate, n::readable, n::writable, n::seekable, n::readinto,
 ];
 const PROPERTY_NAMES: &[u32] = &[n::getter, n::setter, n::deleter, n::__get__, n::__set__, n::__delete__];
 const TYPE_NAMES: &[u32] = &[n::__call__, n::__new__, n::__instancecheck__, n::__subclasscheck__, n::__prepare__, n::__or__, n::__ror__, n::__setattr__,
@@ -110,6 +120,8 @@ fn more_names(id: u32) -> [&'static [u32]; 2] {
         k::COROUTINE => [COROUTINE_NAMES, NONE_NAMES],
         k::ASYNC_GENERATOR => [ASYNC_NAMES, NONE_NAMES],
         k::BASE_EXCEPTION => [EXCEPTION_NAMES, NONE_NAMES],
+        k::CODE => [CODE_NAMES, NONE_NAMES],
+        k::MEMORYVIEW => [MEMORY_NAMES, NONE_NAMES],
         id if id >= k::IO_BASE && id <= k::BINARY_FILE => [FILE_NAMES, NONE_NAMES],
         k::PROPERTY => [PROPERTY_NAMES, NONE_NAMES],
         k::TYPE => [TYPE_NAMES, NONE_NAMES],
@@ -262,6 +274,23 @@ fn most_args(me: &V, name: u32) -> usize {
     }
 }
 
+// Methods that need the instance around the builtin object
+fn instance_method(i: &Rc<Instance>, name: u32, args: &[V]) -> R<Option<V>> {
+    if i.class().is_builtin(k::MEMORYVIEW) {
+        return view_method(i, name_text(name).as_str(), args);
+    }
+    let V::Property(p) = i.base() else { return Ok(None) };
+    // A copy has the class of the property.
+    let (get, set, del) = (p.get.clone(), p.set.clone(), p.del.clone());
+    let parts = match name {
+        n::getter => [at(args, 0)?.clone(), set, del],
+        n::setter => [get, at(args, 0)?.clone(), del],
+        n::deleter => [get, set, at(args, 0)?.clone()],
+        _ => return Ok(None),
+    };
+    Ok(Some(call(&V::Class(i.class()), &parts, &[])?))
+}
+
 pub fn builtin_method(id: u32, name: u32, all: &[V], kw: &[Kw]) -> R<Option<V>> {
     if is_static(id, name) {
         // The class may come first, or an object of it.
@@ -276,6 +305,11 @@ pub fn builtin_method(id: u32, name: u32, all: &[V], kw: &[Kw]) -> R<Option<V>> 
     if let V::Class(c) = &all[0] {
         if id == k::TYPE || (id == k::OBJECT && !matches!(name, n::__new__ | n::__init_subclass__)) {
             return type_method(c, name, all, kw);
+        }
+    }
+    if let (k::MEMORYVIEW | k::PROPERTY, V::Inst(i)) = (id, &all[0]) {
+        if let Some(out) = instance_method(i, name, &all[1..])? {
+            return Ok(Some(out));
         }
     }
     let me = plain(&all[0]);
@@ -408,8 +442,26 @@ pub fn builtin_method(id: u32, name: u32, all: &[V], kw: &[Kw]) -> R<Option<V>> 
                 _ => {}
             }
         }
+        V::Inst(i) if i.class().is_builtin(k::CODE) && name == n::replace => {
+            let out = Instance::new(&i.class(), V::None);
+            for name in CODE_PARTS.iter() {
+                if let Some(v) = i.get(intern(name)) {
+                    out.set(intern(name), v);
+                }
+            }
+            for (name, v) in kw.iter() {
+                out.set(intern_str(name), v.clone());
+            }
+            return Ok(Some(V::Inst(out)));
+        }
         V::Inst(i) if i.class().is_builtin(k::BASE_EXCEPTION) => match name {
-            n::with_traceback => return Ok(Some(me.clone())),
+            n::with_traceback => {
+                match at(args, 0)? {
+                    V::None => drop(i.take(n::__traceback__)),
+                    v => i.set(n::__traceback__, v.clone()),
+                }
+                return Ok(Some(me.clone()));
+            }
             n::add_note => {
                 if i.get(n::__notes__).is_none() {
                     i.set(n::__notes__, V::List(List::new()));

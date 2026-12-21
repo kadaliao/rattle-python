@@ -904,7 +904,7 @@ impl Str {
         let mut chars = self.as_str().chars();
         if let Some(c) = chars.next() {
             if chars.next().is_none() {
-                return Ok(c as i64);
+                return Ok(code_of(c) as i64);
             }
         }
         Err(type_error(&format!("ord() expected a character, but string of length {} found", self.len())))
@@ -982,10 +982,7 @@ pub fn chr(code: i64) -> R<Str> {
     if code < 0 || code > 0x10ffff {
         return Err(value_error("chr() arg not in range(0x110000)"));
     }
-    match char::from_u32(code as u32) {
-        Some(c) => Ok(Str::of_char(c)),
-        None => Err(value_error("chr() of a surrogate is not supported")),
-    }
+    Ok(Str::of_char(char_of(code as u32)))
 }
 
 impl fmt::Display for Str {
@@ -1007,8 +1004,36 @@ pub fn is_printable(c: char) -> bool {
         || (c >= 0x1bca0 && c <= 0x1bca3) || (c >= 0x1d173 && c <= 0x1d17a) || (c >= 0xe0001 && c <= 0xe007f) || c >= 0xf0000)
 }
 
-fn escaped(c: char) -> String {
+// Text holds halves of surrogate pairs, U+D800 to U+DFFF, as the last 2048 characters there are: Rust has no others for them.
+const HALVES: u32 = 0x10f800;
+
+pub fn code_of(c: char) -> u32 {
     let code = c as u32;
+    if code < HALVES { code } else { code - HALVES + 0xd800 }
+}
+
+// The character with a number that is less than 0x110000
+pub fn char_of(code: u32) -> char {
+    match char::from_u32(code) {
+        Some(c) => c,
+        None => match char::from_u32(code.wrapping_sub(0xd800).wrapping_add(HALVES)) {
+            Some(c) => c,
+            None => '\u{fffd}',
+        },
+    }
+}
+
+pub fn is_half(c: char) -> bool {
+    c as u32 >= HALVES
+}
+
+pub fn has_halves(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    bytes.contains(&0xf4) && text.chars().any(is_half)
+}
+
+pub fn escaped(c: char) -> String {
+    let code = code_of(c);
     if code < 0x100 {
         format!("\\x{:02x}", code)
     } else if code < 0x10000 {

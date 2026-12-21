@@ -1,0 +1,33 @@
+import socket
+s = socket.socket()
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("127.0.0.1", 0)); s.listen()
+host, port = s.getsockname()
+print(host, port > 0)
+c = socket.create_connection((host, port))
+a, addr = s.accept()
+print(addr[0], addr == c.getsockname())
+c.sendall(b"hello\nworld\nrest")
+c.shutdown(socket.SHUT_WR)
+f = a.makefile("rb")
+print(f.readline(), f.readline(3), f.read())
+w = a.makefile("wb"); w.write(b"answer"); w.flush()
+a.close(); f.close(); w.close()
+print(c.recv(100), c.recv(100)); c.close()
+s.settimeout(0.05)
+try: s.accept()
+except TimeoutError as e: print(repr(e), socket.timeout is TimeoutError)
+s.close()
+try: socket.create_connection((host, port))
+except ConnectionRefusedError as e: print(type(e).__name__, e.strerror)
+print(socket.inet_aton("1.2.3.4"), socket.inet_pton(socket.AF_INET6, "::1"), socket.inet_ntoa(b"\x7f\0\0\1"))
+import email.utils, email, http.client
+print(email.utils.parseaddr("Ann <ann@x.org>"), email.utils.formatdate(0, usegmt=True))
+m = email.message_from_string("From: a@b.c\nSubject: =?utf-8?q?h=C3=A9llo?=\nContent-Type: text/plain; charset=utf-8\n\nbody\n")
+print(m["subject"], m.get_content_type(), m.get_payload(), m.get_content_charset())
+from email.header import decode_header
+print(decode_header(m["subject"]))
+from email.message import EmailMessage
+e = EmailMessage(); e["Subject"] = "Hi"; e["To"] = "x@y.z"; e.set_content("Hello there\n"); print(e.as_string())
+from email.mime.text import MIMEText
+print(MIMEText("héllo", "plain", "utf-8").as_string())

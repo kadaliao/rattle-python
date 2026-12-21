@@ -191,6 +191,8 @@ enum Kind {
     Error,
     Disk,
     Memory,
+    // The text of another file, which takes and gives bytes
+    Over(V),
 }
 
 pub struct FileData {
@@ -251,7 +253,11 @@ fn make(kind: Kind, name: &str, mode: &str, bytes: Vec<u8>, how: (Option<Str>, O
     let plus = has('+');
     let encoding = match how.0 {
         Some(e) if !matches!(e.lower().as_str(), "utf-8" | "utf8" | "utf_8" | "locale") => Some(e),
-        _ => None,
+        // Such text isn't what the file has.
+        _ => match &how.1 {
+            Some(e) if matches!(e.as_str(), "surrogateescape" | "surrogatepass") => Some(Str::new("utf-8")),
+            _ => None,
+        },
     };
     File(Rc::new(FileData {
         kind,
@@ -323,20 +329,26 @@ pub fn memory(initial: &V, binary: bool) -> R<V> {
 
 // io.TextIOWrapper(): the text of a binary file
 pub fn text_view(file: &V, encoding: Option<&V>, kw: &[Kw]) -> R<V> {
-    let named = keyword(kw, "encoding");
+    let mut given = Vec::new();
+    for (name, at) in [("encoding", encoding), ("errors", None), ("newline", None)] {
+        let named = keyword(kw, name);
+        given.push(match (at, &named) {
+            (Some(V::None), _) | (None, None | Some(V::None)) => None,
+            (Some(e), _) | (None, Some(e)) => Some(str_of(e)?),
+        });
+    }
     match file {
-        V::File(f) => {
-            let encoding = match (encoding, &named) {
-                (Some(V::None), _) | (None, None | Some(V::None)) => None,
-                (Some(e), _) | (None, Some(e)) => Some(str_of(e)?),
-            };
-            if let (Kind::Memory, Some(_)) = (&f.0.kind, &encoding) {
-                let bytes = f.0.bytes.borrow().clone();
-                return Ok(V::File(make(Kind::Memory, "", "r+", bytes, (encoding, None, None))));
+        V::File(f) if !matches!(f.0.kind, Kind::Memory) => Ok(V::File(File(f.0.clone(), false))),
+        _ => {
+            for name in ["readable", "writable", "seekable"] {
+                if !hasattr(file, intern(name))? {
+                    return Err(no_attribute(&type_name(file), name));
+                }
             }
-            Ok(V::File(File(f.0.clone(), false)))
+            let newline = given.pop().unwrap_or(None);
+            let errors = given.pop().unwrap_or(None);
+            Ok(V::File(make(Kind::Over(file.clone()), "", "r+", Vec::new(), (given.pop().unwrap_or(None), errors, newline))))
         }
-        _ => Err(type_error(&format!("TextIOWrapper() needs a file, not {}", type_name(file)))),
     }
 }
 
@@ -462,6 +474,19 @@ impl File {
                 }
                 *self.0.bytes.borrow_mut() = bytes;
             }
+        }
+        if let Kind::Over(below) = &self.0.kind {
+            if self.0.written.get() == 0 {
+                self.0.written.set(1);
+                let bytes = bytes_of(&call_method(n::read, &[below.clone()], &[])?)?;
+                let text = match &self.0.encoding {
+                    Some(e) => decode(&bytes, e.as_str(), self.0.errors.as_str())?,
+                    None => decode(&bytes, "utf-8", self.0.errors.as_str())?,
+                };
+                *self.0.bytes.borrow_mut() = text.as_bytes().to_vec();
+                self.0.at.set(0);
+            }
+            return Ok(());
         }
         if !self.0.filled.get() && !self.1 {
             if let Some(e) = &self.0.encoding {
@@ -594,6 +619,10 @@ impl File {
 
     fn write_text(&self, text: &str) -> R<()> {
         self.fill_to_write()?;
+        if self.0.encoding.is_none() && !matches!(self.0.kind, Kind::Memory | Kind::Over(_)) && has_halves(text) {
+            let errors = if let Kind::Error = self.0.kind { "backslashreplace" } else { self.0.errors.as_str() };
+            return self.write_bytes(&encode(&Str::new(text), "utf-8", errors)?);
+        }
         match &self.0.newline {
             Some(n) if n.as_bytes().starts_with(b"\r") && text.contains('\n') => self.write_bytes(text.replace('\n', n.as_str()).as_bytes()),
             _ => self.write_bytes(text.as_bytes()),
@@ -606,7 +635,16 @@ impl File {
     }
 
     fn write_bytes(&self, bytes: &[u8]) -> R<()> {
-        match self.0.kind {
+        match &self.0.kind {
+            Kind::Over(below) => if !bytes.is_empty() {
+                let text = decode(bytes, "utf-8", "strict")?;
+                let encoding = match &self.0.encoding {
+                    Some(e) => e.as_str(),
+                    None => "utf-8",
+                };
+                let bytes = encode(&text, encoding, self.0.errors.as_str())?;
+                call_method(n::write, &[below.clone(), V::Bytes(Rc::new(bytes))], &[])?;
+            },
             Kind::Out => put(bytes),
             Kind::Error => {
                 flush_output();
@@ -646,7 +684,10 @@ impl File {
     }
 
     pub fn flush(&self) -> R<()> {
-        match self.0.kind {
+        match &self.0.kind {
+            Kind::Over(below) => {
+                call_method(n::flush, &[below.clone()], &[])?;
+            }
             Kind::Out => flush_output(),
             Kind::Disk => if self.0.dirty.get() {
                 self.0.dirty.set(false);
@@ -689,12 +730,32 @@ impl File {
             if !matches!(self.0.kind, Kind::Out | Kind::Error) {
                 self.0.closed.set(true);
             }
+            if let Kind::Over(below) = &self.0.kind {
+                call_method(n::close, &[below.clone()], &[])?;
+            }
         }
         Ok(())
     }
 
     pub fn method(&self, name: u32, args: &[V]) -> R<Option<V>> {
         let me = V::File(self.clone());
+        if let Kind::Over(below) = &self.0.kind {
+            if matches!(name, n::fileno | n::isatty | n::tell) || matches!(name_text(name).as_str(), "readable" | "writable" | "seekable") {
+                return Ok(Some(call_method(name, &[below.clone()], &[])?));
+            }
+            if name == n::seek || name == n::truncate {
+                self.flush()?;
+                let mut all = vec![below.clone()];
+                all.extend(args.iter().cloned());
+                self.0.written.set(0);
+                return Ok(Some(call_method(name, &all, &[])?));
+            }
+            if name_text(name).as_str() == "detach" {
+                self.flush()?;
+                self.0.closed.set(true);
+                return Ok(Some(below.clone()));
+            }
+        }
         let first = args.get(0);
         let size = match first {
             Some(V::None) | None => -1,
@@ -813,6 +874,12 @@ impl File {
                         }
                         V::Int(part.len() as i64)
                     }
+                    Some(V::Inst(i)) if i.class().is_builtin(k::MEMORYVIEW) => {
+                        let part = self.read(bytes_of(&i.base())?.len() as i64)?;
+                        let count = V::Int(bytes_of(&part)?.len() as i64);
+                        set_view_item(i, &slice_of(V::Int(0), count.clone(), V::None), &part)?;
+                        count
+                    }
                     _ => return Err(type_error("readinto() argument must be read-write bytes-like object")),
                 },
                 "detach" => V::File(File(self.0.clone(), true)),
@@ -824,6 +891,10 @@ impl File {
 
     pub fn data(&self, name: u32) -> Option<V> {
         match name {
+            _ if matches!(&self.0.kind, Kind::Over(_)) && name_text(name).as_str() == "buffer" => match &self.0.kind {
+                Kind::Over(below) => Some(below.clone()),
+                _ => None,
+            },
             n::name => Some(match &*self.0.label.borrow() {
                 Some(v) => v.clone(),
                 None => V::Str(self.0.name.clone()),

@@ -122,6 +122,20 @@ TAKEN = {
         ("getattr(sys.modules[module], name)", "_find(module, name)"),
         ("import _compat_pickle\n", "import _compat_pickle\nfrom _rt import find_class\n"),
     ],
+    "ast": [
+        (("def parse(source, filename='<unknown>', mode='exec', *,", "def literal_eval(node_or_string):"),
+         "def parse(source, filename='<unknown>', mode='exec', *,\n"
+         "          type_comments=False, feature_version=None, optimize=-1):\n"
+         "    return _parse(source, filename, mode)\n\n\n"),
+        ("from _ast import *\n", "from _ast import *\nfrom _ast import _parse\n"),
+        # The classes that Python 3.14 has no more
+        (("    def visit_Constant(self, node):\n        value = node.value\n", "class NodeTransformer(NodeVisitor):"),
+         "    def visit_Constant(self, node):\n        return self.generic_visit(node)\n\n\n"),
+        (("_DEPRECATED_VALUE_ALIAS_MESSAGE = (", "# Large float and imaginary literals get turned into infinities"), ""),
+        (("_deprecated_globals = {", ""), ""),
+        ("from enum import IntEnum, auto, _simple_enum\n", "from enum import IntEnum, auto\n"),
+        ("@_simple_enum(IntEnum)\nclass _Precedence:\n", "class _Precedence(IntEnum):\n"),
+    ],
     "_compat_pickle": [],
     "concurrent.futures": [
         ("def __getattr__(name):", "from .thread import ThreadPoolExecutor\n\ndef _none(name):"),
@@ -143,6 +157,54 @@ TAKEN = {
     "tomllib._types": [],
     "http": [],
     "http.cookies": [],
+    "email": [],
+    "email._encoded_words": [],
+    "email._header_value_parser": [],
+    "email._parseaddr": [],
+    "email._policybase": [],
+    "email.base64mime": [],
+    "email.charset": [],
+    "email.contentmanager": [],
+    "email.encoders": [],
+    "email.errors": [],
+    "email.feedparser": [],
+    "email.generator": [],
+    "email.header": [],
+    "email.headerregistry": [],
+    "email.iterators": [],
+    "email.message": [],
+    "email.parser": [],
+    "email.policy": [],
+    "email.quoprimime": [],
+    "email.utils": [],
+    "email.mime": [],
+    "email.mime.application": [],
+    "email.mime.audio": [],
+    "email.mime.base": [],
+    "email.mime.image": [],
+    "email.mime.message": [],
+    "email.mime.multipart": [],
+    "email.mime.nonmultipart": [],
+    "email.mime.text": [],
+    "quopri": [],
+    "code": [],
+    "codeop": [],
+    "http.client": [],
+    "urllib.error": [],
+    "urllib.response": [],
+    "urllib.request": [],
+    "http.server": [],
+    # serve_forever() waits for the next client itself, as nothing else could call shutdown() meanwhile.
+    "socketserver": [
+        ("            with _ServerSelector() as selector:\n                selector.register(self, selectors.EVENT_READ)\n\n"
+         "                while not self.__shutdown_request:\n                    ready = selector.select(poll_interval)\n"
+         "                    # bpo-35017: shutdown() called during select(), exit immediately.\n"
+         "                    if self.__shutdown_request:\n                        break\n"
+         "                    if ready:\n                        self._handle_request_noblock()\n\n"
+         "                    self.service_actions()\n",
+         "            while not self.__shutdown_request:\n                self._handle_request_noblock()\n"
+         "                self.service_actions()\n"),
+    ],
     "mimetypes": [],
     "timeit": [],
     "cmd": [],
@@ -166,7 +228,7 @@ def take(folder):
                 text = text.replace(start, new)
             else:
                 at = text.index(start)
-                text = text[:at] + new + text[text.index(end, at):]
+                text = text[:at] + new + (text[text.index(end, at):] if end else "")
         if changes:
             text = "# Taken from CPython 3.13 with changes: see scripts/library.py.\n" + text
         (out / f"{name}.py").write_text(text)

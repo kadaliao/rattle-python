@@ -433,7 +433,7 @@ impl Gen {
             return Ok(if parts.is_empty() { "false".to_string() } else { format!("({})", parts.join(" || ")) });
         }
         if let Ex::Name(n) = &t.k {
-            if self.lookup(*n).is_none() {
+            if self.is_free(*n) {
                 if let Some(k) = builtin_class_id(&n.text()) {
                     return Ok(format!("{}.is({})", exc, k));
                 }
@@ -456,7 +456,7 @@ impl Gen {
         };
         if let (Ex::Call(f, args), None) = (&e.k, cause) {
             if let Ex::Name(n) = &f.k {
-                if self.lookup(*n).is_none() && args.len() == 1 && args[0].kind == ArgKind::Pos {
+                if self.is_free(*n) && args.len() == 1 && args[0].kind == ArgKind::Pos {
                     if let Some(k) = builtin_class_id(&n.text()) {
                         let v = self.expr(&args[0].value)?;
                         let v = self.dynamic(&v)?;
@@ -617,9 +617,20 @@ impl Gen {
             self.line(&format!("let ({}a, {}b, {}c) = {};", list, list, list, code));
             let s = self.site(items[at].id, 0);
             self.flow_slot(s, &ty);
+            // The variable may take items of other kinds elsewhere.
+            let slot = self.slot(s);
+            let middle = match slot != ty && !matches!(ty, Ty::Bot) {
+                true => {
+                    self.fun.errs.push(String::new());
+                    let code = self.cast("x".to_string(), &ty, &slot);
+                    self.fun.errs.pop();
+                    self.q(&format!("list_by({}b, |x| Ok({}))", list, code?))
+                }
+                false => format!("{}b", list),
+            };
             for (i, t) in items.iter().enumerate() {
                 if i == at {
-                    self.assign(t, quiet(format!("{}b", list), Ty::List(s)), comp)?;
+                    self.assign(t, quiet(middle.clone(), Ty::List(s)), comp)?;
                 } else if i < at {
                     self.assign(t, quiet(format!("{}a[{}].clone()", list, i), ty.clone()), comp)?;
                 } else {
@@ -790,6 +801,9 @@ impl Gen {
     fn delete(&mut self, t: &Expr) -> C<()> {
         match &t.k {
             Ex::Name(n) => {
+                if self.is_unset_part(self.fun.unit, *n) {
+                    return Ok(());
+                }
                 if let Some((v, key)) = self.body_var(*n) {
                     let line = format!("{} = None;", self.var_code(v));
                     self.line(&line);
@@ -1009,7 +1023,7 @@ impl Gen {
                     None => v.clone(),
                 };
                 if !items.is_empty() {
-                    let builtin = matches!(&c.k, Ex::Name(n) if self.lookup(*n).is_none() && matches!(n.text().as_str(),
+                    let builtin = matches!(&c.k, Ex::Name(n) if self.is_free(*n) && matches!(n.text().as_str(),
                         "int" | "str" | "float" | "bool" | "bytes" | "bytearray" | "list" | "tuple" | "dict" | "set" | "frozenset"));
                     if builtin && items.len() == 1 {
                         self.pattern(&items[0], v.clone(), no)?;
@@ -1174,6 +1188,10 @@ pub fn builtin_class_id(name: &str) -> Option<usize> {
     match name {
         "IOError" | "EnvironmentError" => return Some(48),
         "memoryview" => return Some(103),
+        "ConnectionRefusedError" => return Some(112),
+        "ConnectionResetError" => return Some(113),
+        "ConnectionAbortedError" => return Some(114),
+        "EncodingWarning" => return Some(115),
         "function" | "method" | "generator" | "NoneType" | "NotImplementedType" | "ellipsis" | "module" | "dict_keys" | "dict_values"
         | "dict_items" => return None,
         _ => {}
@@ -1181,7 +1199,6 @@ pub fn builtin_class_id(name: &str) -> Option<usize> {
     BUILTIN_CLASSES.iter().position(|n| *n == name)
 }
 
-// Whether the value of an expression may be something else than a bool or NotImplemented, by its form
 // Whether an expression has nothing to work out
 fn is_simple(e: &Expr) -> bool {
     match &e.k {
@@ -1191,6 +1208,7 @@ fn is_simple(e: &Expr) -> bool {
     }
 }
 
+// Whether the value of an expression may be something else than a bool or NotImplemented, by its form
 fn may_be_odd(e: &Expr) -> bool {
     match &e.k {
         Ex::Bool(_) | Ex::Cmp(_, _) | Ex::Un("not", _) => false,

@@ -1,5 +1,6 @@
 // Turns Python source into tokens, with INDENT and DEDENT for the layout.
 
+
 #[derive(Clone, PartialEq)]
 pub enum Tok {
     Name(String),
@@ -145,7 +146,11 @@ impl Lexer {
                 }
                 match char::from_u32(v) {
                     Some(c) => out.push(c),
-                    None => return self.err("surrogates in strings are not supported"),
+                    // Half of a surrogate pair, which the runtime holds as one of the last 2048 characters
+                    None => match char::from_u32(v.wrapping_sub(0xd800).wrapping_add(0x10f800)) {
+                        Some(c) => out.push(c),
+                        None => return self.err("this escape is not a character"),
+                    },
                 }
             }
             'N' if !bytes => return self.err("\\N{..} in strings is not supported"),

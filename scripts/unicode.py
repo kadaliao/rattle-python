@@ -1,0 +1,276 @@
+#!/usr/bin/env python3.13
+"""usage: scripts/unicode.py > lib/unicodedata.py
+
+Writes the module unicodedata, with the tables that CPython 3.13 has: run it with that version.
+"""
+import sys
+import unicodedata as u
+
+DIGITS = "0123456789abcdefghijklmnopqrstuvwxyz"
+PART = 6000
+
+
+def number(n):
+    out = ""
+    while True:
+        out = DIGITS[n % 36] + out
+        n //= 36
+        if not n:
+            return out
+
+
+def table(name, text):
+    # Long literals can't be proved, so each is cut into parts.
+    parts = [text[i:i + PART] for i in range(0, len(text), PART)]
+    print(f"{name} = (")
+    for part in parts:
+        print(f"    {part!r},")
+    print(")")
+
+
+def runs(name, of):
+    """Pieces like "a3.Lu", which say how many characters in a row have the same value."""
+    out, last, count = [], of(0), 0
+    for c in range(sys.maxunicode + 2):
+        value = of(c) if c <= sys.maxunicode else None
+        if value != last:
+            out.append(f"{number(count)}.{last}")
+            last, count = value, 0
+        count += 1
+    table(name, " ".join(out))
+
+
+HANGUL = range(0xAC00, 0xAC00 + 11172)
+decompositions, exclusions, numbers = [], [], []
+at = num_at = ex_at = 0
+for c in range(sys.maxunicode + 1):
+    ch = chr(c)
+    d = u.decomposition(ch)
+    if d and c not in HANGUL:
+        tag, codes = "", d.split()
+        if codes[0].startswith("<"):
+            tag, codes = codes[0][1:-1], codes[1:]
+        decompositions.append(f"{number(c - at)}:{tag}:{','.join(number(int(x, 16)) for x in codes)}")
+        at = c
+        if not tag and len(codes) == 2 and u.normalize("NFC", ch) != ch:
+            exclusions.append(number(c - ex_at))
+            ex_at = c
+    n = u.numeric(ch, None)
+    if n is not None:
+        kind = "" if u.decimal(ch, None) is not None else "d" if u.digit(ch, None) is not None else "n"
+        for bottom in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 16, 20, 32, 40, 64, 80, 160, 320):
+            if (n * bottom).is_integer() and int(n * bottom) / bottom == n:
+                break
+        else:
+            raise SystemExit(f"a number that isn't simple: {n}")
+        numbers.append(f"{number(c - num_at)}:{kind}:{int(n * bottom)}" + (f"/{bottom}" if bottom > 1 else ""))
+        num_at = c
+
+print(f'''# Written by scripts/unicode.py, from the tables of CPython.
+from bisect import bisect_right
+
+unidata_version = "{u.unidata_version}"
+''')
+runs("_CATEGORY", lambda c: u.category(chr(c)))
+runs("_BIDIRECTIONAL", lambda c: u.bidirectional(chr(c)))
+runs("_COMBINING", lambda c: str(u.combining(chr(c))))
+runs("_WIDTH", lambda c: u.east_asian_width(chr(c)))
+runs("_MIRRORED", lambda c: str(u.mirrored(chr(c))))
+table("_DECOMPOSITION", " ".join(decompositions))
+table("_EXCLUDED", " ".join(exclusions))
+table("_NUMBERS", " ".join(numbers))
+print('''
+class _Runs:
+    def __init__(self, parts):
+        self.parts = parts
+        self.starts = None
+
+    def find(self, c):
+        if type(c) is not str:
+            raise TypeError(f"argument must be a unicode character, not {type(c).__name__}")
+        if len(c) != 1:
+            raise TypeError("argument must be a unicode character: not a str of length " + str(len(c)))
+        if self.starts is None:
+            starts, values, at = [], [], 0
+            for piece in "".join(self.parts).split(" "):
+                count, _, value = piece.partition(".")
+                starts.append(at)
+                values.append(value)
+                at += int(count, 36)
+            self.starts, self.values = starts, values
+        return self.values[bisect_right(self.starts, ord(c)) - 1]
+
+_category = _Runs(_CATEGORY)
+_bidirectional = _Runs(_BIDIRECTIONAL)
+_combining = _Runs(_COMBINING)
+_width = _Runs(_WIDTH)
+_mirrored = _Runs(_MIRRORED)
+
+def category(chr, /):
+    return _category.find(chr)
+
+def bidirectional(chr, /):
+    return _bidirectional.find(chr)
+
+def combining(chr, /):
+    return int(_combining.find(chr))
+
+def east_asian_width(chr, /):
+    return _width.find(chr)
+
+def mirrored(chr, /):
+    return int(_mirrored.find(chr))
+
+_numbers = {}
+
+def _number(chr):
+    if not _numbers:
+        at = 0
+        for piece in "".join(_NUMBERS).split(" "):
+            step, kind, value = piece.split(":")
+            at += int(step, 36)
+            top, _, bottom = value.partition("/")
+            _numbers[at] = (kind, int(top) / int(bottom) if bottom else float(top))
+    return _numbers.get(ord(chr))
+
+_NONE = object()
+
+def decimal(chr, default=_NONE, /):
+    n = _number(chr)
+    if n is not None and n[0] == "":
+        return int(n[1])
+    if default is _NONE:
+        raise ValueError("not a decimal")
+    return default
+
+def digit(chr, default=_NONE, /):
+    n = _number(chr)
+    if n is not None and n[0] != "n":
+        return int(n[1])
+    if default is _NONE:
+        raise ValueError("not a digit")
+    return default
+
+def numeric(chr, default=_NONE, /):
+    n = _number(chr)
+    if n is not None:
+        return n[1]
+    if default is _NONE:
+        raise ValueError("not a numeric character")
+    return default
+
+# The parts of each character that has some, and whether they are the same text
+_parts = {}
+_joined = {}
+
+def _load():
+    at = 0
+    excluded = set()
+    for step in "".join(_EXCLUDED).split(" "):
+        at += int(step, 36)
+        excluded.add(at)
+    at = 0
+    for piece in "".join(_DECOMPOSITION).split(" "):
+        step, tag, codes = piece.split(":")
+        at += int(step, 36)
+        parts = "".join([chr(int(x, 36)) for x in codes.split(",")])
+        _parts[chr(at)] = (tag, parts)
+        if not tag and len(parts) == 2 and at not in excluded:
+            _joined[parts] = chr(at)
+
+def decomposition(chr, /):
+    if not _parts:
+        _load()
+    if chr not in _parts:
+        return ""
+    tag, parts = _parts[chr]
+    codes = " ".join([f"{ord(x):04X}" for x in parts])
+    return f"<{tag}> {codes}" if tag else codes
+
+def _take_apart(c, compatible, out):
+    n = ord(c)
+    if 0xAC00 <= n < 0xD7A4:
+        n -= 0xAC00
+        out.append(chr(0x1100 + n // 588))
+        out.append(chr(0x1161 + n % 588 // 28))
+        if n % 28:
+            out.append(chr(0x11A7 + n % 28))
+        return
+    if c in _parts:
+        tag, parts = _parts[c]
+        if compatible or not tag:
+            for x in parts:
+                _take_apart(x, compatible, out)
+            return
+    out.append(c)
+
+def _decomposed(text, compatible):
+    out = []
+    for c in text:
+        if c < "\\x80":
+            out.append(c)
+        else:
+            _take_apart(c, compatible, out)
+    # Marks that follow a character go in the order of their classes.
+    i = 0
+    while i < len(out):
+        if out[i] < "\\u0300" or not combining(out[i]):
+            i += 1
+            continue
+        end = i
+        while end < len(out) and combining(out[end]):
+            end += 1
+        if end - i > 1:
+            out[i:end] = sorted(out[i:end], key=combining)
+        i = end
+    return out
+
+def _pair(a, b):
+    x, y = ord(a), ord(b)
+    if 0x1100 <= x < 0x1113 and 0x1161 <= y < 0x1176:
+        return chr(0xAC00 + ((x - 0x1100) * 21 + (y - 0x1161)) * 28)
+    if 0xAC00 <= x < 0xD7A4 and (x - 0xAC00) % 28 == 0 and 0x11A7 < y < 0x11C3:
+        return chr(x + y - 0x11A7)
+    return _joined.get(a + b)
+
+def _composed(chars):
+    out = []
+    start = -1
+    last = 0
+    for c in chars:
+        kind = 0 if c < "\\u0300" else combining(c)
+        if start >= 0 and (last < kind or last == 0 and start == len(out) - 1):
+            both = _pair(out[start], c)
+            if both is not None:
+                out[start] = both
+                continue
+        if kind == 0:
+            start = len(out)
+        last = kind
+        out.append(c)
+    return "".join(out)
+
+def normalize(form, unistr, /):
+    if form not in ("NFC", "NFD", "NFKC", "NFKD"):
+        raise ValueError("invalid normalization form")
+    if unistr.isascii():
+        return unistr
+    if not _parts:
+        _load()
+    chars = _decomposed(unistr, "K" in form)
+    return "".join(chars) if form[-1] == "D" else _composed(chars)
+
+def is_normalized(form, unistr, /):
+    return normalize(form, unistr) == unistr
+
+def name(chr, default=_NONE, /):
+    """The names aren't here, except those that say the number of the character."""
+    c = ord(chr)
+    if 0x4E00 <= c < 0xA000 or 0x3400 <= c < 0x4DC0 or 0x20000 <= c < 0x2A6E0:
+        return f"CJK UNIFIED IDEOGRAPH-{c:04X}"
+    if default is _NONE:
+        raise ValueError("the names of characters are not in this module")
+    return default
+
+def lookup(name, /):
+    raise KeyError(f"undefined character name '{name}'")''')

@@ -14,6 +14,8 @@ work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 export compiler root work
 rustc --edition 2024 -O --crate-type rlib --crate-name rt -o "$work/librt.rlib" "$root/runtime/src/lib.rs" 2> "$work/rt.err" ||
   { grep -E '^error' -A 6 "$work/rt.err" | head -40; exit 1; }
+rustc --edition 2024 -O --crate-type rlib --crate-name script --extern "rt=$work/librt.rlib" -o "$work/libscript.rlib" "$root/script/src/lib.rs" 2> "$work/rt.err" ||
+  { grep -E '^error' -A 6 "$work/rt.err" | head -40; exit 1; }
 
 # Adds the exit code to the output, and the last line of the message if the program failed.
 ended() { local code=$?; echo "exit $code" >> "$1"; [ $code = 0 ] || tail -1 "$1.err" >> "$1"; }
@@ -27,7 +29,7 @@ check() {
   if ! "$compiler" --lib "$root/lib" $options "$test" > "$dir/main.rs" 2> "$dir/err"; then
     echo "FAIL $name: $(tail -1 "$dir/err")"; return
   fi
-  if ! rustc --edition 2024 -C opt-level=0 "$dir/main.rs" --extern "rt=$work/librt.rlib" -o "$dir/run" 2> "$dir/err"; then
+  if ! rustc --edition 2024 -C opt-level=0 "$dir/main.rs" --extern "rt=$work/librt.rlib" --extern "script=$work/libscript.rlib" -o "$dir/run" 2> "$dir/err"; then
     echo "FAIL $name: rustc refuses the code"; grep -E '^error' -A 6 "$dir/err" | head -24; return
   fi
   "$dir/run" < "$input" > "$dir/out" 2> "$dir/out.err"; ended "$dir/out"

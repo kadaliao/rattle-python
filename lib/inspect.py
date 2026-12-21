@@ -85,10 +85,10 @@ def isawaitable(object):
     return isinstance(object, types.CoroutineType) or hasattr(type(object), "__await__")
 
 def istraceback(object):
-    return False
+    return isinstance(object, types.TracebackType)
 
 def isframe(object):
-    return False
+    return isinstance(object, types.FrameType)
 
 def iscode(object):
     return isinstance(object, types.CodeType)

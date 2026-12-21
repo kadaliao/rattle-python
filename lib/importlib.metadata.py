@@ -1,4 +1,9 @@
-# A compiled program has no installed packages around it.
+# A compiled program has no installed packages around it. All it knows are the versions that the compiler found.
+
+import re
+
+# The compiler writes the versions of the packages here that are beside the modules of the program.
+_versions = {}
 
 class PackageNotFoundError(ModuleNotFoundError):
     def __str__(self):
@@ -44,10 +49,13 @@ def distributions(**kwargs):
     return iter(())
 
 def metadata(name):
-    raise PackageNotFoundError(name)
+    return {"Metadata-Version": "2.1", "Name": name, "Version": version(name)}
 
 def version(name):
-    raise PackageNotFoundError(name)
+    found = _versions.get(re.sub(r"[-_.]+", "-", name).lower())
+    if found is None:
+        raise PackageNotFoundError(name)
+    return found
 
 def requires(name):
     raise PackageNotFoundError(name)

@@ -15,7 +15,7 @@ d=$stage/$name
 mkdir -p "$d/THIRD_PARTY/rattle/rattle"
 install -m 755 "$executable" "$d/rattle-python"
 cp "$repo"/{README.md,README.zh-CN.md,LICENSE,NOTICE} "$d/"
-cp -R "$repo/lib" "$repo/runtime" "$repo/scripts" "$repo/tests" "$repo/bench" "$d/"
+cp -R "$repo/lib" "$repo/runtime" "$repo/script" "$repo/src" "$repo/scripts" "$repo/tests" "$repo/bench" "$d/"
 find "$d" \( -name __pycache__ -o -name .DS_Store \) -prune -exec rm -rf {} +
 cp "$R/../LICENSE" "$R/../NOTICE" "$d/THIRD_PARTY/rattle/"
 cp "$R/NOTICE" "$d/THIRD_PARTY/rattle/rattle/"

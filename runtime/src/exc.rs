@@ -22,7 +22,7 @@ impl Clone for Exc {
 }
 
 // The builtin classes, with the base of each. A class's place here is its number.
-pub const BUILTIN_CLASSES: [(&str, u32); 110] = [
+pub const BUILTIN_CLASSES: [(&str, u32); 116] = [
     ("object", 0), ("type", 0), ("int", 0), ("bool", 2), ("float", 0), ("complex", 0), ("str", 0), ("bytes", 0),
     ("bytearray", 0), ("list", 0), ("tuple", 0), ("dict", 0), ("set", 0), ("frozenset", 0), ("range", 0), ("slice", 0),
     ("function", 0), ("method", 0), ("generator", 0), ("NoneType", 0), ("NotImplementedType", 0), ("ellipsis", 0),
@@ -45,7 +45,9 @@ pub const BUILTIN_CLASSES: [(&str, u32); 110] = [
     ("BytesIO", 95), ("BufferedReader", 95),
     ("deque", 0), ("defaultdict", 11), ("OrderedDict", 11), ("memoryview", 0),
     ("coroutine", 0), ("async_generator", 0), ("code", 0), ("builtin_function_or_method", 0),
-    ("GenericAlias", 0), ("Union", 0),
+    ("GenericAlias", 0), ("Union", 0), ("traceback", 0), ("frame", 0),
+    ("ConnectionRefusedError", 82), ("ConnectionResetError", 82), ("ConnectionAbortedError", 82),
+    ("EncodingWarning", 71),
 ];
 
 // The numbers of the classes that the runtime itself names.
@@ -106,6 +108,7 @@ pub mod k {
     pub const RECURSION_ERROR: u32 = 59;
     pub const STOP_ITERATION: u32 = 60;
     pub const STOP_ASYNC_ITERATION: u32 = 61;
+    pub const SYNTAX_ERROR: u32 = 62;
     pub const SYSTEM_ERROR: u32 = 63;
     pub const SYSTEM_EXIT: u32 = 64;
     pub const TYPE_ERROR: u32 = 65;
@@ -130,6 +133,13 @@ pub mod k {
     pub const BUILTIN_FUNCTION: u32 = 107;
     pub const GENERIC_ALIAS: u32 = 108;
     pub const UNION: u32 = 109;
+    pub const TRACEBACK: u32 = 110;
+    pub const FRAME: u32 = 111;
+    pub const TIMEOUT_ERROR: u32 = 54;
+    pub const BROKEN_PIPE_ERROR: u32 = 83;
+    pub const CONNECTION_REFUSED_ERROR: u32 = 112;
+    pub const CONNECTION_RESET_ERROR: u32 = 113;
+    pub const CONNECTION_ABORTED_ERROR: u32 = 114;
 }
 
 // Whether a builtin class is, or comes from, another.
@@ -196,6 +206,38 @@ pub fn raise_value(v: &V) -> Exc {
         return type_error("exceptions must derive from BaseException");
     }
     made(Raised::Object(v))
+}
+
+thread_local! {
+    static TRACE: Cell<Option<&'static V>> = const { Cell::new(None) };
+}
+
+// The traceback of all exceptions: a program doesn't keep track of its calls, so this says nothing.
+pub fn traceback() -> V {
+    if let Some(v) = TRACE.with(|slot| slot.get()) {
+        return v.clone();
+    }
+    let new = |class: u32, attrs: Vec<(&str, V)>| {
+        let i = Instance::new(&builtin_class(class), V::None);
+        for (name, v) in attrs {
+            i.set(intern(name), v);
+        }
+        V::Inst(i)
+    };
+    let code = new(k::CODE, vec![
+        ("co_name", V::Str(Str::new("<module>"))), ("co_qualname", V::Str(Str::new("<module>"))), ("co_filename", V::Str(Str::new("<unknown>"))),
+        ("co_firstlineno", V::Int(1)), ("co_flags", V::Int(0)),
+    ]);
+    let frame = new(k::FRAME, vec![
+        ("f_code", code), ("f_globals", V::Dict(Dict::new())), ("f_locals", V::Dict(Dict::new())), ("f_builtins", V::Dict(Dict::new())),
+        ("f_lineno", V::Int(1)), ("f_lasti", V::Int(0)), ("f_back", V::None),
+    ]);
+    let trace = new(k::TRACEBACK, vec![
+        ("tb_frame", frame), ("tb_lineno", V::Int(1)), ("tb_lasti", V::Int(0)), ("tb_next", V::None),
+    ]);
+    let kept: &'static V = Box::leak(Box::new(trace));
+    TRACE.with(|slot| slot.set(Some(kept)));
+    kept.clone()
 }
 
 // The exceptions that handlers are at work on, the newest last, in programs that ask for them

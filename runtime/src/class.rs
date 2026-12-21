@@ -127,6 +127,12 @@ pub fn note_module(m: &V) -> R<()> {
     setitem(&sys_modules(), &getattr(m, n::__name__)?, m)
 }
 
+pub fn forget_module(name: &str) {
+    if let V::Dict(all) = sys_modules() {
+        let _ = all.pop(&V::Str(Str::new(name)));
+    }
+}
+
 // Registers the names that the program uses, after those of the runtime.
 pub fn start_names(names: &[&str]) {
     let mut table = Interned { texts: Vec::new(), numbers: Dict::new() };
@@ -1101,6 +1107,12 @@ pub fn init_exception(i: &Rc<Instance>, args: &[V]) {
             None => V::None,
         });
         i.set(n::args, tuple(args[..2].to_vec()));
+    } else if class.is_builtin(k::SYNTAX_ERROR) {
+        i.set(intern("msg"), args.first().cloned().unwrap_or(V::None));
+        let place = args.get(1).and_then(|p| collect(p).ok()).unwrap_or_default();
+        for (at, name) in ["filename", "lineno", "offset", "text", "end_lineno", "end_offset"].iter().enumerate() {
+            i.set(intern(name), place.get(at).cloned().unwrap_or(V::None));
+        }
     } else if args.len() == 5 && (class.is_builtin(k::UNICODE_DECODE_ERROR) || class.is_builtin(k::UNICODE_ENCODE_ERROR)) {
         i.set(n::encoding, args[0].clone());
         i.set(n::object, args[1].clone());
@@ -1659,8 +1671,9 @@ pub fn new_object(c: &Class, args: &[V], kw: &[Kw]) -> R<V> {
         k::SET => V::Set(Set::new()),
         k::BYTEARRAY => V::ByteArray(Rc::new(RefCell::new(Vec::new()))),
         k::DEFAULTDICT | k::ORDERED_DICT => construct_builtin(c.layout(), &[], &[])?,
-        k::MODULE => V::Dict(Dict::new()),
-        k::PROPERTY => construct_builtin(k::PROPERTY, args, kw)?,
+        // builtin_init opens it.
+        k::MODULE | k::STRING_IO | k::BYTES_IO | k::FILE => V::None,
+        k::PROPERTY => construct_builtin(k::PROPERTY, &[], &[])?,
         id => construct_builtin(id, args, if c.special(n::__init__).is_some() { &[] } else { kw })?,
     };
     Ok(V::Inst(Instance::new(c, base)))
@@ -1696,7 +1709,26 @@ pub fn builtin_init(v: &V, args: &[V], kw: &[Kw], quiet: bool) -> R<()> {
         }
         return Ok(());
     }
+    if class.is_builtin(k::MODULE) {
+        let name = args.get(0).ok_or_else(|| type_error("module() missing required argument 'name' (pos 1)"))?;
+        i.set(n::__name__, V::Str(str_of(name)?));
+        i.set(n::__doc__, args.get(1).cloned().unwrap_or(V::None));
+        for name in ["__package__", "__loader__", "__spec__"] {
+            i.set(intern(name), V::None);
+        }
+        return Ok(());
+    }
+    let layout = class.layout();
+    if matches!(layout, k::STRING_IO | k::BYTES_IO | k::FILE) {
+        i.set_base(construct_builtin(layout, args, kw)?);
+        return Ok(());
+    }
     match i.base() {
+        V::Property(_) => {
+            let made = construct_builtin(k::PROPERTY, args, kw)?;
+            i.set(n::__doc__, getattr(&made, n::__doc__)?);
+            i.set_base(made);
+        }
         V::List(l) => {
             if let Some(items) = args.get(0) {
                 l.0.replace(collect(items)?);
@@ -1854,8 +1886,20 @@ fn own_special(v: &V, name: u32) -> Option<V> {
             }
             _ => None,
         },
+        n::fget | n::fset | n::fdel => match v {
+            V::Inst(i) => match i.base() {
+                base @ V::Property(_) => getattr(&base, name).ok(),
+                _ => None,
+            },
+            _ => None,
+        },
         n::__doc__ => Some(V::None),
-        n::__cause__ | n::__context__ | n::__traceback__ if is_exception(v) => Some(V::None),
+        _ if class_of(v).is_builtin(k::MEMORYVIEW) => match v {
+            V::Inst(i) => view_attr(i, name_text(name).as_str()).ok().flatten(),
+            _ => None,
+        },
+        n::__cause__ | n::__context__ if is_exception(v) => Some(V::None),
+        n::__traceback__ if is_exception(v) => Some(traceback()),
         n::__suppress_context__ if is_exception(v) => Some(V::Bool(false)),
         _ => None,
     }
@@ -1908,7 +1952,14 @@ fn getattr_slow(v: &V, name: u32) -> R<V> {
             }
             match m.get(n::__getattr__) {
                 Some(f) => call(&f, &[V::Str(name_text(name))], &[]),
-                None => if m.name.is("builtins") { builtin(name_text(name).as_str()) } else { Err(missing(v, name)) },
+                None => {
+                    if m.name.is("builtins") {
+                        if let Ok(found) = builtin(name_text(name).as_str()) {
+                            return Ok(found);
+                        }
+                    }
+                    Err(missing(v, name))
+                }
             }
         }
         V::Super(s) => super_attr(&s.0, &s.1, name),

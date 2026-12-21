@@ -505,7 +505,7 @@ pub fn exc_parts(e: &Option<Exc>) -> (V, V, V) {
     match e {
         Some(e) => {
             let v = e.value();
-            (V::Class(class_of(&v)), v, V::None)
+            (V::Class(class_of(&v)), v, traceback())
         }
         None => (V::None, V::None, V::None),
     }
@@ -614,6 +614,16 @@ pub fn names_dict(items: Vec<(&str, Option<V>)>) -> R<V> {
 }
 
 // `from m import name` where the module works out the name
+// The module with a name, which may have put another object in its place: `first` is what it was at the start.
+pub fn module_now(name: &str, first: V) -> R<V> {
+    if let V::Dict(all) = sys_modules() {
+        if let Some(v) = all.find(&V::Str(Str::new(name)))? {
+            return Ok(v);
+        }
+    }
+    Ok(first)
+}
+
 pub fn from_module(m: &V, name: u32) -> R<V> {
     match getattr(m, name) {
         Err(e) if e.is(k::ATTRIBUTE_ERROR) => Err(raise(k::IMPORT_ERROR, &format!(

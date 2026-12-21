@@ -108,6 +108,9 @@ class _Alias:
             return f"typing.Callable[[{', '.join(map(_shown, args[:-1]))}], {_shown(args[-1])}]"
         return f"{module}{name}[{', '.join(map(_shown, args)) or '()'}]"
 
+_GenericAlias = _Alias
+_SpecialForm = _Form
+
 def _shown(t):
     if t is Ellipsis:
         return "..."
@@ -318,13 +321,13 @@ Sized = collections.abc.Sized
 Pattern = _Form("Pattern")
 Match = _Form("Match")
 
-class IO:
+class IO(Generic[AnyStr]):
     pass
 
-class TextIO(IO):
+class TextIO(IO[str]):
     pass
 
-class BinaryIO(IO):
+class BinaryIO(IO[bytes]):
     pass
 
 _NOT_MEMBERS = {"__abstractmethods__", "__annotations__", "__dict__", "__doc__", "__init__", "__module__", "__new__", "__slots__",
