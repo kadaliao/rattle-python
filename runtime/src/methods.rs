@@ -55,7 +55,7 @@ const SET_NAMES: &[u32] = &[
     n::intersection_update, n::pop, n::remove, n::symmetric_difference_update, n::update,
 ];
 const ITER_NAMES: &[u32] = &[n::__iter__, n::__next__];
-const GENERATOR_NAMES: &[u32] = &[n::__iter__, n::__next__, n::send, n::throw, n::close, n::__await__];
+const GENERATOR_NAMES: &[u32] = &[n::__iter__, n::__next__, n::send, n::throw, n::close];
 const COROUTINE_NAMES: &[u32] = &[n::send, n::throw, n::close, n::__await__];
 const ASYNC_NAMES: &[u32] = &[n::__aiter__, n::__anext__, n::asend, n::athrow, n::aclose];
 const EXCEPTION_NAMES: &[u32] = &[n::__new__, n::with_traceback, n::add_note, n::__setstate__];
@@ -75,7 +75,20 @@ const DEQUE_NAMES: &[u32] = &[
 ];
 const NONE_NAMES: &[u32] = &[];
 
-fn names_of(id: u32) -> [&'static [u32]; 2] {
+// Methods that these classes have of their own, though all of them do the same here
+const OWN_NAMES: &[u32] = &[n::__repr__, n::__eq__];
+
+fn names_of(id: u32) -> [&'static [u32]; 3] {
+    let own = match id {
+        k::INT | k::FLOAT | k::COMPLEX | k::BYTES | k::BYTEARRAY | k::LIST | k::TUPLE | k::DICT | k::SET | k::FROZENSET | k::RANGE
+        | k::DEQUE | k::DEFAULTDICT | k::ORDERED_DICT | k::BASE_EXCEPTION => OWN_NAMES,
+        _ => NONE_NAMES,
+    };
+    let [a, b] = more_names(id);
+    [a, b, own]
+}
+
+fn more_names(id: u32) -> [&'static [u32]; 2] {
     match id {
         k::OBJECT => [OBJECT_NAMES, NONE_NAMES],
         k::INT => [NUMBER_NAMES, INT_NAMES],

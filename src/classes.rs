@@ -599,9 +599,27 @@ impl Gen {
                             self.vars[x].global = true;
                             self.change("a variable of another module");
                         }
-                        self.set_var(x, &val)
+                        self.set_var(x, &val)?;
+                        if name.is("stdout") && self.modules[m].name.as_str() == "sys" {
+                            let now = self.read_var(x);
+                            let now = self.dynamic_ref(&now)?;
+                            self.line(&format!("set_stdout({});", now));
+                        }
+                        Ok(())
                     }
-                    None => self.err(&format!("module {} has no variable {}", self.modules[m].name, text)),
+                    None => {
+                        // A new name goes with the module as a value.
+                        if !self.module_sets.contains(&name) {
+                            self.module_sets.push(name);
+                            self.change("a new name in a module");
+                        }
+                        let object = self.module_value(m)?;
+                        let value = self.dynamic_ref(&val)?;
+                        let id = self.name_id(name);
+                        let code = self.q(&format!("setattr(&{}, {}, {})", object, id, value));
+                        self.line(&format!("{};", code));
+                        Ok(())
+                    }
                 };
             }
             _ => {}

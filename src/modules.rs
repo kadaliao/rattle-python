@@ -96,6 +96,21 @@ pub const NATIVES: &[(&str, &str, &str, &str)] = &[
     ("it_count_into", "it_count_into", "vv", "n"),
     ("it_rest", "it_rest", "v", "v"),
     ("memory_file", "memory", "vb", "v"),
+    ("regex_new", "regex_new", "vvv", "v"),
+    ("regex_run", "regex_run", "iivii", "v"),
+    ("regex_findall", "regex_findall", "ivii", "v"),
+    ("regex_split", "regex_split", "ivi", "v"),
+    ("regex_scan", "regex_scan", "iviiiii", "v"),
+    ("regex_pieces", "regex_pieces", "ivi", "v"),
+    ("regex_sub", "regex_sub", "ivvi", "v"),
+    ("regex_group", "regex_group", "vv", "v"),
+    ("regex_groups", "regex_groups", "vv", "v"),
+    ("regex_start", "regex_start", "vv", "i"),
+    ("regex_end", "regex_end", "vv", "i"),
+    ("regex_span", "regex_span", "vv", "v"),
+    ("regex_expand", "regex_expand", "vv", "v"),
+    ("regex_part", "regex_part", "vi", "v"),
+    ("regex_escape", "regex_escape", "v", "v"),
     ("at_exit", "at_exit", "", "V"),
     ("current_exception", "current_exception", "", "V"),
     ("os_getenv", "os_getenv", "s", "V"),
@@ -574,6 +589,17 @@ impl Gen {
                 return Ok(own(code, Ty::Dyn));
             }
             _ => {
+                if self.any_set || self.module_sets.contains(&name) || self.dyn_sets.iter().any(|(n, _)| *n == name)
+                    || self.units[unit].names.contains_key(&sym("__getattr__"))
+                {
+                    if !self.dyn_gets.contains(&name) {
+                        self.dyn_gets.push(name);
+                        self.change("a name of a module that may come later");
+                    }
+                    let object = self.module_value(m)?;
+                    let id = self.name_id(name);
+                    return Ok(own(self.q(&format!("getattr(&{}, {})", object, id)), Ty::Dyn));
+                }
                 let message = format!("module '{}' has no attribute '{}'", self.modules[m].name, text);
                 return Ok(self.throw(&format!("raise(k::ATTRIBUTE_ERROR, {})", quote(&message))));
             }
@@ -656,18 +682,49 @@ impl Gen {
             self.scan = self.fresh_scan(unit);
             let mut all: Vec<(Sym, usize)> = self.units[unit].names.iter().map(|(n, v)| (*n, *v)).collect();
             all.sort_by_key(|x| x.1);
-            let mut parts = Vec::new();
+            let mut ids = Vec::new();
+            let mut reads = String::new();
+            let mut writes = String::new();
             for (n, v) in all {
                 if self.any_attr || self.dyn_gets.contains(&n) || self.dyn_calls.iter().any(|(c, _)| *c == n) {
                     let code = self.if_set(v)?;
                     let id = self.name_id(n);
-                    parts.push(format!("({}, {})", id, code));
+                    reads.push_str(&format!("{} => {},\n", id, code));
+                    ids.push(id);
+                }
+                if !(self.any_set || self.dyn_sets.iter().any(|(m, _)| *m == n)) || matches!(self.vars[v].ty, Ty::Module(_) | Ty::Native(_)) {
+                    continue;
+                }
+                if self.vars[v].sets < 2 || self.vars[v].sure || self.vars[v].literal.is_some() {
+                    self.vars[v].sets = 2;
+                    self.vars[v].sure = false;
+                    self.vars[v].literal = None;
+                    self.change("a global that is set by name");
+                }
+                let mut code = self.capture(&mut |g: &mut Gen| g.set_var(v, &reference("v".to_string(), Ty::Dyn)))?;
+                if n.is("stdout") && self.modules[m].name.as_str() == "sys" {
+                    code.push_str("set_stdout(v);\n");
+                }
+                let id = self.name_id(n);
+                writes.push_str(&format!("{} => {{\n{}}}\n", id, code));
+            }
+            for (n, sub) in self.modules[m].parts.clone() {
+                if self.modules[sub].used && (self.any_attr || self.dyn_gets.contains(&n)) && !self.units[unit].names.contains_key(&n) {
+                    let code = self.module_value(sub)?;
+                    let id = self.name_id(n);
+                    reads.push_str(&format!("{} => Some({}),\n", id, code));
+                    ids.push(id);
                 }
             }
             out.push_str(&format!(
+                "fn live_{}(g: G, name: u32, new: Option<&V>) -> R<Option<V>> {{\n\
+                 if let Some(v) = new {{\nmatch name {{\n{}_ => return Ok(None),\n}}\nreturn Ok(Some(V::None));\n}}\n\
+                 Ok(match name {{\n{}_ => None,\n}})\n}}\n\n", m, writes, reads));
+            out.push_str(&format!(
                 "fn value_of_{}(g: G) -> R<V> {{\nif let Some(v) = &*g.module_{}.borrow() {{\nreturn Ok(v.clone());\n}}\n\
-                 let v = module_of({}, vec![{}]);\nstore(&g.module_{}, v.clone());\nOk(v)\n}}\n\n",
-                m, m, quote(&self.modules[m].name.clone()), parts.join(", "), m));
+                 let v = module_of({}, vec![{}], Rc::new(move |name: u32, new: Option<&V>| live_{}(g, name, new)));\n\
+                 store(&g.module_{}, v.clone());\nOk(v)\n}}\n\n",
+                m, m, quote(&self.modules[m].name.clone()), ids.join(", "), m, m));
         }
         Ok(())
     }

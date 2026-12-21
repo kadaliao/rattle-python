@@ -128,6 +128,8 @@ pub struct Gen {
     pub any_attr: bool,
     // Whether the program writes attributes whose names only turn up when it runs
     pub any_set: bool,
+    // The names that it gives to modules that don't have them
+    pub module_sets: Vec<Sym>,
     // Whether it asks dynamic values for their class
     pub any_class: bool,
     // Whether the class that is asked for now is only compared
@@ -281,6 +283,7 @@ impl Gen {
             dyn_calls: Vec::new(),
             any_attr: false,
             any_set: false,
+            module_sets: Vec::new(),
             any_class: false,
             only_compared: false,
             sure_sets: HashMap::new(),

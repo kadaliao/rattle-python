@@ -1548,20 +1548,16 @@ fn getattr_slow(v: &V, name: u32) -> R<V> {
         }
         V::Class(c) => class_attr(c, name),
         V::Module(m) => {
-            if let Some(out) = m.attrs.borrow().get(name) {
-                return Ok(out.clone());
+            if let Some(out) = m.get(name) {
+                return Ok(out);
             }
             match name {
                 n::__name__ => return Ok(V::Str(m.name.clone())),
-                n::__dict__ => return Ok(V::Dict(attrs_dict(m.attrs.borrow().items()))),
+                n::__dict__ => return Ok(V::Dict(attrs_dict(&m.items()))),
                 n::__class__ => return Ok(V::Class(builtin_class(k::MODULE))),
                 _ => {}
             }
-            let hook = match m.attrs.borrow().get(n::__getattr__) {
-                Some(f) => Some(f.clone()),
-                None => None,
-            };
-            match hook {
+            match m.get(n::__getattr__) {
                 Some(f) => call(&f, &[V::Str(name_text(name))], &[]),
                 None => if m.name.is("builtins") { builtin(name_text(name).as_str()) } else { Err(missing(v, name)) },
             }
@@ -1848,9 +1844,7 @@ fn setattr_slow(v: &V, name: u32, x: &V) -> R<()> {
             set_checked(v, name, x)
         }
         V::Module(m) => {
-            let old = m.attrs.borrow_mut().set(name, x.clone());
-            drop(old);
-            Ok(())
+            m.set(name, x)
         }
         V::Func(f) => {
             if name == n::__defaults__ {
@@ -1932,11 +1926,7 @@ pub fn call_method(name: u32, all: &[V], kw: &[Kw]) -> R<V> {
             }
         }
         V::Module(m) => {
-            let f = match m.attrs.borrow().get(name) {
-                Some(f) => Some(f.clone()),
-                None => None,
-            };
-            if let Some(f) = f {
+            if let Some(f) = m.get(name) {
                 return call(&f, &all[1..], kw);
             }
         }
@@ -2066,7 +2056,7 @@ pub fn issubclass(v: &V, class: &V) -> R<bool> {
 }
 
 pub fn module(name: &str, attrs: Vec<(u32, V)>) -> V {
-    V::Module(Rc::new(Module { name: Str::new(name), attrs: RefCell::new(Names::of(attrs)) }))
+    V::Module(Rc::new(Module { name: Str::new(name), attrs: RefCell::new(Names::of(attrs)), names: Vec::new(), live: None }))
 }
 
 // The names that dir() gives
@@ -2085,7 +2075,7 @@ pub fn dir(v: &V) -> R<V> {
         V::Obj(o) => for name in o.fields() {
             add(name);
         },
-        V::Module(m) => for (name, _) in m.attrs.borrow().items().iter() {
+        V::Module(m) => for (name, _) in m.items().iter() {
             add(*name);
         },
         _ => {}

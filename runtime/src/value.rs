@@ -51,7 +51,51 @@ pub enum V {
 
 pub struct Module {
     pub name: Str,
+    // What the program's own names don't cover
     pub attrs: RefCell<Names>,
+    pub names: Vec<u32>,
+    // Reads one of the names, or writes it if there is a new value; None if it isn't set, or can't be.
+    pub live: Option<Rc<dyn Fn(u32, Option<&V>) -> R<Option<V>>>>,
+}
+
+impl Module {
+    pub fn get(&self, name: u32) -> Option<V> {
+        if let Some(v) = self.attrs.borrow().get(name) {
+            return Some(v.clone());
+        }
+        if let Some(live) = &self.live {
+            if let Ok(out) = live(name, None) {
+                return out;
+            }
+        }
+        None
+    }
+
+    pub fn set(&self, name: u32, v: &V) -> R<()> {
+        if let Some(live) = &self.live {
+            if live(name, Some(v))?.is_some() {
+                return Ok(());
+            }
+        }
+        let old = self.attrs.borrow_mut().set(name, v.clone());
+        drop(old);
+        Ok(())
+    }
+
+    pub fn items(&self) -> Vec<(u32, V)> {
+        let mut out = Vec::new();
+        for name in self.names.iter() {
+            if let Some(v) = self.get(*name) {
+                out.push((*name, v));
+            }
+        }
+        for (name, v) in self.attrs.borrow().items().iter() {
+            if !self.names.contains(name) {
+                out.push((*name, v.clone()));
+            }
+        }
+        out
+    }
 }
 
 pub struct Property {
@@ -74,7 +118,9 @@ pub trait Object: 'static {
     // The names of its fields, for dir() and the like
     fn fields(&self) -> Vec<u32>;
     // A new object of the class, without attributes
-    fn blank(&self) -> Option<V>;
+    fn blank(&self) -> Option<V> {
+        None
+    }
 }
 
 pub trait Typed: Object + Sized {

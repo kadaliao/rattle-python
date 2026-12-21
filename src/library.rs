@@ -1,9 +1,10 @@
 // Written by scripts/library.py: the modules that come with the compiler.
 
-pub const LIBRARY: [(&str, &str); 44] = [
+pub const LIBRARY: [(&str, &str); 46] = [
     ("__future__", include_str!("../lib/__future__.py")),
     ("_collections_abc", include_str!("../lib/cpython/_collections_abc.py")),
     ("_groups", include_str!("../lib/_groups.py")),
+    ("_string", include_str!("../lib/_string.py")),
     ("_thread", include_str!("../lib/_thread.py")),
     ("_weakrefset", include_str!("../lib/_weakrefset.py")),
     ("abc", include_str!("../lib/abc.py")),
@@ -34,6 +35,7 @@ pub const LIBRARY: [(&str, &str); 44] = [
     ("pprint", include_str!("../lib/cpython/pprint.py")),
     ("pyperf", include_str!("../lib/pyperf.py")),
     ("random", include_str!("../lib/random.py")),
+    ("re", include_str!("../lib/re.py")),
     ("reprlib", include_str!("../lib/cpython/reprlib.py")),
     ("string", include_str!("../lib/cpython/string.py")),
     ("sys", include_str!("../lib/sys.py")),

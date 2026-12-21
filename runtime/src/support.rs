@@ -513,14 +513,10 @@ pub fn object_text(class: &str, address: usize, out: &mut String) {
     out.push_str(&format!("<{} object at 0x{:x}>", class, address));
 }
 
-pub fn module_of(name: &str, attrs: Vec<(u32, Option<V>)>) -> V {
-    let mut all = vec![(n::__name__, V::Str(Str::new(name)))];
-    for (id, v) in attrs {
-        if let Some(v) = v {
-            all.push((id, v));
-        }
-    }
-    module(name, all)
+pub fn module_of(name: &str, names: Vec<u32>, live: Rc<dyn Fn(u32, Option<&V>) -> R<Option<V>>>) -> V {
+    V::Module(Rc::new(Module {
+        name: Str::new(name), attrs: RefCell::new(Names::of(vec![(n::__name__, V::Str(Str::new(name)))])), names, live: Some(live),
+    }))
 }
 
 // globals()
