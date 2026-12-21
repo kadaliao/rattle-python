@@ -316,6 +316,21 @@ fn first_char(st: &str) -> char {
     }
 }
 
+// The shortest digits that read back as `x`, in the form `1.5e-7`. Where two are equally near, the
+// last digit is the even one, as in CPython.
+fn shortest_digits(x: f64) -> String {
+    let short = format!("{:e}", x);
+    let digits = short.chars().take_while(|c| *c != 'e').filter(|c| c.is_ascii_digit()).count();
+    if digits < 15 {
+        return short;
+    }
+    let exact = format!("{:.*e}", digits - 1, x);
+    match exact.parse::<f64>() {
+        Ok(v) if v == x => exact,
+        _ => short,
+    }
+}
+
 pub fn fmt_float(f: f64) -> String {
     if f != f {
         return "nan".to_string();
@@ -328,7 +343,7 @@ pub fn fmt_float(f: f64) -> String {
     }
     let a = if f < 0.0 { -f } else { f };
     if a != 0.0 && (a >= 1e16 || a < 1e-4) {
-        let text = format!("{:e}", f);
+        let text = shortest_digits(f);
         let mut mant = String::new();
         let mut exp = String::new();
         let mut seen = false;
@@ -349,7 +364,18 @@ pub fn fmt_float(f: f64) -> String {
     if f == f.floor() {
         return format!("{:.1}", f);
     }
-    format!("{}", f)
+    let text = format!("{}", f);
+    let digits = text.chars().filter(|c| c.is_ascii_digit()).count();
+    if digits < 15 {
+        return text;
+    }
+    // Where two texts are equally near, the last digit is the even one, as in CPython.
+    let places = text.chars().rev().take_while(|c| *c != '.').count();
+    let exact = fixed(f, places);
+    match exact.parse::<f64>() {
+        Ok(v) if v == f => exact,
+        _ => text,
+    }
 }
 
 fn str_repr(st: &str) -> String {
@@ -627,19 +653,26 @@ impl Interp {
     }
 
     fn exec(&mut self, st: &Stmt, env: &Env) -> R<Flow> {
-        match st {
-            Stmt::Expr(e) => {
+        match &st.kind {
+            Kind::Expr(e) => {
                 self.eval(e, env)?;
                 Ok(Flow::Next)
             }
-            Stmt::Assign(targets, value) => {
+            Kind::Assign(targets, value) => {
                 let v = self.eval(value, env)?;
                 for t in targets.iter() {
                     self.assign(t, v.clone(), env)?;
                 }
                 Ok(Flow::Next)
             }
-            Stmt::AugAssign(target, op, value) => {
+            Kind::Annotated(target, _, value) => {
+                if let Some(value) = value {
+                    let v = self.eval(value, env)?;
+                    self.assign(target, v, env)?;
+                }
+                Ok(Flow::Next)
+            }
+            Kind::AugAssign(target, op, value) => {
                 let cur = self.eval(target, env)?;
                 let rhs = self.eval(value, env)?;
                 if op.as_str() == "+" {
@@ -655,11 +688,11 @@ impl Interp {
                 self.assign(target, nv, env)?;
                 Ok(Flow::Next)
             }
-            Stmt::If(cond, body, orelse) => {
+            Kind::If(cond, body, orelse) => {
                 let c = self.eval(cond, env)?;
                 if self.truthy(&c)? { self.exec_block(body, env) } else { self.exec_block(orelse, env) }
             }
-            Stmt::While(cond, body, orelse) => {
+            Kind::While(cond, body, orelse) => {
                 loop {
                     let c = self.eval(cond, env)?;
                     if !self.truthy(&c)? {
@@ -673,7 +706,7 @@ impl Interp {
                 }
                 self.exec_block(orelse, env)
             }
-            Stmt::For(target, iter, body, orelse) => {
+            Kind::For(target, iter, body, orelse) => {
                 let it = self.eval(iter, env)?;
                 if let Value::Range(a, b, step) = it {
                     let mut i = a;
@@ -699,12 +732,12 @@ impl Interp {
                 }
                 self.exec_block(orelse, env)
             }
-            Stmt::Def(def) => {
+            Kind::Def(def) => {
                 let f = self.make_function(def, env)?;
                 self.set_var(&def.name, f, env);
                 Ok(Flow::Next)
             }
-            Stmt::Class(name, bases, body) => {
+            Kind::Class(name, bases, body) => {
                 let mut base_classes = Vec::new();
                 for b in bases.iter() {
                     let v = self.eval(b, env)?;
@@ -728,29 +761,29 @@ impl Interp {
                 self.set_var(name, Value::Class(cls), env);
                 Ok(Flow::Next)
             }
-            Stmt::Return(e) => {
+            Kind::Return(e) => {
                 let v = match e {
                     Some(e) => self.eval(e, env)?,
                     None => Value::None,
                 };
                 Ok(Flow::Return(v))
             }
-            Stmt::Break => Ok(Flow::Break),
-            Stmt::Continue => Ok(Flow::Continue),
-            Stmt::Pass => Ok(Flow::Next),
-            Stmt::Global(names) => {
+            Kind::Break => Ok(Flow::Break),
+            Kind::Continue => Ok(Flow::Continue),
+            Kind::Pass => Ok(Flow::Next),
+            Kind::Global(names) => {
                 for n in names.iter() {
                     env.borrow_mut().globals.push(n.clone());
                 }
                 Ok(Flow::Next)
             }
-            Stmt::Nonlocal(names) => {
+            Kind::Nonlocal(names) => {
                 for n in names.iter() {
                     env.borrow_mut().nonlocals.push(n.clone());
                 }
                 Ok(Flow::Next)
             }
-            Stmt::Try(body, handlers, orelse, finally) => {
+            Kind::Try(body, handlers, orelse, finally) => {
                 let first = self.exec_block(body, env);
                 let result = match first {
                     Err(exc) => {
@@ -788,7 +821,7 @@ impl Interp {
                 }
                 result
             }
-            Stmt::Raise(e) => {
+            Kind::Raise(e) => {
                 let v = match e {
                     Some(e) => self.eval(e, env)?,
                     None => match self.cur_exc.last() {
@@ -805,7 +838,7 @@ impl Interp {
                     _ => Err(self.err("TypeError", "exceptions must derive from BaseException")),
                 }
             }
-            Stmt::Assert(cond, msg) => {
+            Kind::Assert(cond, msg) => {
                 let c = self.eval(cond, env)?;
                 if self.truthy(&c)? {
                     return Ok(Flow::Next);
@@ -821,7 +854,7 @@ impl Interp {
                     }
                 }
             }
-            Stmt::Del(targets) => {
+            Kind::Del(targets) => {
                 for t in targets.iter() {
                     match t {
                         Expr::Name(n) => {
@@ -859,7 +892,7 @@ impl Interp {
                 }
                 Ok(Flow::Next)
             }
-            Stmt::Import(name) => {
+            Kind::Import(name) => {
                 Err(self.err("ImportError", &format!("import is not supported by this interpreter: {}", name)))
             }
         }
@@ -1861,7 +1894,15 @@ impl Interp {
             "-" => x - y,
             "*" => x * y,
             "/" => x / y,
-            "//" => (x / y).floor(),
+            "//" => {
+                let rem = x % y;
+                let mut div = (x - rem) / y;
+                if rem != 0.0 && ((rem < 0.0) != (y < 0.0)) {
+                    div -= 1.0;
+                }
+                let whole = div.floor();
+                if div - whole > 0.5 { whole + 1.0 } else { whole }
+            }
             "%" => {
                 let rem = x % y;
                 if rem != 0.0 && ((rem < 0.0) != (y < 0.0)) { rem + y } else { rem }

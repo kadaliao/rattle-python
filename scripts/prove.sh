@@ -14,6 +14,8 @@
 # verdict. With none given, all of them run. A step that finished is skipped
 # when you run the script again, so delete OUT_DIR to start over.
 #
+# OPT_LEVEL sets how much the executable is optimized: -O3, unless you set it to -O0 to -O2.
+#
 # Each step calls the compiler with the arguments that Rattle's bazel/proofs.bzl,
 # logic.bzl and rules.bzl give it. THREADS sets how many threads a proof uses.
 set -euo pipefail
@@ -25,7 +27,7 @@ compiler=$R/build/rattle
 [ $# -gt 0 ] || set -- list logic interfaces contracts python library bodies verdict
 # The interpreter's folder in RATTLE_DIR, and the name of its theorem. demo/catch-a-bug.sh changes them.
 crate_dir=${CRATE_DIR:-examples/python} theorem_name=${THEOREM_NAME:-python}
-THREADS=${THREADS:-$(nproc)}
+THREADS=${THREADS:-$(nproc)} OPT_LEVEL=${OPT_LEVEL--O3}
 export LC_ALL=C GLIBC_TUNABLES=glibc.malloc.top_pad=67108864:glibc.malloc.hugetlb=1:glibc.malloc.tcache_count=1000
 cd "$R"
 if [ -z "${CRATE_DIR:-}" ]; then mkdir -p examples/python/src && cp "$repo"/src/*.rs examples/python/src/; fi
@@ -138,7 +140,7 @@ for phase; do
         plain "$c.rtb" bodies "$c" $(each --interface rti ${DEPS[$c]}) $(each --codegen-interface rtc ${DEPS[$c]}) \
           --export-output "$out/$c.rtg" "$(root "$c")"
       done; echo "   $(ls "$out"/*.rtb | wc -l) bodies" ;;
-    verdict) run python.verdict verdict python linux --checked-logic "$out/checked_linux_logic" \
+    verdict) run python.verdict verdict python linux $OPT_LEVEL --checked-logic "$out/checked_linux_logic" \
         $(each --bodies rtb $LIBS python) $(each "" theorem $LIBS python)
       install -m 755 "$out/python.verdict" "$out/python"
       echo "   $out/python"; echo "   sha256 $(sha256sum "$out/python" | cut -d' ' -f1)" ;;

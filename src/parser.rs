@@ -143,8 +143,9 @@ impl Parser {
     }
 
     fn parse_stmt(&mut self, out: &mut Vec<Stmt>) -> P<()> {
+        let line = self.line();
         if self.accept_kw("if") {
-            let s = self.parse_if()?;
+            let s = self.parse_if(line)?;
             out.push(s);
             return Ok(());
         }
@@ -152,7 +153,7 @@ impl Parser {
             let cond = self.parse_test()?;
             let body = self.parse_block()?;
             let orelse = if self.accept_kw("else") { self.parse_block()? } else { Vec::new() };
-            out.push(Stmt::While(cond, body, orelse));
+            out.push(Stmt { line, kind: Kind::While(cond, body, orelse) });
             return Ok(());
         }
         if self.accept_kw("for") {
@@ -163,7 +164,7 @@ impl Parser {
             let iter = self.parse_testlist()?;
             let body = self.parse_block()?;
             let orelse = if self.accept_kw("else") { self.parse_block()? } else { Vec::new() };
-            out.push(Stmt::For(target, iter, body, orelse));
+            out.push(Stmt { line, kind: Kind::For(target, iter, body, orelse) });
             return Ok(());
         }
         if self.accept_kw("def") {
@@ -171,11 +172,9 @@ impl Parser {
             self.expect_op("(")?;
             let (params, vararg, kwarg) = self.parse_params(")")?;
             self.expect_op(")")?;
-            if self.accept_op("->") {
-                self.parse_test()?;
-            }
+            let returns = if self.accept_op("->") { Some(self.parse_test()?) } else { None };
             let body = self.parse_block()?;
-            out.push(Stmt::Def(Rc::new(FuncDef { name, params, vararg, kwarg, body })));
+            out.push(Stmt { line, kind: Kind::Def(Rc::new(FuncDef { name, params, vararg, kwarg, returns, body })) });
             return Ok(());
         }
         if self.accept_kw("class") {
@@ -196,7 +195,7 @@ impl Parser {
                 self.expect_op(")")?;
             }
             let body = self.parse_block()?;
-            out.push(Stmt::Class(name, bases, body));
+            out.push(Stmt { line, kind: Kind::Class(name, bases, body) });
             return Ok(());
         }
         if self.accept_kw("try") {
@@ -216,7 +215,7 @@ impl Parser {
             }
             let orelse = if self.accept_kw("else") { self.parse_block()? } else { Vec::new() };
             let finally = if self.accept_kw("finally") { self.parse_block()? } else { Vec::new() };
-            out.push(Stmt::Try(body, handlers, orelse, finally));
+            out.push(Stmt { line, kind: Kind::Try(body, handlers, orelse, finally) });
             return Ok(());
         }
         if self.is_op("@") {
@@ -229,17 +228,18 @@ impl Parser {
     }
 
     // The `if` or `elif` is already consumed.
-    fn parse_if(&mut self) -> P<Stmt> {
+    fn parse_if(&mut self, line: usize) -> P<Stmt> {
         let cond = self.parse_test()?;
         let body = self.parse_block()?;
         let mut orelse = Vec::new();
+        let next = self.line();
         if self.accept_kw("elif") {
-            let nested = self.parse_if()?;
+            let nested = self.parse_if(next)?;
             orelse.push(nested);
         } else if self.accept_kw("else") {
             orelse = self.parse_block()?;
         }
-        Ok(Stmt::If(cond, body, orelse))
+        Ok(Stmt { line, kind: Kind::If(cond, body, orelse) })
     }
 
     fn parse_params(&mut self, end: &str) -> P<(Vec<Param>, Option<String>, Option<String>)> {
@@ -259,11 +259,9 @@ impl Parser {
             } else if self.accept_op("/") {
             } else {
                 let name = self.expect_name()?;
-                if end == ")" && self.accept_op(":") {
-                    self.parse_test()?;
-                }
+                let typ = if end == ")" && self.accept_op(":") { Some(self.parse_test()?) } else { None };
                 let default = if self.accept_op("=") { Some(self.parse_test()?) } else { None };
-                params.push(Param { name, default });
+                params.push(Param { name, typ, default });
             }
             if !self.accept_op(",") {
                 break;
@@ -278,8 +276,9 @@ impl Parser {
 
     fn parse_simple_line(&mut self, out: &mut Vec<Stmt>) -> P<()> {
         loop {
-            let s = self.parse_simple()?;
-            out.push(s);
+            let line = self.line();
+            let kind = self.parse_simple()?;
+            out.push(Stmt { line, kind });
             if self.accept_op(";") {
                 if self.is_newline() || self.is_eof() {
                     break;
@@ -298,22 +297,22 @@ impl Parser {
         self.err("invalid syntax")
     }
 
-    fn parse_simple(&mut self) -> P<Stmt> {
+    fn parse_simple(&mut self) -> P<Kind> {
         if self.accept_kw("pass") {
-            return Ok(Stmt::Pass);
+            return Ok(Kind::Pass);
         }
         if self.accept_kw("break") {
-            return Ok(Stmt::Break);
+            return Ok(Kind::Break);
         }
         if self.accept_kw("continue") {
-            return Ok(Stmt::Continue);
+            return Ok(Kind::Continue);
         }
         if self.accept_kw("return") {
             if self.at_stmt_end() {
-                return Ok(Stmt::Return(None));
+                return Ok(Kind::Return(None));
             }
             let e = self.parse_testlist()?;
-            return Ok(Stmt::Return(Some(e)));
+            return Ok(Kind::Return(Some(e)));
         }
         if self.is_kw("global") || self.is_kw("nonlocal") {
             let is_global = self.is_kw("global");
@@ -323,22 +322,22 @@ impl Parser {
             while self.accept_op(",") {
                 names.push(self.expect_name()?);
             }
-            return Ok(if is_global { Stmt::Global(names) } else { Stmt::Nonlocal(names) });
+            return Ok(if is_global { Kind::Global(names) } else { Kind::Nonlocal(names) });
         }
         if self.accept_kw("raise") {
             if self.at_stmt_end() {
-                return Ok(Stmt::Raise(None));
+                return Ok(Kind::Raise(None));
             }
             let e = self.parse_test()?;
             if self.accept_kw("from") {
                 self.parse_test()?;
             }
-            return Ok(Stmt::Raise(Some(e)));
+            return Ok(Kind::Raise(Some(e)));
         }
         if self.accept_kw("assert") {
             let cond = self.parse_test()?;
             let msg = if self.accept_op(",") { Some(self.parse_test()?) } else { None };
-            return Ok(Stmt::Assert(cond, msg));
+            return Ok(Kind::Assert(cond, msg));
         }
         if self.accept_kw("del") {
             let t = self.parse_target_list()?;
@@ -350,7 +349,7 @@ impl Parser {
                     v
                 }
             };
-            return Ok(Stmt::Del(targets));
+            return Ok(Kind::Del(targets));
         }
         if self.is_kw("import") || self.is_kw("from") {
             let mut text = String::new();
@@ -366,7 +365,7 @@ impl Parser {
                 }
                 self.advance();
             }
-            return Ok(Stmt::Import(text));
+            return Ok(Kind::Import(text));
         }
         let first = self.parse_testlist()?;
         if self.is_op("=") {
@@ -380,7 +379,7 @@ impl Parser {
                 Some(v) => v,
                 None => return self.err("invalid syntax"),
             };
-            return Ok(Stmt::Assign(exprs, value));
+            return Ok(Kind::Assign(exprs, value));
         }
         let t = self.peek().clone();
         if let Tok::Op(o) = t {
@@ -391,21 +390,16 @@ impl Parser {
                 self.advance();
                 let value = self.parse_testlist()?;
                 let op = s[..s.len() - 1].to_string();
-                return Ok(Stmt::AugAssign(first, op, value));
+                return Ok(Kind::AugAssign(first, op, value));
             }
             if s == ":" && matches!(first, Expr::Name(_)) {
                 self.advance();
-                self.parse_test()?;
-                if self.accept_op("=") {
-                    let value = self.parse_testlist()?;
-                    let mut targets = Vec::new();
-                    targets.push(first);
-                    return Ok(Stmt::Assign(targets, value));
-                }
-                return Ok(Stmt::Pass);
+                let typ = self.parse_test()?;
+                let value = if self.accept_op("=") { Some(self.parse_testlist()?) } else { None };
+                return Ok(Kind::Annotated(first, typ, value));
             }
         }
-        Ok(Stmt::Expr(first))
+        Ok(Kind::Expr(first))
     }
 
     fn at_expr_end(&self) -> bool {
@@ -455,8 +449,8 @@ impl Parser {
             self.expect_op(":")?;
             let body_expr = self.parse_test()?;
             let mut body = Vec::new();
-            body.push(Stmt::Return(Some(body_expr)));
-            let def = FuncDef { name: "<lambda>".to_string(), params, vararg, kwarg, body };
+            body.push(Stmt { line: self.line(), kind: Kind::Return(Some(body_expr)) });
+            let def = FuncDef { name: "<lambda>".to_string(), params, vararg, kwarg, returns: None, body };
             return Ok(Expr::Lambda(Rc::new(def)));
         }
         let e = self.parse_or()?;

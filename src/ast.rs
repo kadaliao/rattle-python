@@ -44,6 +44,7 @@ pub enum Expr {
 
 pub struct Param {
     pub name: String,
+    pub typ: Option<Expr>,
     pub default: Option<Expr>,
 }
 
@@ -52,6 +53,7 @@ pub struct FuncDef {
     pub params: Vec<Param>,
     pub vararg: Option<String>,
     pub kwarg: Option<String>,
+    pub returns: Option<Expr>,
     pub body: Vec<Stmt>,
 }
 
@@ -61,9 +63,16 @@ pub struct Handler {
     pub body: Vec<Stmt>,
 }
 
-pub enum Stmt {
+pub struct Stmt {
+    pub line: usize,
+    pub kind: Kind,
+}
+
+pub enum Kind {
     Expr(Expr),
     Assign(Vec<Expr>, Expr),
+    // name, annotation, value
+    Annotated(Expr, Expr, Option<Expr>),
     AugAssign(Expr, String, Expr),
     If(Expr, Vec<Stmt>, Vec<Stmt>),
     While(Expr, Vec<Stmt>, Vec<Stmt>),

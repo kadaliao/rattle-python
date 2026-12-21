@@ -1,12 +1,15 @@
-// A Python interpreter, written in Rattle's Rust dialect.
+// A Python interpreter and compiler, written in Rattle's Rust dialect.
 //
 // usage: python FILE.py
 //        python -c 'print(1 + 2)'
+//        python --emit FILE.py    writes the program out as Rattle code
 
 mod ast;
+mod emit;
 mod interp;
 mod lexer;
 mod parser;
+mod types;
 
 use std::env;
 use std::fs;
@@ -32,16 +35,18 @@ fn main() {
 // Runs the program that the arguments name, and returns the exit code.
 fn run(args: Vec<String>) -> i32 {
     if args.len() < 2 {
-        eprintln!("usage: python FILE.py | python -c CODE");
+        eprintln!("usage: python FILE.py | python -c CODE | python --emit FILE.py");
         return 2;
     }
+    let emits = args[1].as_str() == "--emit" && args.len() > 2;
     let (name, src) = if args[1].as_str() == "-c" && args.len() > 2 {
         ("<string>".to_string(), args[2].clone())
     } else {
-        match fs::read_to_string(args[1].as_str()) {
-            Ok(text) => (args[1].clone(), text),
+        let file = &args[if emits { 2 } else { 1 }];
+        match fs::read_to_string(file.as_str()) {
+            Ok(text) => (file.clone(), text),
             Err(_) => {
-                eprintln!("python: can't open file '{}'", args[1]);
+                eprintln!("python: can't open file '{}'", file);
                 return 2;
             }
         }
@@ -61,6 +66,22 @@ fn run(args: Vec<String>) -> i32 {
             return 1;
         }
     };
+    if emits {
+        let base = match name.split('/').last() {
+            Some(b) => b.to_string(),
+            None => name.clone(),
+        };
+        return match emit::compile(prog, &base) {
+            Ok(code) => {
+                print!("{}", code);
+                0
+            }
+            Err(msg) => {
+                eprintln!("{}: {}", name, msg);
+                1
+            }
+        };
+    }
     let mut it = interp::Interp::new();
     match it.run(&prog) {
         Ok(()) => 0,
