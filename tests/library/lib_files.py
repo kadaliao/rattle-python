@@ -8,7 +8,7 @@ def err(f):
     except Exception as e:
         print(type(e).__name__, e)
 
-P = "/tmp/claude-501/x_t2.txt"
+P = "/tmp/rattle-python-test-2.txt"
 s = StringIO()
 print("a", 1, file=s)
 s.write("é\n")
