@@ -1,6 +1,6 @@
 # rattle-python
 
-A Python compiler written in [Rattle](https://github.com/anthropics/rattle), Anthropic's Rust-like language with machine-checked proofs. It turns a Python program into a Linux executable that comes with a proof that it's memory safe.
+Python, implemented in [Rattle](https://github.com/anthropics/rattle), Anthropic's Rust-like language with machine-checked proofs. CPython is Python in C, PyPy is Python in RPython, and RustPython is Python in Rust. This is Python in Rattle: it compiles a Python program into a Linux executable that comes with a proof that it's memory safe.
 
 - **It runs real Python**: classes, exceptions, generators, `async`, closures, decorators, `match`, metaclasses, big integers, `exec` and `eval`, and about 200 modules of the standard library.
 - **It runs well-known packages unchanged**: Flask serves web pages, requests talks HTTP, and Jinja2, rich, Pygments, PyYAML, BeautifulSoup, click and 30 more print the same as in CPython, though not faster.
@@ -139,6 +139,7 @@ The programs in [`bench/small/`](bench/small) are all loops, numbers and lists, 
 
 **The language** is Python 3.13: classes with metaclasses, descriptors and operators, exceptions and exception groups, generators, `async`, closures, decorators, `with`, `match`, type parameters, f-strings, and sets, dicts and big integers. These work in another way than in CPython, or not at all:
 
+- There is no interactive prompt, and no command that runs a `.py` file directly. A program is compiled first, and then you run its executable.
 - `exec`, `eval` and `compile` run strings of code with an interpreter that is part of the executable, and is proved with it. That code is much slower than compiled code, and it can only import the modules that the program has.
 - An `int` whose type is known has 64 bits, and the program stops with an error if a result doesn't fit. It never goes on with a wrong number. With `--big-ints`, ints have any size, but loops over them are 3 to 18 times slower.
 - Every module is found when the program is compiled. The compiler finds most modules that a program imports by a computed name. Others have to be named with `--include`. Finders that a program adds to `sys.meta_path` can give the parts of a package, as six does, but not modules of their own.
@@ -174,7 +175,7 @@ A program can still stop with an error, or run out of memory.
 
 The sources are written in Rattle's [Rust dialect](https://github.com/anthropics/rattle/blob/main/rattle/tests/dialect/README.md). So they are `.rs` files that are also valid Rust, and rustc compiles them too, though without any proof. They don't use Rattle's contracts, which state what a function does and prove it.
 
-Python has other compilers, such as [Nuitka](https://github.com/Nuitka/Nuitka), [mypyc](https://github.com/mypyc/mypyc) and [Codon](https://github.com/exaloop/codon). They are more mature, and Nuitka supports all of the language and its packages. What's different here is the proof.
+Python has other implementations, such as [PyPy](https://pypy.org) and [RustPython](https://github.com/RustPython/RustPython), and other compilers, such as [Nuitka](https://github.com/Nuitka/Nuitka), [mypyc](https://github.com/mypyc/mypyc) and [Codon](https://github.com/exaloop/codon). They are more mature, and Nuitka supports all of the language and its packages. What's different here is the proof.
 
 ## Try it
 
@@ -214,6 +215,8 @@ tests/fuzz.py ./rattle-python 50    # 50 random programs
 [`bench/pyperformance.sh`](bench/pyperformance.sh) and [`bench/small.sh`](bench/small.sh) repeat the measurements above.
 
 ## How it works
+
+The implementation has four parts: a compiler, a runtime, the standard library, and an interpreter for `exec` and `eval`. The standard library is in Python, and the rest is in Rattle.
 
 The compiler follows every value through the whole program, with the modules that it imports, until the types no longer change. Then it writes one Rattle program, which calls the runtime for everything that Python does on its own: text, lists, dicts, exceptions, and values of unknown type. For this function:
 

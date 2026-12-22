@@ -1,6 +1,6 @@
 # rattle-python
 
-用 [Rattle](https://github.com/anthropics/rattle) 写的 Python 编译器。Rattle 是 Anthropic 推出的类 Rust 语言，程序要经过机器检查的证明才能编译。它把 Python 程序编译成 Linux 可执行文件，每个文件都附带一份内存安全的证明。
+用 [Rattle](https://github.com/anthropics/rattle) 实现的 Python。Rattle 是 Anthropic 推出的类 Rust 语言，程序要经过机器检查的证明才能编译。CPython 是用 C 实现的 Python，PyPy 用的是 RPython，RustPython 用的是 Rust，这个项目用的是 Rattle。它把 Python 程序编译成 Linux 可执行文件，每个文件都附带一份内存安全的证明。
 
 - **能跑真正的 Python**：类、异常、生成器、`async`、闭包、装饰器、`match`、元类、大整数、`exec` 和 `eval`，以及标准库里大约 200 个模块。
 - **能直接跑知名的第三方包**：Flask 能提供网页，requests 能收发 HTTP，Jinja2、rich、Pygments、PyYAML、BeautifulSoup、click 等 38 个包的输出和 CPython 相同，只是没有变快。
@@ -139,6 +139,7 @@ real	0m0.090s
 
 **语言**是 Python 3.13：带元类、描述符和运算符的类，异常和异常组，生成器，`async`，闭包，装饰器，`with`，`match`，类型参数，f-string，以及集合、字典和大整数。下面这些和 CPython 的做法不同，或者不支持：
 
+- 没有交互模式，也没有直接运行 `.py` 文件的命令。要先编译程序，再运行生成的可执行文件。
 - `exec`、`eval` 和 `compile` 用一个内置在可执行文件里的解释器来运行字符串形式的代码，这个解释器也一起证明过。这些代码比编译后的代码慢得多，而且只能导入程序本身已有的模块。
 - 类型能推断出来的 `int` 是 64 位的，结果放不下时程序报错停下，绝不会带着错误的数字继续跑。加上 `--big-ints`，整数可以任意大，但对它们的循环会慢 3 到 18 倍。
 - 所有模块都在编译时找好。程序用算出来的名字导入的模块，编译器大多能找到，找不到的要用 `--include` 写明。程序加进 `sys.meta_path` 的查找器能提供一个包下面的模块（six 就是这样做的），但不能提供顶层的模块。
@@ -174,7 +175,7 @@ attrs, beautifulsoup4, cachetools, click, decorator, Flask, h11, hpack, idna, Ji
 
 源码用的是 Rattle 的 [Rust 方言](https://github.com/anthropics/rattle/blob/main/rattle/tests/dialect/README.md)，所以都是 `.rs` 文件，同时也是合法的 Rust，用 rustc 也能编译，只是那样就没有证明了。代码里没有用到 Rattle 的契约（写明一个函数做什么，并证明它确实这样做）。
 
-Python 已经有别的编译器，比如 [Nuitka](https://github.com/Nuitka/Nuitka)、[mypyc](https://github.com/mypyc/mypyc) 和 [Codon](https://github.com/exaloop/codon)。它们更成熟，Nuitka 支持全部语法和第三方包。这个项目的不同之处在于证明。
+Python 已经有别的实现，比如 [PyPy](https://pypy.org) 和 [RustPython](https://github.com/RustPython/RustPython)，也有别的编译器，比如 [Nuitka](https://github.com/Nuitka/Nuitka)、[mypyc](https://github.com/mypyc/mypyc) 和 [Codon](https://github.com/exaloop/codon)。它们更成熟，Nuitka 支持全部语法和第三方包。这个项目的不同之处在于证明。
 
 ## 试用
 
@@ -214,6 +215,8 @@ tests/fuzz.py ./rattle-python 50    # 50 个随机程序
 [`bench/pyperformance.sh`](bench/pyperformance.sh) 和 [`bench/small.sh`](bench/small.sh) 可以重复上面的测速。
 
 ## 工作原理
+
+整个实现有四部分：编译器、运行时库、标准库，以及给 `exec` 和 `eval` 用的解释器。标准库是用 Python 写的，其余都是用 Rattle 写的。
 
 编译器跟踪每个值在整个程序里（包括它导入的模块）的流向，直到类型不再变化。然后它写出一个 Rattle 程序，Python 自带的功能都交给运行时库：文本、列表、字典、异常，以及类型未知的值。对这个函数：
 
