@@ -1,127 +1,193 @@
 # rattle-python
 
-A Python compiler and interpreter written in [Rattle](https://github.com/anthropics/rattle), Anthropic's Rust-like language with machine-checked proofs.
+A Python compiler written in [Rattle](https://github.com/anthropics/rattle), Anthropic's Rust-like language with machine-checked proofs. It turns a Python program into a Linux executable that comes with a proof that it's memory safe.
 
-- **The compiler** turns a typed subset of Python into machine code that runs 5 to 67 times as fast as CPython 3.10 on 11 benchmark programs. Each executable that it makes comes with a proof that it's memory safe. No proof is written by hand.
-- **The interpreter** runs more of Python, such as classes and exceptions, but slower than CPython. It's proved memory safe too, and so is the compiler.
+- **It runs real Python**: classes, exceptions, generators, `async`, closures, decorators, `match`, metaclasses, big integers, `exec` and `eval`, and about 200 modules of the standard library.
+- **It runs well-known packages unchanged**: Flask serves web pages, requests talks HTTP, and Jinja2, rich, Pygments, PyYAML, BeautifulSoup, click and 30 more print the same as in CPython, though not faster.
+- **It runs 35 programs of [pyperformance](https://github.com/python/pyperformance)**, Python's own benchmark suite, without changing a line. On average they're 3.6 to 3.9 times as fast as in CPython 3.10. Code whose types the compiler can work out gains the most: up to 36 times.
+- **The proof covers everything in the executable**, down to the memory allocator. No proof is written by hand. The compiler itself is proved too.
 
 [中文说明](README.zh-CN.md)
 
 ```console
-$ cat fib.py
-def fib(n):
-    if n < 2:
-        return n
-    return fib(n - 1) + fib(n - 2)
+$ cat shapes.py
+from dataclasses import dataclass
 
-print(fib(34))
-$ scripts/compile.sh ~/rattle/rattle out fib.py   # on an M1 Max
-fib: compiled and verified in 19 s
-$ time python3 fib.py   # on the Intel machine below
-5702887
-real	0m2.088s
-$ time ./fib
-5702887
-real	0m0.044s
+@dataclass
+class Circle:
+    r: float
+
+    def area(self):
+        return 3.14159 * self.r ** 2
+
+shapes = [Circle(i / 10) for i in range(5_000_000)]
+print(f"{sum(c.area() for c in shapes):.6g}")
+$ scripts/compile.sh ~/rattle/rattle out shapes.py   # on an M1 Max
+shapes: compiled and verified in 39 s
+$ time python3 shapes.py   # on the AMD machine below
+1.309e+18
+real	0m5.664s
+$ time ./shapes
+1.309e+18
+real	0m0.090s
 ```
 
 This is an independent project, not made or endorsed by Anthropic.
 
 ## Speed
 
-The programs in [`bench/compiled/`](bench/compiled) print the same output in both. Times are in seconds, start to finish: the shortest of 5 runs for the compiled program, and of 3 for CPython.
+We timed on two cloud machines: one with 2 cores of an Intel Haswell processor, and one with 2 cores of an AMD EPYC 7K62. Both run Linux with CPython 3.10.12.
+
+### pyperformance
+
+These are the unmodified programs, compiled with the proof. A time is that of one run of the benchmark, in milliseconds: the shortest of 5 values.
+
+| Benchmark | Intel: compiled | Intel: CPython | AMD: compiled | AMD: CPython |
+|---|---|---|---|---|
+| `richards_super` | 3.99 (**36×** faster) | 142 | 3.32 (**33×** faster) | 110 |
+| `float` | 8.00 (**21×** faster) | 164 | 4.15 (**29×** faster) | 121 |
+| `richards` | 3.56 (**31×** faster) | 112 | 3.13 (**29×** faster) | 90.6 |
+| `go` | 20.8 (**16×** faster) | 341 | 15.2 (**17×** faster) | 264 |
+| `nbody` | 15.4 (**13×** faster) | 199 | 11.1 (**13×** faster) | 146 |
+| `hexiom` | 1.37 (**9.8×** faster) | 13.5 | 1.01 (**10×** faster) | 10.5 |
+| `deepcopy_memo` | 0.0069 (**11×** faster) | 0.077 | 0.0061 (**9.5×** faster) | 0.058 |
+| `coroutines` | 6.30 (**7.7×** faster) | 48.2 | 4.32 (**8.3×** faster) | 36.0 |
+| `chaos` | 23.2 (**6.7×** faster) | 156 | 20.4 (**6.3×** faster) | 128 |
+| `scimark_monte_carlo` | 22.4 (**7.2×** faster) | 160 | 22.5 (**5.5×** faster) | 124 |
+| `fannkuch` | 153 (**4.6×** faster) | 711 | 102 (**5.5×** faster) | 556 |
+| `json_dumps` | 3.03 (**6.3×** faster) | 19.1 | 2.69 (**5.4×** faster) | 14.5 |
+| `deepcopy` | 0.094 (**6.8×** faster) | 0.639 | 0.091 (**5.3×** faster) | 0.486 |
+| `generators` | 17.4 (**4.7×** faster) | 82.1 | 11.4 (**5.1×** faster) | 57.8 |
+| `regex_effbot` | 0.917 (**4.6×** faster) | 4.21 | 0.699 (**5.0×** faster) | 3.51 |
+| `scimark_fft` | 109 (**5.3×** faster) | 576 | 92.8 (**5.0×** faster) | 464 |
+| `nqueens` | 28.0 (**5.3×** faster) | 148 | 22.3 (**4.9×** faster) | 110 |
+| `raytrace` | 121 (**5.7×** faster) | 691 | 121 (**4.7×** faster) | 572 |
+| `comprehensions` | 0.0075 (**5.1×** faster) | 0.038 | 0.0064 (**4.7×** faster) | 0.030 |
+| `deltablue` | 2.32 (**4.8×** faster) | 11.1 | 2.11 (**4.2×** faster) | 8.89 |
+| `scimark_lu` | 46.9 (**4.9×** faster) | 228 | 48.6 (**3.8×** faster) | 186 |
+| `typing_runtime_protocols` | 0.159 (**4.6×** faster) | 0.736 | 0.158 (**3.7×** faster) | 0.592 |
+| `spectral_norm` | 60.2 (**3.7×** faster) | 224 | 51.3 (**3.6×** faster) | 187 |
+| `scimark_sor` | 65.6 (**4.5×** faster) | 296 | 67.7 (**3.5×** faster) | 235 |
+| `scimark_sparse_mat_mult` | 2.06 (**3.7×** faster) | 7.64 | 1.64 (**3.4×** faster) | 5.52 |
+| `crypto_pyaes` | 54.0 (**3.2×** faster) | 173 | 42.6 (**3.2×** faster) | 137 |
+| `json_loads` | 0.012 (**3.0×** faster) | 0.037 | 0.0093 (**3.2×** faster) | 0.029 |
+| `btree` | 1203 (**3.6×** faster) | 4333 | 1077 (**3.0×** faster) | 3217 |
+| `deepcopy_reduce` | 0.0014 (**4.0×** faster) | 0.0056 | 0.0015 (**2.9×** faster) | 0.0043 |
+| `async_generators` | 234 (**2.7×** faster) | 623 | 188 (**2.5×** faster) | 477 |
+| `mdp` | 2261 (**2.1×** faster) | 4803 | 1780 (**2.2×** faster) | 3946 |
+| `meteor_contest` | 73.5 (**2.3×** faster) | 166 | 56.7 (**2.2×** faster) | 122 |
+| `bpe_tokeniser` | 3877 (**2.2×** faster) | 8343 | 3093 (**2.0×** faster) | 6257 |
+| `logging_silent` | 0.0001 (**3.0×** faster) | 0.0003 | 0.0001 (**2.0×** faster) | 0.0002 |
+| `decimal_pi` | 208 (**2.0×** faster) | 410 | 173 (**1.9×** faster) | 323 |
+| `pyflate` | 514 (**2.1×** faster) | 1054 | 466 (**1.7×** faster) | 774 |
+| `tomli_loads` | 2212 (**2.0×** faster) | 4325 | 2051 (**1.6×** faster) | 3186 |
+| `logging_simple` | 0.0096 (**1.4×** faster) | 0.013 | 0.0076 (**1.2×** faster) | 0.0092 |
+| `logging_format` | 0.011 (**1.4×** faster) | 0.015 | 0.0091 (**1.2×** faster) | 0.011 |
+| `pprint_safe_repr` | 1041 (**1.4×** faster) | 1446 | 1093 (**1.1×** faster) | 1155 |
+| `pprint_pformat` | 2218 (**1.4×** faster) | 2997 | 2282 (same) | 2376 |
+| `pidigits` | 330 (0.8×, slower) | 263 | 207 (same) | 206 |
+| `telco` | 8.95 (**1.1×** faster) | 9.86 | 8.83 (same) | 8.41 |
+| `genshi_text` | 58.2 (0.7×, slower) | 43.4 | 52.8 (0.6×, slower) | 31.8 |
+| `genshi_xml` | 189 (0.5×, slower) | 93.5 | 148 (0.5×, slower) | 71.6 |
+| **Geometric mean** | **3.9×** faster | | **3.6×** faster | |
+
+The table leaves out the programs of pyperformance that need big packages, such as Django and SQLAlchemy, or modules that we don't have. One more that we tried, `sqlglot_v2`, stops with an error in CPython 3.13 itself.
+
+### Packages
+
+The programs in [`bench/packages/`](bench/packages) use packages as they come, compiled with the proof. Each prints how long its loop took. The table has the shortest of 3 runs, in seconds.
+
+| Package | What the program does | Intel: compiled | Intel: CPython | AMD: compiled | AMD: CPython |
+|---|---|---|---|---|---|
+| qrcode | Makes QR codes: bits and lists | 0.537 (**2.2×** faster) | 1.191 | 0.465 (**1.9×** faster) | 0.904 |
+| PyYAML | Parses and writes YAML | 0.898 (same) | 0.929 | 0.777 (0.9×, slower) | 0.710 |
+| rsa | Signs and checks messages: big integers | 1.186 (0.9×, slower) | 1.015 | 0.903 (0.9×, slower) | 0.774 |
+| tomlkit | Parses and writes TOML, keeping the comments | 0.340 (same) | 0.356 | 0.294 (0.8×, slower) | 0.245 |
+| Jinja2 | Renders a page with a loop, filters, macros and inheritance | 0.918 (0.6×, slower) | 0.582 | 0.690 (0.6×, slower) | 0.413 |
+| markdown-it-py | Renders Markdown | 2.581 (0.7×, slower) | 1.681 | 2.327 (0.5×, slower) | 1.269 |
+
+We also tried BeautifulSoup, Mako, Pygments and rich, but their proofs fail, as [below](#what-it-supports) says.
+
+### Small programs
+
+The programs in [`bench/small/`](bench/small) are all loops, numbers and lists, with types that the compiler can work out. Times are in seconds, start to finish: the shortest of 5 runs for the compiled program, and of 3 for CPython.
 
 | Program | What it does | Intel: compiled | Intel: CPython | AMD: compiled | AMD: CPython |
 |---|---|---|---|---|---|
-| `spectral_norm` | Short functions and comprehensions of floats | 0.025 (**55×** faster) | 1.366 | 0.016 (**67×** faster) | 1.073 |
-| `mandelbrot` | Floating-point arithmetic | 0.030 (**52×** faster) | 1.568 | 0.020 (**62×** faster) | 1.249 |
-| `fib` | Recursive calls, `fib(34)` | 0.044 (**47×** faster) | 2.088 | 0.037 (**43×** faster) | 1.598 |
-| `collatz` | Integer arithmetic in a loop | 0.075 (**42×** faster) | 3.122 | 0.055 (**40×** faster) | 2.207 |
-| `nbody` | Floats in lists | 0.040 (**33×** faster) | 1.311 | 0.022 (**43×** faster) | 0.953 |
-| `sorting` | A quicksort in Python, and `sorted()` | 0.127 (**17×** faster) | 2.125 | 0.096 (**15×** faster) | 1.409 |
-| `queens` | Recursive backtracking | 0.024 (**12×** faster) | 0.284 | 0.018 (**12×** faster) | 0.214 |
-| `matmul` | Lists of lists of floats | 0.145 (**12×** faster) | 1.693 | 0.074 (**16×** faster) | 1.162 |
-| `sieve` | A list of 10 million bools | 0.199 (**11×** faster) | 2.248 | 0.047 (**20×** faster) | 0.938 |
-| `dicts` | Dicts with int and string keys | 0.179 (**7×** faster) | 1.281 | 0.117 (**9×** faster) | 1.075 |
-| `strings` | Building, splitting and scanning text | 0.100 (**5×** faster) | 0.469 | 0.070 (**5×** faster) | 0.339 |
+| `spectral_norm` | Short functions and comprehensions of floats | 0.026 (**51×** faster) | 1.332 | 0.016 (**65×** faster) | 1.039 |
+| `mandelbrot` | Floating-point arithmetic | 0.030 (**53×** faster) | 1.582 | 0.020 (**63×** faster) | 1.255 |
+| `nbody` | Floats in lists | 0.039 (**32×** faster) | 1.249 | 0.022 (**45×** faster) | 0.986 |
+| `fib` | Recursive calls, `fib(34)` | 0.042 (**51×** faster) | 2.145 | 0.041 (**40×** faster) | 1.630 |
+| `collatz` | Integer arithmetic in a loop | 0.083 (**37×** faster) | 3.103 | 0.074 (**30×** faster) | 2.226 |
+| `sieve` | A list of 10 million bools | 0.199 (**11×** faster) | 2.269 | 0.045 (**21×** faster) | 0.945 |
+| `sorting` | A quicksort in Python, and `sorted()` | 0.110 (**19×** faster) | 2.136 | 0.081 (**17×** faster) | 1.383 |
+| `matmul` | Lists of lists of floats | 0.131 (**13×** faster) | 1.651 | 0.074 (**16×** faster) | 1.158 |
+| `queens` | Recursive backtracking | 0.024 (**11×** faster) | 0.272 | 0.019 (**11×** faster) | 0.210 |
+| `dicts` | Dicts with int and string keys | 0.198 (**6×** faster) | 1.259 | 0.138 (**8×** faster) | 1.080 |
+| `strings` | Building, splitting and scanning text | 0.098 (**5×** faster) | 0.448 | 0.068 (**5×** faster) | 0.340 |
 
-The Intel machine is a cloud machine with 2 cores of an Intel Haswell processor, and the AMD one has 2 cores of an EPYC 7K62. Both run Linux with CPython 3.10.12. Newer versions of CPython are faster: on an Apple M2 with CPython 3.15, the same programs, built with rustc, ran 4 to 42 times as fast.
+### What to expect
 
-- Loops, arithmetic and function calls gain the most, since the compiled program has machine integers and floats where CPython makes objects.
-- Strings, dicts and `list.sort()` gain the least, since CPython has those in C already.
-- Compiling a small program takes about 20 seconds on an M1 Max, nearly all of it for the proof. So it pays off for a program that runs long or often.
+- **Newer versions of CPython are faster.** CPython 3.11 was 25% faster than 3.10 on pyperformance, by its own release notes, and later versions gained more. So against a current CPython the gains are smaller than in the tables.
+- **Some programs are slower.** Genshi's templates run at half the speed of CPython, and `pidigits` and `telco`, which are all long integers and decimals, at 0.8 to 1.1 times its speed.
+- **Packages gain little yet.** Only qrcode, which is mostly bits and lists, is faster. Their code is written for values of any type, so the compiler can work out few types, and the runtime then does what CPython does in C, but more slowly.
+- **Types decide.** The compiler works out a type for each variable and attribute from how the program uses it. Where it can, an object is a struct and a number is a machine number. Where it can't, the value is looked at while the program runs, as in CPython, and little is gained. `--why` says what keeps the types from being known.
+- **What CPython has in C gains little**: long numbers, text, dicts, regular expressions and sorting.
+- **Compiling is slow.** The proof takes from half a minute for a small program to several minutes for one that uses a lot of the standard library. So it pays off for a program that runs long or often.
 
-## What the compiler supports
+## What it supports
 
-It works out one type for each variable, from how the program uses it. That's where the speed comes from, and also the limits:
+**The language** is Python 3.13: classes with metaclasses, descriptors and operators, exceptions and exception groups, generators, `async`, closures, decorators, `with`, `match`, type parameters, f-strings, and sets, dicts and big integers. These work in another way than in CPython, or not at all:
 
-- **Values**: `int`, `float`, `bool`, `str`, `list`, `dict`, and tuples of 2 to 4 values. A list has items of one type, and so do the keys and the values of a dict.
-- **Statements**: assignment with unpacking, `if`, `while` and `for` with `else`, functions with defaults and keyword arguments, recursion, `global`, `raise`, `assert`, and `del` of an item.
-- **Expressions**: all arithmetic, comparisons and slices, comprehensions, f-strings, `%` and `.format()`, and `lambda` as a `key=`.
-- **Library**: the common builtins and methods, `input()`, and parts of `math`, `time` and `sys`.
+- `exec`, `eval` and `compile` run strings of code with an interpreter that is part of the executable, and is proved with it. That code is much slower than compiled code, and it can only import the modules that the program has.
+- An `int` whose type is known has 64 bits, and the program stops with an error if a result doesn't fit. It never goes on with a wrong number. With `--big-ints`, ints have any size, but loops over them are 3 to 18 times slower.
+- Every module is found when the program is compiled. The compiler finds most modules that a program imports by a computed name. Others have to be named with `--include`. Finders that a program adds to `sys.meta_path` can give the parts of a package, as six does, but not modules of their own.
+- An uncaught exception prints no list of calls. `--trace` adds the file and the line.
+- Threads run one after the other: each runs to its end when it starts. So a server handles one client after another, and a program can't be its own client.
+- Objects that refer to each other in a circle keep their memory until the program ends. All others go as soon as nothing refers to them, as in CPython.
+- `sum()` adds floats like CPython 3.12 and later, which rounds better than 3.10. The last digit of functions such as `math.erf` can differ.
+- In `x.f(y)`, `y` is worked out before `f` is looked up, which only shows if both fail.
 
-It's missing classes, `try`, sets, generators, nested functions, `None` as a value, and every other import. What it doesn't support is an error with a line number, before the program runs:
+**The standard library** has `argparse`, `asyncio`, `collections`, `contextlib`, `csv`, `dataclasses`, `datetime`, `decimal`, `enum`, `fractions`, `functools`, `heapq`, `inspect`, `io`, `itertools`, `json`, `logging`, `math`, `os`, `pathlib`, `pickle`, `random`, `re`, `statistics`, `string`, `struct`, `sys`, `tempfile`, `textwrap`, `threading`, `time`, `tomllib`, `typing`, `unittest`, `urllib.parse`, `uuid`, `weakref` and more. [`lib/`](lib) has them all. `socket`, `http.server`, `http.client` and `urllib.request` work over TCP. Some modules have only their common parts: `asyncio` has no network, for example, and `zlib` only decompresses. There is no `ssl`, `sqlite3` or `ctypes`, and `subprocess` and `multiprocessing` can't start processes.
 
-```console
-$ ./rattle-python --emit total.py
-total.py: line 3: 'total' is int on line 1, but float here: a variable has one type in compiled programs (write 0.0 instead of 0 for a float)
-```
+**Packages** that are all Python work if they stay within that. `--path` names the folder where they are. These print the same as in CPython 3.13 in our tests, unchanged:
 
-A compiled program differs from CPython in these ways:
+attrs, beautifulsoup4, cachetools, click, decorator, Flask, h11, hpack, idna, Jinja2, Mako, markdown-it-py, mistune, more-itertools, msgpack, packaging, parso, pathspec, pluggy, pyasn1, pycparser, Pygments, python-dateutil, python-dotenv, pytz, PyYAML, qrcode, requests, resolvelib, rich, rsa, six, sortedcontainers, tenacity, tomlkit, toolz, tqdm, wcwidth
 
-- Integers have 64 bits. One that doesn't fit stops the program with an error. It never wraps around.
-- These also stop it with an error: an int to a negative power, which is a float in Python, a function that ends without a value where one is needed, and `isdigit()` and the like on text that isn't ASCII.
-- An error in the program prints one line, like the last one of CPython's traceback, and nothing can catch it. Recursion that is too deep crashes instead of raising `RecursionError`.
-- The last digit of `**` with floats and of functions such as `math.sin` can differ, and `sum()` adds floats like CPython 3.12 and later, which rounds better than 3.10.
-- `[nan] == [nan]` is false even for the same NaN, since values have no identity.
+We ran these tests with rustc, which is quicker. With the proof, a program fails if one of its functions is too big for Rattle's prover. For now that's so for the big tables of rich, of Pygments, which rich and Mako import too, and of charset_normalizer, which BeautifulSoup imports if it's there. Programs that import them compile with rustc, but not yet with the proof.
 
-`--emit` prints the Rattle code. `rt` is [`runtime/rt.rs`](runtime/rt.rs), whose `add` and `sub` stop the program if the result doesn't fit:
+`six` needs `--include urllib.parse --include builtins`, and `python-dateutil` needs `--include _thread`, for modules that they import by names that the compiler doesn't find.
 
-```rust
-fn fib(n: i64) -> i64 {
-    if n < 2 {
-        return n;
-    }
-    return rt::add(fib(rt::sub(n, 1)), fib(rt::sub(n, 2)));
-}
-```
-
-Python has other compilers, such as [Codon](https://github.com/exaloop/codon), [mypyc](https://github.com/mypyc/mypyc) and [Nuitka](https://github.com/Nuitka/Nuitka), and they support much more of the language. What's different here is the proof.
+`requests` works over plain HTTP, without `charset_normalizer`, which needs a C module. `pyparsing` and `loguru` don't work, since they look at the frames of the calls, and neither does PyJWT, which needs `ssl`. `docutils` doesn't work yet: it stops with an error while it parses. Packages with C extensions, such as NumPy, don't work.
 
 ## What the proof says
 
-The whole executable is verified, Rattle's standard library included, under the assumptions in Rattle's [threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/THREAT_MODEL.md). It can't do anything undefined, such as read past the end of a buffer or use memory after freeing it. For the interpreter and the compiler, that holds whatever Python program you give them. For a compiled program, it holds whatever input you give it.
+The whole executable is verified, Rattle's standard library included, under the assumptions in Rattle's [threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/THREAT_MODEL.md). It can't do anything undefined, such as read past the end of a buffer or use memory after freeing it. For a compiled program, that holds whatever input you give it. For the compiler, it holds whatever Python program you give it.
 
-That's all the proof says. It doesn't say that the compiler translates Python correctly, or that the interpreter follows Python's semantics. Tests check that:
+That's all the proof says. It doesn't say that the compiler translates Python correctly. Tests check that:
 
-- 24 compiled programs print the same as CPython, 14 more are refused with the right message, and 13 stop where an integer doesn't fit or a value doesn't exist, instead of going on with a wrong one.
-- [`tests/compiled/fuzz.py`](tests/compiled/fuzz.py) makes up random programs, some with expressions and some with loops, functions and shared lists. The last 400 of them agreed with CPython, after earlier ones had found 4 bugs.
-- The interpreter passes 15 tests of its own.
+- 186 test programs print the same as CPython, or stop with the right message where they can't.
+- The 35 programs of pyperformance give the same results as CPython.
+- [`tests/fuzz.py`](tests/fuzz.py) makes up random programs, with expressions, loops, classes, exceptions and values of mixed types. Of the last 600, 599 printed the same as CPython. In the other one, an exception had another one as its `__context__`, where CPython has `None`.
 
-A program can still stop with an error, or run out of memory or stack.
+A program can still stop with an error, or run out of memory.
 
 The sources are written in Rattle's [Rust dialect](https://github.com/anthropics/rattle/blob/main/rattle/tests/dialect/README.md). So they are `.rs` files that are also valid Rust, and rustc compiles them too, though without any proof. They don't use Rattle's contracts, which state what a function does and prove it.
 
+Python has other compilers, such as [Nuitka](https://github.com/Nuitka/Nuitka), [mypyc](https://github.com/mypyc/mypyc) and [Codon](https://github.com/exaloop/codon). They are more mature, and Nuitka supports all of the language and its packages. What's different here is the proof.
+
 ## Try it
 
-Executables need x86-64 Linux, on a processor with AVX2 (Intel since 2013, AMD since 2015). On an older one they stop with "Illegal instruction". On a Mac with Apple silicon they run in a Linux machine of [OrbStack](https://orbstack.dev), which runs x86-64 programs through Rosetta.
-
-To run the interpreter, or see the code that the compiler writes, one executable is enough:
+With only rustc, you can try the compiler on any system, without the proof:
 
 ```sh
-./rattle-python -c 'print(sum([i * i for i in range(10)]), "squares")'
-./rattle-python FILE.py
-./rattle-python --emit FILE.py
+rustc --edition 2024 -O src/main.rs -o rattle-python
+scripts/quick.sh ./rattle-python bench/small/nbody.py    # makes ./nbody
 ```
 
-The [releases](https://github.com/kadaliao/rattle-python/releases) have it.
+The first time, this also compiles the runtime. The [releases](https://github.com/kadaliao/rattle-python/releases) have the verified compiler, for x86-64 Linux.
 
-To compile a program with its proof, you need Rattle's compiler, as below. To only try the speed, rustc is enough:
-
-```sh
-mkdir fib && ./rattle-python --emit fib.py > fib/main.rs && cp runtime/rt.rs fib/
-rustc --edition 2021 -O fib/main.rs -o fib/fib
-```
+Verified executables need x86-64 Linux, on a processor with AVX2 (Intel since 2013, AMD since 2015). On an older one they stop with "Illegal instruction". On a Mac with Apple silicon they run in a Linux machine of [OrbStack](https://orbstack.dev), which runs x86-64 programs through Rosetta.
 
 ## Build and prove it yourself
 
@@ -129,37 +195,63 @@ You need a checkout of Rattle at commit `3237c149` with its compiler built, as [
 
 ```sh
 scripts/prove.sh /path/to/rattle/rattle out    # RATTLE_DIR is the rattle/ folder in the checkout
-tests/run.sh out/python
-scripts/compile.sh /path/to/rattle/rattle out FILE.py
+scripts/compile.sh /path/to/rattle/rattle out PROGRAM.py
 ```
 
-`prove.sh` copies `src/` to `examples/python/src` in RATTLE_DIR, and then calls the compiler's steps with the arguments that Rattle's Bazel rules give them. It checks Rattle's logic, proves the standard library and this project, and leaves the verified executable in `out/python`. That took about 9 minutes in an arm64 Linux machine with 9 cores of an M1 Max, under Rosetta. `compile.sh` reuses the proofs of the standard library.
+`prove.sh` checks Rattle's logic, proves the standard library, the runtime and the compiler, and leaves the verified compiler in `out/python`. That took about 11 minutes in an arm64 Linux machine with 9 cores of an M1 Max, under Rosetta. `compile.sh` reuses the proofs of the standard library and the runtime.
 
-We used a compiler that we bootstrapped in that machine, although Rattle doesn't support doing that. Its SHA-256 is `23e6913c2e428dbf0972dba09fabd78a4fa6da16f51076cfa222488fc8d781de`, and that of the executable of this version is `0372839e288a54b1407f2eca35d98c930f230346d7765e15bedd17d21be72f3a`. We haven't built the compiler on another machine, so we don't know if yours will give the same bytes.
+We used a compiler that we bootstrapped in that machine, although Rattle doesn't support doing that. Its SHA-256 is `23e6913c2e428dbf0972dba09fabd78a4fa6da16f51076cfa222488fc8d781de`, and that of the executable of this version is `5f654abf37330785eb1c73b7e489810a7680e1cc19d7f72b4685b6d121a4323e`. We haven't built the compiler on another machine, so we don't know if yours will give the same bytes.
 
-`BUILD.bazel` is meant for `bazel run //examples/python -- FILE.py` in a Rattle checkout, but we haven't tried it.
+`BUILD.bazel` is meant for `bazel run //examples/python -- --lib LIB PROGRAM.py` in a Rattle checkout, but we haven't tried it.
 
-For a quick check without proofs, rustc is enough:
+To run the tests, which need rustc and CPython 3.15 as `python3`:
 
 ```sh
-rustc --edition 2021 -O src/main.rs -o /tmp/python
-tests/run.sh /tmp/python
-tests/compiled/run.sh /tmp/python        # compares compiled programs with python3, which has to be 3.15
-tests/compiled/fuzz.py /tmp/python 50    # 50 random programs
+tests/run.sh ./rattle-python
+tests/fuzz.py ./rattle-python 50    # 50 random programs
 ```
 
-## The interpreter
+[`bench/pyperformance.sh`](bench/pyperformance.sh) and [`bench/small.sh`](bench/small.sh) repeat the measurements above.
 
-It walks the syntax tree, and supports these:
+## How it works
 
-- **Values**: `int` (64 bits, where overflow raises `OverflowError`), `float`, `bool`, `None`, `str`, `list`, `tuple`, `dict` (in insertion order) and `range`.
-- **Expressions**: arithmetic and bitwise operators, chained comparisons, `and`, `or` and `not`, `in`, `is`, conditional expressions, indexing, slicing, calls with keyword, `*` and `**` arguments, `lambda`, f-strings with format specs, list and dict comprehensions, and generator expressions as arguments, which make a list.
-- **Statements**: assignment with unpacking, augmented assignment, `if`, `while`, `for` (both with `else`), `def` with defaults, `*args` and `**kwargs`, closures with `nonlocal` and `global`, `class` with inheritance, `super()` and operator methods, `try`, `except`, `else` and `finally`, `raise`, `assert` and `del`.
-- **Builtins**: `print`, `len`, `range`, `int`, `float`, `str`, `bool`, `abs`, `min`, `max`, `sum`, `list`, `tuple`, `dict`, `sorted`, `reversed`, `enumerate`, `zip`, `map`, `filter`, `isinstance`, `repr`, `ord`, `chr`, `any`, `all`, `round`, `divmod`, `pow`, `type`, `hasattr`, `getattr`, `setattr`, `callable`, `hex` and `bin`, and the common methods of `str`, `list` and `dict`.
+The compiler follows every value through the whole program, with the modules that it imports, until the types no longer change. Then it writes one Rattle program, which calls the runtime for everything that Python does on its own: text, lists, dicts, exceptions, and values of unknown type. For this function:
 
-It's missing `import` and so the whole standard library, `yield`, decorators, `with`, `async`, sets, big integers, `%` and `.format()` formatting, `input()`, star targets in assignments, and tracebacks with line numbers. `map`, `zip`, `enumerate` and `dict.keys()` return lists.
+```python
+def fib(n):
+    if n < 2:
+        return n
+    return fib(n - 1) + fib(n - 2)
+```
 
-On the same two machines, it takes 1.3 to 4.0 times as long as CPython 3.10 on 6 of the 9 programs in [`bench/`](bench). It's much slower with dicts (6 to 8 times), where it compares a key with each one in turn, and with strings that grow in a loop (14 to 34 times), which it copies each time. It starts in about a millisecond, where CPython takes 15.
+it writes this, where `sub` and `add` fail if the result doesn't fit in 64 bits, and `is_deep` raises `RecursionError` when the calls go too deep:
+
+```rust
+fn f_fib_1(n_2: i64) -> R<i64> {
+    if is_deep() { return Err(too_deep()); }
+    if (n_2 < 2i64) {
+        return Ok(n_2);
+    }
+    return Ok(add(f_fib_1(sub(n_2, 1i64)?)?, f_fib_1(sub(n_2, 2i64)?)?)?);
+}
+```
+
+A class whose attributes can be worked out becomes a struct. One that the program changes while it runs, or whose objects have attributes set by computed names, becomes an object with a dict, as in CPython. Generators and coroutines become `async` blocks of Rust.
+
+| Path | Contents |
+|---|---|
+| `src/lexer.rs`, `src/parser.rs`, `src/ast.rs` | Tokens, a recursive descent parser, and the syntax tree |
+| `src/scope.rs`, `src/modules.rs` | Names, imports, and which classes can be structs |
+| `src/types.rs`, `src/compiler.rs` | The types, and the loop that works them out |
+| `src/expr.rs`, `src/calls.rs`, `src/classes.rs`, `src/stmt.rs`, `src/typed.rs` | Write the program as Rattle code |
+| `src/split.rs` | Splits a big program into crates that are proved one at a time, with `--parts` |
+| `runtime/` | What compiled programs call |
+| `script/` | The interpreter for `exec`, `eval` and `compile`, which only programs that use them get |
+| `lib/` | The standard library, in Python. `lib/cpython/` comes from CPython 3.13 |
+| `tests/` | Test programs, and random ones |
+| `bench/` | The benchmarks |
+| `demo/` | The bug that Rattle catches |
+| `scripts/` | `prove.sh` proves this project, `compile.sh` compiles a program with its proof, and `quick.sh` compiles one with rustc |
 
 ## Watch Rattle catch a bug
 
@@ -174,33 +266,17 @@ Rattle refuses to build it, and points at the line:
 
 ```text
 error: no rule proves this statement: this makes or follows a raw pointer
-  --> examples/python-bug/src/main.rs:55:27
-   |
-55 |     let after = unsafe { *src.as_bytes().as_ptr().add(src.len()) };
-   |                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   --> examples/python-bug/src/main.rs:129:27
+    |
+129 |     let after = unsafe { *src.as_bytes().as_ptr().add(src.len()) };
+    |                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
     prove it by hand: give `run-read-add {𝓁} : run-read-add-given {𝓁, _}` in proofs/Invariants.antt
 ```
 
-rustc compiles the same code, and the program runs as if nothing were wrong. It prints `hello` and exits with 0, after reading a byte that belongs to something else. Heartbleed was this kind of bug.
+rustc compiles the same code, and the compiler runs as if nothing were wrong, after reading a byte that belongs to something else. Heartbleed was this kind of bug.
 
 `demo/catch-a-bug.sh RATTLE_DIR OUT_DIR` runs both, after you've built and proved the project as above.
 
-## Layout
-
-| Path | Contents |
-|---|---|
-| `src/lexer.rs`, `src/parser.rs`, `src/ast.rs` | Tokens, a recursive descent parser, and the syntax tree |
-| `src/types.rs` | The compiler's types: one for each variable and function |
-| `src/emit.rs` | Writes the program as Rattle code |
-| `runtime/rt.rs` | What compiled programs call: strings, lists, dicts, formatting and errors |
-| `src/interp.rs` | The interpreter |
-| `src/main.rs` | `python FILE.py`, `python -c CODE` and `python --emit FILE.py` |
-| `tests/` | 15 programs for the interpreter, and `tests/compiled/` for the compiler |
-| `bench/` | 9 programs to time in the interpreter, and `bench/compiled/` for the compiler |
-| `demo/` | The bug that Rattle catches |
-| `scripts/prove.sh` | Builds and proves this project |
-| `scripts/compile.sh` | Compiles a Python program and proves the result |
-
 ## License
 
-[Apache 2.0](LICENSE). The executables include Rattle's standard library, which is Apache 2.0 as well and contains code from other projects. The releases come with their licenses and notices, in `THIRD_PARTY/`.
+[Apache 2.0](LICENSE). The modules in `lib/cpython/` come from CPython, under the [PSF License](lib/cpython/LICENSE), and compiled programs that import them contain them. The executables include Rattle's standard library, which is Apache 2.0 as well and contains code from other projects. The releases come with their licenses and notices, in `THIRD_PARTY/`.

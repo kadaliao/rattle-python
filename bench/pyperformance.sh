@@ -10,8 +10,8 @@
 # COMMAND compiles one program, and gets its name and that of the executable. It is
 #   scripts/compile.sh RATTLE_DIR PROOFS_DIR --path PACKAGES    with the proof
 #   scripts/quick.sh COMPILER --path PACKAGES                   with rustc
-# where PACKAGES has the two packages that the programs crypto_pyaes and tomli_loads
-# need: pip install --target PACKAGES pyaes==1.6.1 tomli==2.1.0
+# where PACKAGES has the three packages that the programs crypto_pyaes, genshi and
+# tomli_loads need: pip install --target PACKAGES pyaes==1.6.1 genshi==0.7.12 tomli==2.1.0
 #
 # The second form prints the shortest of five runs of each benchmark, for the
 # executable and for REFERENCE, which is python3 unless you name another. Both use
@@ -22,7 +22,7 @@ usage() { awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' 
 [ $# -ge 3 ] || usage
 repo=$(cd "$(dirname "$0")/.." && pwd) mode=$1 benchmarks=$(cd "$2" && pwd); mkdir -p "$3"; folder=$(cd "$3" && pwd); shift 3
 names=${NAMES:-async_generators bpe_tokeniser btree chaos comprehensions coroutines crypto_pyaes decimal_pi deepcopy
-  deltablue fannkuch float generators go hexiom json_dumps json_loads logging mdp meteor_contest nbody nqueens pidigits
+  deltablue fannkuch float generators genshi go hexiom json_dumps json_loads logging mdp meteor_contest nbody nqueens pidigits
   pprint pyflate raytrace regex_effbot richards richards_super scimark spectral_norm telco tomli_loads
   typing_runtime_protocols}
 case $mode in
