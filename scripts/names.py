@@ -29,7 +29,7 @@ __prepare__ mro __sizeof__ __reduce_ex__ __package__ __spec__ __loader__ __type_
 __globals__ __closure__ __builtins__ __version__ __main__ __abstractmethods__ __isabstractmethod__ __orig_bases__
 __static_attributes__ __firstlineno__ __next_in_mro__ asend athrow aclose object reason end
 co_name co_qualname co_varnames co_argcount co_posonlyargcount co_kwonlyargcount co_flags co_filename co_firstlineno
-co_consts co_names co_freevars co_nlocals __callback__ tobytes tolist release toreadonly cast readable writable seekable readinto
+co_consts co_names co_freevars co_nlocals __callback__ tobytes tolist release toreadonly cast readable writable seekable readinto detach
 """.split()
 
 assert len(set(NAMES)) == len(NAMES)

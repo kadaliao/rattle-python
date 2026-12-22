@@ -218,6 +218,8 @@ pub struct FileData {
     closed: Cell<bool>,
     // What the program set as its name
     label: RefCell<Option<V>>,
+    // The other attributes that the program set, as a file has a __dict__
+    attrs: RefCell<Names>,
 }
 
 // A file, and whether it takes and gives bytes
@@ -232,6 +234,15 @@ impl Clone for File {
 impl File {
     pub fn rename(&self, name: V) {
         let old = self.0.label.borrow_mut().replace(name);
+        drop(old);
+    }
+
+    pub fn attr(&self, name: u32) -> Option<V> {
+        self.0.attrs.borrow().get(name).cloned()
+    }
+
+    pub fn set_attr(&self, name: u32, v: &V) {
+        let old = self.0.attrs.borrow_mut().set(name, v.clone());
         drop(old);
     }
 }
@@ -277,7 +288,7 @@ fn make(kind: Kind, name: &str, mode: &str, bytes: Vec<u8>, how: (Option<Str>, O
         written: Cell::new(bytes.len()),
         bytes: RefCell::new(bytes),
         dirty: Cell::new(false),
-        closed: Cell::new(false), label: RefCell::new(None),
+        closed: Cell::new(false), label: RefCell::new(None), attrs: RefCell::new(Names::new()),
     }), has('b'))
 }
 
@@ -750,7 +761,7 @@ impl File {
                 self.0.written.set(0);
                 return Ok(Some(call_method(name, &all, &[])?));
             }
-            if name_text(name).as_str() == "detach" {
+            if name == n::detach {
                 self.flush()?;
                 self.0.closed.set(true);
                 return Ok(Some(below.clone()));

@@ -670,6 +670,13 @@ pub fn builtin(name: &str) -> R<V> {
     Err(undefined(name))
 }
 
+// The names of the builtins module
+pub fn builtins_module_names() -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = FUNCTIONS.iter().map(|(name, _)| *name).collect();
+    out.extend(BUILTIN_CLASSES.iter().map(|(name, _)| *name));
+    out
+}
+
 // int(v) and int(text, base)
 pub fn to_int_v(v: &V) -> R<V> {
     match v {

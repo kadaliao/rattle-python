@@ -117,6 +117,23 @@ impl Gen {
         Err(RESTART.to_string())
     }
 
+    // In a large program, one walk collects several classes that have to be dynamic: each start costs time.
+    pub fn collects(&self) -> bool {
+        self.dynamic_names.len() >= 3
+    }
+
+    // As make_dynamic, but a large program goes on to look for others
+    fn mark_dynamic(&mut self, c: usize) -> C<()> {
+        let is_large = self.collects();
+        match self.make_dynamic(c) {
+            Err(_) if is_large => {
+                self.starts_again = true;
+                Ok(())
+            }
+            other => other,
+        }
+    }
+
     pub fn note_get(&mut self, name: Sym) {
         if !self.dyn_gets.contains(&name) {
             self.dyn_gets.push(name);
@@ -349,7 +366,8 @@ impl Gen {
         for (_, v) in arms.iter() {
             ty = self.kept_join(&ty, &v.ty);
         }
-        let mut code = format!("(match {}.class {{ ", obj);
+        // A struct literal needs brackets in front of the arms.
+        let mut code = if obj.starts_with("Method {") { format!("(match ({}).class {{ ", obj) } else { format!("(match {}.class {{ ", obj) };
         let last = arms.len() - 1;
         for (i, (classes, v)) in arms.iter().enumerate() {
             let shown: Vec<String> = classes.iter().map(|c| format!("{}", c)).collect();
@@ -425,6 +443,7 @@ impl Gen {
             let head = if at + 1 == made.len() { "_".to_string() } else { format!("{}", d) };
             arms.push_str(&format!("{} => {}, ", head, quote(&self.classes[*d].name.text())));
         }
+        let obj = if obj.starts_with("Method {") { format!("({})", obj) } else { obj.to_string() };
         format!("no_attribute(match {}.class {{ {}}}, {})", obj, arms, quote(name))
     }
 
@@ -1581,7 +1600,8 @@ impl Gen {
                 Some(n) => self.field(i, *n).is_some() || self.any_member(i, *n),
                 None => !self.modules[self.classes[i].module].library,
             }) {
-                return self.make_dynamic(i);
+                self.mark_dynamic(i)?;
+                continue;
             }
             for k in 0..self.classes[i].fields.len() {
                 let name = self.classes[i].fields[k].name;
@@ -1617,7 +1637,8 @@ impl Gen {
                     }
                     if self.open_sets.contains(&name) && self.any_method(i, name) {
                         // An object may get a value in place of its method.
-                        return self.make_dynamic(i);
+                        self.mark_dynamic(i)?;
+                        continue;
                     }
                     if self.field(i, name).is_some() || self.any_member(i, name) {
                         found = true;
@@ -1735,7 +1756,7 @@ impl Gen {
             for (at, c) in made.iter().enumerate() {
                 let v = g.classes[*c].value;
                 g.want(v);
-                let code = format!("class_in(g.{}.get())", g.var_code(v));
+                let code = format!("class_in(g.{}.get())", g.global_code(v));
                 if made.len() == 1 {
                     g.line(&code);
                     return Ok(());
@@ -1822,7 +1843,7 @@ impl Gen {
         })?;
         out.push_str(&code);
         if escapes {
-            out.push_str(&format!("fn give(&self) {{\nlet me = self.me.borrow().upgrade();\n*globals().give_{}.borrow_mut() = me;\n}}\n", f));
+            out.push_str(&format!("fn give(&self) {{\nlet me = self.me.borrow().upgrade();\n*globals().{}.borrow_mut() = me;\n}}\n", self.program_code("give", f)));
         } else {
             out.push_str("fn give(&self) {}\n");
         }
@@ -1859,8 +1880,8 @@ impl Gen {
         out.push_str(&format!("impl Typed for {} {{\n", name));
         if escapes {
             out.push_str(&format!(
-                "fn cast(v: &Rc<dyn Object>) -> Option<Rc<{}>> {{\nlet g = globals();\n*g.give_{}.borrow_mut() = None;\nv.give();\nlet me = g.give_{}.borrow_mut().take();\nme\n}}\n",
-                name, f, f));
+                "fn cast(v: &Rc<dyn Object>) -> Option<Rc<{}>> {{\nlet g = globals();\n*g.{}.borrow_mut() = None;\nv.give();\nlet me = g.{}.borrow_mut().take();\nme\n}}\n",
+                name, self.program_code("give", f), self.program_code("give", f)));
         } else {
             out.push_str(&format!("fn cast(_v: &Rc<dyn Object>) -> Option<Rc<{}>> {{\nNone\n}}\n", name));
         }

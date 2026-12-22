@@ -604,6 +604,7 @@ impl Frame {
                 let (inner, given) = self.closure(n, code);
                 let mut attrs = vec![
                     (n::__qualname__, V::Str(inner.qualname.clone())), (n::__module__, self.env.module_name()?), (n::__doc__, inner.doc.clone()),
+                    (n::__globals__, self.env.globals.clone()),
                 ];
                 if let Some(hints) = hints {
                     attrs.push((n::__annotations__, hints));

@@ -34,6 +34,14 @@ _names = {
     "windows_1252": "cp1252", "raw_unicode_escape": "raw-unicode-escape", "unicode_escape": "unicode-escape",
 }
 
+class Codec:
+    def encode(self, input, errors="strict"):
+        raise NotImplementedError
+
+    def decode(self, input, errors="strict"):
+        raise NotImplementedError
+
+
 class IncrementalEncoder:
     def __init__(self, errors="strict"):
         self.errors = errors
@@ -192,6 +200,8 @@ def _make_bytes(name):
     return CodecInfo(_rot13, _rot13, name="rot-13")
 
 def lookup(encoding, /):
+    if not isinstance(encoding, str):
+        raise TypeError(f"lookup() argument must be str, not {type(encoding).__name__}")
     key = encoding.lower().replace("-", "_").replace(" ", "_")
     if key in _found:
         return _found[key]

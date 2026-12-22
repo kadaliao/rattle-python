@@ -67,6 +67,8 @@ pub struct Var {
     pub first_set: usize,
     // For a name of a module: whether a statement sets it that is not in another one, like `if` or `try`
     pub firm: bool,
+    // Whether the unit reads it before it may have its value, which for a module's name of a builtin is the builtin
+    pub early: bool,
     pub first_use: usize,
     // The function or class that its only `def` or `class` gives it
     pub def: Option<usize>,

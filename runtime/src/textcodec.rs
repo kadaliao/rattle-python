@@ -155,6 +155,23 @@ pub fn decode(bytes: &[u8], encoding: &str, errors: &str) -> R<Str> {
             Ok(text) => out = text,
             Err((at, why)) => bad(&mut out, "punycode", bytes, at, at + 1, why, errors)?,
         },
+        "idna" if bytes.is_ascii() && bytes.windows(4).any(|w| w.eq_ignore_ascii_case(b"xn--")) => {
+            let mut first = true;
+            for label in bytes.split(|b| *b == b'.') {
+                if !first {
+                    out.push('.');
+                }
+                first = false;
+                if label.len() > 4 && label[..4].eq_ignore_ascii_case(b"xn--") {
+                    match decode_punycode(&label[4..]) {
+                        Ok(text) => out.push_str(&text),
+                        Err((at, why)) => bad(&mut out, "idna", bytes, at, at + 1, why, errors)?,
+                    }
+                } else {
+                    out.extend(label.iter().map(|b| (*b as char).to_ascii_lowercase()));
+                }
+            }
+        }
         "ascii" | "idna" => {
             let mut i = 0;
             for b in bytes.iter() {
@@ -502,6 +519,23 @@ pub fn encode(text: &Str, encoding: &str, errors: &str) -> R<Vec<u8>> {
             return Ok(out);
         }
         "punycode" => return Ok(encode_punycode(text.as_str())),
+        // A label that isn't ASCII becomes punycode after "xn--", in lower case as nameprep would mostly have it.
+        "idna" if !text.as_str().is_ascii() => {
+            let mut first = true;
+            for label in text.as_str().split(['.', '\u{3002}', '\u{ff0e}', '\u{ff61}']) {
+                if !first {
+                    out.push(b'.');
+                }
+                first = false;
+                if label.is_ascii() {
+                    out.extend_from_slice(label.as_bytes());
+                } else {
+                    out.extend_from_slice(b"xn--");
+                    out.extend_from_slice(&encode_punycode(&label.to_lowercase()));
+                }
+            }
+            return Ok(out);
+        }
         "unicodeescape" | "rawunicodeescape" => {
             for c in text.as_str().chars() {
                 let code = c as u32;

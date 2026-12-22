@@ -565,6 +565,9 @@ impl Gen {
                 }
             }
             Ex::Attr(obj, name) => {
+                if name.is("__getattribute__") {
+                    self.note_any_attr();
+                }
                 if name.is("update") && self.is_globals(obj) {
                     let object = self.open_module()?;
                     let mut code = String::new();

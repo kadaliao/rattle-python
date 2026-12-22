@@ -93,8 +93,8 @@ RawValue, RawArray = Value, Array
 SimpleQueue = JoinableQueue = Queue
 
 def get_context(method=None):
-    import sys
-    return sys.modules[__name__]
+    from multiprocessing.context import _default_context
+    return _default_context.get_context(method)
 
 def get_start_method(allow_none=False):
     return "spawn"

@@ -1,5 +1,6 @@
 # Threads that run one after another: a thread does all its work in start(). A thread that would have to wait for
-# another one raises RuntimeError, as nothing could wake it.
+# another one raises RuntimeError, as nothing could wake it. A daemon thread stops there instead, as if it still waited
+# when the program ended.
 
 import sys as _sys
 from collections import deque as _deque
@@ -8,8 +9,17 @@ from time import monotonic as _time, sleep as _sleep
 TIMEOUT_MAX = 4294967.0
 ThreadError = RuntimeError
 
+class _Stuck(RuntimeError):
+    pass
+
 def _stuck(what):
-    raise RuntimeError(f"{what} would wait forever: threads run one after another in this program")
+    raise _Stuck(f"{what} would wait forever: threads run one after another in this program")
+
+# Waits for another thread to do something, which in a daemon thread ends it
+def _wait(timeout):
+    if _current is not None and getattr(_current, "_daemonic", False):
+        raise _Stuck("a daemon thread waits")
+    _sleep(timeout)
 
 class Lock:
     def __init__(self):
@@ -20,7 +30,7 @@ class Lock:
             if not blocking:
                 return False
             if timeout >= 0:
-                _sleep(timeout)
+                _wait(timeout)
                 return False
             _stuck("Lock.acquire()")
         self._held = True
@@ -97,7 +107,7 @@ class Condition:
     def wait(self, timeout=None):
         if timeout is None:
             _stuck("Condition.wait()")
-        _sleep(timeout)
+        _wait(timeout)
         return False
 
     def wait_for(self, predicate, timeout=None):
@@ -129,7 +139,7 @@ class Semaphore:
                 return False
             if timeout is None:
                 _stuck("Semaphore.acquire()")
-            _sleep(timeout)
+            _wait(timeout)
             return False
         self._value -= 1
         return True
@@ -174,7 +184,7 @@ class Event:
         if not self._flag:
             if timeout is None:
                 _stuck("Event.wait()")
-            _sleep(timeout)
+            _wait(timeout)
         return self._flag
 
 class BrokenBarrierError(RuntimeError):
@@ -255,6 +265,9 @@ class Thread:
         _active.append(self)
         try:
             self.run()
+        except _Stuck as e:
+            if not self._daemonic:
+                excepthook(ExceptHookArgs((type(e), e, e.__traceback__, self)))
         except BaseException as e:
             excepthook(ExceptHookArgs((type(e), e, e.__traceback__, self)))
         finally:

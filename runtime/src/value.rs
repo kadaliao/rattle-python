@@ -56,10 +56,22 @@ pub struct Module {
     pub names: Vec<u32>,
     // Reads one of the names, or writes it if there is a new value; None if it isn't set, or can't be.
     pub live: Option<Rc<dyn Fn(u32, Option<&V>) -> R<Option<V>>>>,
+    // Once the program asks for __dict__, what holds the names that `attrs` held
+    pub dict: RefCell<Option<Dict<V, V>>>,
 }
 
 impl Module {
     pub fn get(&self, name: u32) -> Option<V> {
+        let all = self.dict.borrow().clone();
+        if let Some(all) = all {
+            // The program's own names are in the dict as they were when it was made.
+            if let Some(live) = &self.live {
+                if let Ok(Some(v)) = live(name, None) {
+                    return Some(v);
+                }
+            }
+            return all.find(&V::Str(name_text(name))).ok().flatten();
+        }
         if let Some(v) = self.attrs.borrow().get(name) {
             return Some(v.clone());
         }
@@ -77,9 +89,22 @@ impl Module {
                 return Ok(());
             }
         }
+        let all = self.dict.borrow().clone();
+        if let Some(all) = all {
+            return all.set(V::Str(name_text(name)), v.clone());
+        }
         let old = self.attrs.borrow_mut().set(name, v.clone());
         drop(old);
         Ok(())
+    }
+
+    // Takes a name away; whether it had it
+    pub fn unset(&self, name: u32) -> bool {
+        let all = self.dict.borrow().clone();
+        match all {
+            Some(all) => matches!(all.take(&V::Str(name_text(name))), Ok(Some(_))),
+            None => self.attrs.borrow_mut().take(name).is_some(),
+        }
     }
 
     pub fn items(&self) -> Vec<(u32, V)> {
@@ -89,12 +114,51 @@ impl Module {
                 out.push((*name, v));
             }
         }
+        let all = self.dict.borrow().clone();
+        if let Some(all) = all {
+            for (k, v) in all.pairs() {
+                if let V::Str(s) = &k {
+                    let name = intern(s.as_str());
+                    if !self.names.contains(&name) {
+                        out.push((name, v));
+                    }
+                }
+            }
+            return out;
+        }
         for (name, v) in self.attrs.borrow().items().iter() {
             if !self.names.contains(name) {
                 out.push((*name, v.clone()));
             }
         }
         out
+    }
+
+    // __dict__, which from now on holds the names that aren't the program's own
+    pub fn namespace(&self) -> Dict<V, V> {
+        if let Some(all) = &*self.dict.borrow() {
+            return all.clone();
+        }
+        let all = Dict::new();
+        // What every module has
+        drop(all.set(V::Str(Str::new("__name__")), V::Str(self.name.clone())));
+        for name in ["__doc__", "__package__", "__loader__", "__spec__"] {
+            drop(all.set(V::Str(Str::new(name)), V::None));
+        }
+        if self.name.is("builtins") {
+            for name in builtins_module_names() {
+                if let Ok(v) = builtin(name) {
+                    drop(all.set(V::Str(Str::new(name)), v));
+                }
+            }
+        }
+        for (name, v) in self.items() {
+            drop(all.set(V::Str(name_text(name)), v));
+        }
+        let old = std::mem::replace(&mut *self.attrs.borrow_mut(), Names::of(Vec::new()));
+        drop(old);
+        *self.dict.borrow_mut() = Some(all.clone());
+        all
     }
 }
 

@@ -1,10 +1,20 @@
 #!/usr/bin/env python3.13
 """usage: scripts/unicode.py > lib/unicodedata.py
 
-Writes the module unicodedata, with the tables that CPython 3.13 has: run it with that version.
+Writes the module unicodedata, with the tables that CPython 3.13 has: run it with that version. Writes
+lib/characters.txt as well, the names that the compiler looks up for \\N{..}.
 """
+import pathlib
 import sys
 import unicodedata as u
+
+ALIASES = {"NULL": 0, "ALERT": 7, "BACKSPACE": 8, "CHARACTER TABULATION": 9, "TAB": 9, "HORIZONTAL TABULATION": 9, "LINE FEED": 10,
+    "NEW LINE": 10, "LF": 10, "LINE TABULATION": 11, "FORM FEED": 12, "CARRIAGE RETURN": 13, "CR": 13, "ESCAPE": 27, "ESC": 27, "DELETE": 127,
+    "NEXT LINE": 133, "NBSP": 160, "ZWSP": 0x200b, "ZWJ": 0x200d, "ZWNJ": 0x200c, "LRM": 0x200e, "RLM": 0x200f, "BOM": 0xfeff,
+    "BYTE ORDER MARK": 0xfeff}
+names = [(code, name) for name, code in ALIASES.items() if u.lookup(name) == chr(code)]
+names += [(c, u.name(chr(c))) for c in range(0x110000) if u.name(chr(c), "")[:8] not in ("", "CJK UNIF", "HANGUL S")]
+(pathlib.Path(__file__).parent.parent / "lib/characters.txt").write_text("".join(f"{c:x} {n}\n" for c, n in names))
 
 DIGITS = "0123456789abcdefghijklmnopqrstuvwxyz"
 PART = 6000

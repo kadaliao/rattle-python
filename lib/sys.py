@@ -1,4 +1,4 @@
-from _rt import standard_file, program_args, current_exception, sys_modules
+from _rt import standard_file, program_args, current_exception, sys_modules, meta_path as _meta_path
 from types import SimpleNamespace as _Namespace
 
 argv = program_args()
@@ -18,7 +18,7 @@ api_version = 1013
 byteorder = "little"
 path = []
 path_hooks = []
-meta_path = []
+meta_path = _meta_path()
 modules = sys_modules()
 executable = ""
 prefix = "/usr"

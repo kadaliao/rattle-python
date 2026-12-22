@@ -8,7 +8,7 @@ use crate::modules::NATIVES;
 use crate::names::NAME_TEXTS;
 use crate::scope::{any_expr, stmt_blocks, stmt_exprs, Scan};
 use crate::types::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 pub type C<T> = Result<T, String>;
@@ -123,6 +123,9 @@ pub struct Gen {
     // The functions that are values, but have calls that know more about their arguments
     pub known_calls: Vec<usize>,
     pub again: bool,
+    // A class has to be dynamic, which the walk goes on after.
+    pub starts_again: bool,
+    pub many_vars: bool,
     pub copies: HashMap<usize, Rc<Def>>,
     pub typed_of: HashMap<usize, usize>,
     // The classes whose objects may have a field, by its name
@@ -175,6 +178,8 @@ pub struct Gen {
     pub any_class: bool,
     // Whether the program may have slices as values: it says `slice`, or has a class with items
     pub has_slices: bool,
+    // The classes whose __getitem__ is given slices
+    pub sliced: HashSet<usize>,
     // Whether the class that is asked for now is only compared
     pub only_compared: bool,
     // The fields that __init__ sets for certain, for each class
@@ -183,6 +188,9 @@ pub struct Gen {
     pub sigs: Vec<usize>,
     // Long texts, which are kept with the globals
     pub texts: Vec<String>,
+    // Where a text is in `texts`, and what the code calls a name
+    pub text_numbers: HashMap<String, usize>,
+    name_codes: HashMap<Sym, String>,
     // Whether a comparison may give something else than a bool
     pub rich_compare: bool,
     // Whether sys.stdout may be an object of the program
@@ -207,7 +215,11 @@ pub struct Gen {
     pub runs_text: bool,
     pub text_names: Vec<String>,
     pub late_starts: Vec<String>,
-    pub late_names: Vec<String>,
+    // Strings that look like names of modules, with the module that has each
+    pub late_names: Vec<(String, usize)>,
+    // The modules that import by a name that only the running program knows
+    pub late_importers: Vec<usize>,
+    pub late_seen: std::collections::HashSet<(String, usize)>,
     pub late_modules: Vec<usize>,
 }
 
@@ -245,6 +257,42 @@ pub fn mangle(name: &str) -> String {
         }
     }
     out
+}
+
+// About how many fields a struct of globals has in a program that needs several, and from how many variables on it does
+const FIELDS: usize = 250;
+const MANY: usize = 2000;
+
+// Writes the struct Globals, with a struct for each part that a field's name begins with. Returns the first values.
+fn write_fields(fields: &[(String, String, String)], out: &mut String) -> String {
+    let mut own = (String::new(), String::new());
+    let mut i = 0;
+    while i < fields.len() {
+        let (name, ty, value) = &fields[i];
+        i += 1;
+        let Some(dot) = name.find('.') else {
+            own.0.push_str(&format!("{}: {},\n", name, ty));
+            own.1.push_str(&format!("{}: {},\n", name, value));
+            continue;
+        };
+        let part = &name[..dot];
+        if own.0.contains(&format!("{}: ", part)) {
+            continue;
+        }
+        let title = part.to_uppercase();
+        let (mut types, mut values) = (String::new(), String::new());
+        for (name, ty, value) in fields.iter() {
+            if name.len() > dot && &name[..dot] == part && name.as_bytes()[dot] == b'.' {
+                types.push_str(&format!("{}: {},\n", &name[dot + 1..], ty));
+                values.push_str(&format!("{}: {},\n", &name[dot + 1..], value));
+            }
+        }
+        out.push_str(&format!("struct Part{} {{\n{}}}\n\nfn part_{}() -> Part{} {{\nPart{} {{\n{}}}\n}}\n\n", title, types, part, title, title, values));
+        own.0.push_str(&format!("{}: Part{},\n", part, title));
+        own.1.push_str(&format!("{}: part_{}(),\n", part, part));
+    }
+    out.push_str(&format!("struct Globals {{\n{}}}\n\n", own.0));
+    own.1
 }
 
 pub fn quote(s: &str) -> String {
@@ -318,7 +366,7 @@ impl Gen {
             modules: Vec::new(),
             slots: Vec::new(),
             unit_of: HashMap::new(),
-            class_of: HashMap::new(),
+                        class_of: HashMap::new(),
             comp_vars: HashMap::new(),
             inline: HashMap::new(),
             sites: HashMap::new(),
@@ -336,7 +384,7 @@ impl Gen {
             typed_rounds: 0,
             guesses: Vec::new(),
             known_calls: Vec::new(),
-            again: false,
+            again: false, starts_again: false, many_vars: false,
             copies: HashMap::new(),
             typed_of: HashMap::new(),
             mixed: HashMap::new(),
@@ -373,11 +421,14 @@ impl Gen {
             module_sets: Vec::new(),
             any_class: false,
             has_slices: false,
+            sliced: HashSet::new(),
             only_compared: false,
             sure_sets: HashMap::new(),
             names: Vec::new(),
             sigs: Vec::new(),
             texts: Vec::new(),
+            text_numbers: HashMap::new(),
+            name_codes: HashMap::new(),
             rich_compare: false,
             sets_stdout: false,
             has_format: false,
@@ -390,6 +441,8 @@ impl Gen {
             late: false,
             late_starts: Vec::new(),
             late_names: Vec::new(),
+            late_importers: Vec::new(),
+            late_seen: std::collections::HashSet::new(),
             runs_text: false,
             text_names: Vec::new(),
             late_modules: Vec::new(),
@@ -1257,6 +1310,29 @@ impl Gen {
         format!("{}_{}", mangle(&self.vars[v].name.text()), v)
     }
 
+    // Whether a variable is a field of Globals
+    fn is_field(&self, v: usize) -> bool {
+        let var = &self.vars[v];
+        var.global && var.used && !is_single(&var.ty) && (var.wanted || !self.modules[self.units[var.unit].module].library)
+    }
+
+    // What a field of Globals is called after `g.`. A large program has several structs in place of one: the proof of
+    // code that handles thousands of fields at once takes too much memory.
+    pub fn global_code(&self, v: usize) -> String {
+        format!("{}{}", self.part("v", v / 4), self.var_code(v))
+    }
+
+    // The same for a field that isn't a variable: whether a module `started`, its `module` object, a `text` or a
+    // place to `give` an object
+    // A field of the program's own: one of a variable ends with `_` and a number, which this doesn't.
+    pub fn program_code(&self, kind: &str, i: usize) -> String {
+        format!("{}{}{}", self.part(&kind[..1], i), kind, i)
+    }
+
+    fn part(&self, letter: &str, i: usize) -> String {
+        if self.many_vars { format!("{}{}.", letter, i / FIELDS) } else { String::new() }
+    }
+
     // Whether the unit that is written gets the variable from outside. Notes that it needs it.
     fn is_given(&mut self, v: usize) -> bool {
         let owner = self.vars[v].unit;
@@ -1338,7 +1414,7 @@ impl Gen {
                 return if is_copy(&ty) { place(code, ty) } else { reference(code, ty) };
             }
             let g = self.g();
-            let field = format!("{}.{}", g, code);
+            let field = format!("{}.{}", g, self.global_code(v));
             if self.is_bare(v) {
                 return quiet(format!("{}.get()", field), ty);
             }
@@ -1397,7 +1473,7 @@ impl Gen {
         let value = self.convert(val, &ty)?;
         let code = self.var_code(v);
         if self.vars[v].global {
-            let g = self.g();
+            let (g, code) = (self.g(), self.global_code(v));
             if self.is_bare(v) {
                 self.line(&format!("{}.{}.set({});", g, code, value));
             } else if is_copy(&ty) {
@@ -1619,14 +1695,18 @@ impl Gen {
 
     // The number of a name that the running program looks up
     pub fn name_id(&mut self, name: Sym) -> String {
+        if let Some(code) = self.name_codes.get(&name) {
+            return code.clone();
+        }
         let text = name.text();
-        if NAME_TEXTS.iter().any(|n| *n == text.as_str()) {
-            return format!("n::{}", text);
-        }
-        if !self.names.contains(&name) {
+        let code = if NAME_TEXTS.iter().any(|n| *n == text.as_str()) {
+            format!("n::{}", text)
+        } else {
             self.names.push(name);
-        }
-        format!("N_{}", mangle(&text))
+            format!("N_{}", mangle(&text))
+        };
+        self.name_codes.insert(name, code.clone());
+        code
     }
 
     // Units
@@ -1696,9 +1776,9 @@ impl Gen {
             let code = self.var_code(v);
             let shown = if is_copy(&ty) { self.rty(&ty) } else { format!("&'static {}", self.rty(&ty)) };
             let read = if self.is_bare(v) {
-                format!("g.{}.get()", code)
+                format!("g.{}.get()", self.global_code(v))
             } else {
-                format!("known(g.{}.get(), {})", code, quote(&self.shown_name(v)))
+                format!("known(g.{}.get(), {})", self.global_code(v), quote(&self.shown_name(v)))
             };
             once.push_str(&format!("let {}: {} = {};\n", code, shown, read));
         }
@@ -1824,13 +1904,25 @@ impl Gen {
     fn walk(&mut self) -> C<Vec<String>> {
         let mut out = Vec::new();
         self.next_temp = 0;
+        if !self.many_vars && (0..self.vars.len()).filter(|v| self.is_field(*v)).count() > MANY {
+            self.many_vars = true;
+            self.change("where the variables are");
+        }
         let mut i = 0;
+        let is_large = self.collects();
         while i < self.order.len() {
             let u = self.order[i];
-            out.push(self.write_unit(u)?);
+            match self.write_unit(u) {
+                Ok(code) => out.push(code),
+                Err(e) if is_large && (self.starts_again || e == crate::classes::RESTART) => self.starts_again = true,
+                Err(e) => return Err(e),
+            }
             i += 1;
         }
         self.apply_dynamic()?;
+        if self.starts_again {
+            return Err(crate::classes::RESTART.to_string());
+        }
         self.find_recursion();
         Ok(out)
     }
@@ -1993,14 +2085,14 @@ impl Gen {
                 u, quote(&self.units[u].name.text()), params.join(", "), count, flags, quote(&file), def.line));
         }
         // Globals
-        let mut fields = String::new();
-        let mut values = String::new();
+        // Each as its name, its type and its first value
+        let mut fields: Vec<(String, String, String)> = Vec::new();
         for v in 0..self.vars.len() {
-            let var = &self.vars[v];
-            if !var.global || !var.used || is_single(&var.ty) || !var.wanted && self.modules[self.units[var.unit].module].library {
+            if !self.is_field(v) {
                 continue;
             }
-            let (ty, code) = (self.rty(&var.ty), self.var_code(v));
+            let var = &self.vars[v];
+            let ty = self.rty(&var.ty);
             let (shown, value) = if self.is_bare(v) {
                 let zero = match var.ty {
                     Ty::Int => "0",
@@ -2015,30 +2107,26 @@ impl Gen {
             } else {
                 (format!("RefCell<Option<{}>>", ty), "RefCell::new(None)".to_string())
             };
-            fields.push_str(&format!("{}: {},\n", code, shown));
-            values.push_str(&format!("{}: {},\n", code, value));
+            fields.push((self.global_code(v), shown, value));
         }
         for m in 0..self.modules.len() {
             if self.modules[m].used {
-                fields.push_str(&format!("started_{}: Cell<bool>,\n", m));
-                values.push_str(&format!("started_{}: Cell::new(false),\n", m));
+                fields.push((self.program_code("started", m), "Cell<bool>".to_string(), "Cell::new(false)".to_string()));
             }
             if self.modules[m].as_value {
-                fields.push_str(&format!("module_{}: RefCell<Option<V>>,\n", m));
-                values.push_str(&format!("module_{}: RefCell::new(None),\n", m));
+                fields.push((self.program_code("module", m), "RefCell<Option<V>>".to_string(), "RefCell::new(None)".to_string()));
             }
         }
         for (i, text) in self.texts.iter().enumerate() {
-            fields.push_str(&format!("text_{}: Str,\n", i));
-            values.push_str(&format!("text_{}: Str::new({}),\n", i, quote(text)));
+            fields.push((self.program_code("text", i), "Str".to_string(), format!("Str::new({})", quote(text))));
         }
         for c in 0..self.classes.len() {
             if self.classes[c].fixed && self.classes[c].family == c && self.classes[c].escapes && self.is_made(c) {
-                fields.push_str(&format!("give_{}: RefCell<Option<Rc<{}>>>,\n", c, self.class_name(c)));
-                values.push_str(&format!("give_{}: RefCell::new(None),\n", c));
+                fields.push((self.program_code("give", c), format!("RefCell<Option<Rc<{}>>>", self.class_name(c)), "RefCell::new(None)".to_string()));
             }
         }
-        out.push_str(&format!("\ntype G = &'static Globals;\n\nstruct Globals {{\n{}}}\n\n", fields));
+        out.push_str("\ntype G = &'static Globals;\n\n");
+        let values = write_fields(&fields, &mut out);
         out.push_str("thread_local! {\nstatic GLOBALS: Cell<Option<G>> = const { Cell::new(None) };\n}\n\n");
         out.push_str(&format!(
             "fn make_globals() -> G {{\nlet g: G = Box::leak(Box::new(Globals {{\n{}}}));\nGLOBALS.with(|all| all.set(Some(g)));\ng\n}}\n\n",
@@ -2053,16 +2141,21 @@ impl Gen {
         let mut first = String::new();
         if self.has_finalizers() {
             // The objects that are still there at the end
-            let mut lines = String::new();
+            let mut lines = Vec::new();
             for v in 0..self.vars.len() {
                 let var = &self.vars[v];
                 if var.global && var.used && !self.modules[self.units[var.unit].module].library && self.holds_dyn(&var.ty) {
-                    let code = self.var_code(v);
+                    let code = self.global_code(v);
                     let value = if self.is_static(v) { format!("g.{}.get().cloned()", code) } else { format!("g.{}.borrow().clone()", code) };
-                    lines.push_str(&format!("if let Some(v) = {} {{ all.push(v.to_v()); }}\n", value));
+                    lines.push(format!("if let Some(v) = {} {{ all.push(v.to_v()); }}\n", value));
                 }
             }
-            first.push_str(&format!("at_end(Box::new(move || {{\nlet mut all: Vec<V> = Vec::new();\n{}all\n}}));\n", lines));
+            let mut calls = String::new();
+            for (i, part) in lines.chunks(FIELDS).enumerate() {
+                out.push_str(&format!("fn last_{}(g: G, all: &mut Vec<V>) {{\n{}}}\n\n", i, part.concat()));
+                calls.push_str(&format!("last_{}(g, &mut all);\n", i));
+            }
+            first.push_str(&format!("at_end(Box::new(move || {{\nlet mut all: Vec<V> = Vec::new();\n{}all\n}}));\n", calls));
         }
         if !self.late_modules.is_empty() {
             let mut arms = String::new();
@@ -2070,7 +2163,7 @@ impl Gen {
                 let mut starts = String::new();
                 for p in crate::modules::prefixes(&self.modules[m].name.clone()) {
                     if let Some(m) = self.module_named(&p) {
-                        starts.push_str(&format!("if !g.started_{}.get() {{ start_{}(g)?; }} ", m, m));
+                        starts.push_str(&format!("if !g.{}.get() {{ start_{}(g)?; }} ", self.program_code("started", m), m));
                     }
                 }
                 arms.push_str(&format!("{} => {{ {}value_of_{}(g)? }}\n", quote(&self.modules[m].name), starts, m));

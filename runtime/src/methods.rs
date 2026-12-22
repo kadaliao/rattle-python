@@ -71,7 +71,7 @@ const CODE_PARTS: [&str; 14] = [
 const EXCEPTION_NAMES: &[u32] = &[n::__new__, n::with_traceback, n::add_note, n::__setstate__];
 const FILE_NAMES: &[u32] = &[
     n::__iter__, n::__next__, n::__enter__, n::__exit__, n::read, n::readline, n::readlines, n::write, n::writelines,
-    n::flush, n::close, n::fileno, n::isatty, n::getvalue, n::tell, n::seek, n::truncate, n::readable, n::writable, n::seekable, n::readinto,
+    n::flush, n::close, n::fileno, n::isatty, n::getvalue, n::tell, n::seek, n::truncate, n::readable, n::writable, n::seekable, n::readinto, n::detach,
 ];
 const PROPERTY_NAMES: &[u32] = &[n::getter, n::setter, n::deleter, n::__get__, n::__set__, n::__delete__];
 const TYPE_NAMES: &[u32] = &[n::__call__, n::__new__, n::__instancecheck__, n::__subclasscheck__, n::__prepare__, n::__or__, n::__ror__, n::__setattr__,
@@ -685,10 +685,26 @@ fn shared_method(v: &V, me: &V, name: u32, args: &[V], kw: &[Kw]) -> R<Option<V>
 
 // object.__getattribute__: the usual way, without the class's own hooks
 fn plain_getattr(v: &V, name: u32) -> R<V> {
-    if let V::Inst(i) = v {
-        if let Some(own) = i.get(name) {
-            return Ok(own);
+    match v {
+        // The class's own attributes come before those of the classes above it.
+        V::Inst(i) => {
+            if let Some(own) = i.get(name) {
+                return Ok(own);
+            }
+            if let Some(found) = i.class().lookup(name) {
+                return crate::class::bind_attr(&found, v);
+            }
         }
+        // An object of a class that the compiler made has its methods in the classes of its MRO.
+        V::Obj(o) => {
+            if let Some(own) = o.get(name)? {
+                return Ok(own);
+            }
+            if let Some(found) = o.class().lookup(name) {
+                return crate::class::bind_attr(&found, v);
+            }
+        }
+        _ => {}
     }
     let class = class_of(v);
     getattr(&V::Super(Rc::new((class.clone(), v.clone()))), name).or_else(|_| match class.own(name) {

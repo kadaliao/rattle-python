@@ -819,6 +819,7 @@ impl Gen {
                     self.line(&format!("let _ = {};", if read.how == How::Held { self.owned(&read) } else { read.code }));
                     let code = self.var_code(v);
                     if self.vars[v].global {
+                        let code = self.global_code(v);
                         let line = if is_copy(&self.vars[v].ty) { format!("g.{}.set(None);", code) } else { format!("clear(&g.{});", code) };
                         self.line(&line);
                     } else if self.in_cell(v) {

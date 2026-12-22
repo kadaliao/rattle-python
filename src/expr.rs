@@ -144,16 +144,16 @@ impl Gen {
         if s.len() <= 22 {
             return quiet(format!("Str::new({})", quote(s)), Ty::Str);
         }
-        let text = s.to_string();
-        let i = match self.texts.iter().position(|t| *t == text) {
-            Some(i) => i,
+        let i = match self.text_numbers.get(s) {
+            Some(i) => *i,
             None => {
-                self.texts.push(text);
+                self.texts.push(s.to_string());
+                self.text_numbers.insert(s.to_string(), self.texts.len() - 1);
                 self.texts.len() - 1
             }
         };
         self.g();
-        reference(format!("(&g.text_{})", i), Ty::Str)
+        reference(format!("(&g.{})", self.program_code("text", i)), Ty::Str)
     }
 
     // The variable of an open class body that a name means, and the number of the body
@@ -176,7 +176,7 @@ impl Gen {
     // Whether the variable has the name of a builtin, which stands for that until the module sets it
     pub fn may_be_builtin(&self, v: usize) -> bool {
         let var = &self.vars[v];
-        if var.firm || var.comp || self.units[var.unit].kind != UnitKind::Module {
+        if (var.firm && !var.early) || var.comp || self.units[var.unit].kind != UnitKind::Module {
             return false;
         }
         let text = var.name.text();
@@ -219,7 +219,7 @@ impl Gen {
                     self.change("a name of a builtin");
                 }
                 let g = self.g();
-                let field = format!("{}.{}", g, self.var_code(v));
+                let field = format!("{}.{}", g, self.global_code(v));
                 let field = if self.is_static(v) { format!("{}.get()", field) } else { format!("&*{}.borrow()", field) };
                 return Ok(own(format!("(match {} {{ Some(v) => v.clone(), None => {} }})", field, other.code), Ty::Dyn));
             }
@@ -472,6 +472,10 @@ impl Gen {
             Ex::Call(f, args) => self.call(e, f, args)?,
             Ex::Star(_) => return self.err("a starred expression can't be here"),
             Ex::Attr(obj, name) => {
+                // object.__getattribute__(x, name) reads an attribute of any name.
+                if name.is("__getattribute__") {
+                    self.note_any_attr();
+                }
                 let label = if name.is("__name__") { self.class_label(obj)? } else { None };
                 match label {
                     Some(v) => v,
@@ -542,6 +546,15 @@ impl Gen {
             Ex::Walrus(n, v) => {
                 let v = self.expr(v)?;
                 let v2 = v.clone();
+                // In the body of a class, it sets a name of the class.
+                if let Some((target, _)) = self.body_var(*n) {
+                    let name = *n;
+                    let _ = target;
+                    let code = self.capture(&mut |g: &mut Gen| g.set_name(name, v2.clone(), false))?;
+                    let read = self.name(name)?;
+                    let ty = read.ty.clone();
+                    return Ok(own(format!("({{ {} {} }})", code, self.owned(&read)), ty));
+                }
                 let target = match self.outer_var(*n) {
                     Some(v) => v,
                     None => return self.err("no variable for :="),
@@ -1734,6 +1747,17 @@ impl Gen {
                 Ok(own(self.q(&format!("getslice({}, {})", v, parts.join(", "))), Ty::Dyn))
             }
             Ty::Inst(c) if self.has_member(*c, sym("__getitem__")) => {
+                // The class that has the method
+                let mut at = *c;
+                while !self.classes[at].members.iter().any(|(n, _)| n.is("__getitem__")) {
+                    match self.classes[at].base {
+                        Some(b) => at = b,
+                        None => break,
+                    }
+                }
+                if self.sliced.insert(at) {
+                    self.change("a slice for __getitem__");
+                }
                 let i = self.expr(whole)?;
                 self.method_of(v, sym("__getitem__"), vec![i])
             }
@@ -1753,11 +1777,18 @@ impl Gen {
     pub fn int_key(&mut self, key: &Val, kind: &str) -> C<Option<String>> {
         Ok(match &key.ty {
             Ty::Int | Ty::Bool => Some(self.convert(key, &Ty::Int)?),
-            Ty::Dyn if !self.has_slices && !self.modules[self.units[self.fun.unit].module].library => {
+            // `obj[a:b]` gives __getitem__ a slice, which it may pass on.
+            Ty::Dyn if !self.has_slices && !self.modules[self.units[self.fun.unit].module].library && !self.in_getitem() => {
                 Some(self.q(&format!("item_index({}, {})", self.by_ref(key), quote(kind))))
             }
             _ => None,
         })
+    }
+
+    // Whether this is a __getitem__ that may be given a slice
+    fn in_getitem(&self) -> bool {
+        let unit = &self.units[self.fun.unit];
+        unit.def.name.is("__getitem__") && unit.class.is_some_and(|c| self.sliced.contains(&c))
     }
 
     // An int for range() and the like

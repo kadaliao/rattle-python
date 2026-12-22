@@ -1109,9 +1109,10 @@ impl Value for Str {
         let h = hash_bytes(self.as_bytes()) as i64;
         Ok(if h == -1 { -2 } else { h })
     }
+    // The same as that of an object whose __hash__ gives hash() of the str
     #[inline]
     fn slot_hash(&self) -> R<u64> {
-        Ok(hash_bytes(self.as_bytes()))
+        Ok(crate::value::mix(self.hash()? as u64))
     }
     fn truth(&self) -> R<bool> {
         Ok(!self.is_empty())

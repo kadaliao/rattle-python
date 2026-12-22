@@ -8,6 +8,7 @@
 //        rattle-python --why FILE.py         also says what is slow, as its types aren't known, and why
 //        rattle-python --include MODULE FILE.py    adds a module that the program imports by a computed name
 //        rattle-python --lib DIR FILE.py     has the standard library somewhere else than in lib/ beside the compiler
+//        rattle-python --parts LINES FILE.py    splits a program of more than LINES lines into crates that are proved one by one
 
 mod ast;
 mod calls;
@@ -19,6 +20,7 @@ mod modules;
 mod names;
 mod parser;
 mod scope;
+mod split;
 mod stmt;
 mod typed;
 mod types;
@@ -33,7 +35,7 @@ const STACK_BYTES: usize = 512 * 1024 * 1024;
 
 const VERSION: &str = "0.3.0";
 
-const USAGE: &str = "usage: rattle-python [--big-ints] [--trace] [--why] [--path DIR] [--include MODULE] [--lib DIR] FILE.py";
+const USAGE: &str = "usage: rattle-python [--big-ints] [--trace] [--why] [--path DIR] [--include MODULE] [--lib DIR] [--parts LINES] FILE.py";
 
 fn main() {
     let args: Vec<String> = env::args().collect();
@@ -72,6 +74,7 @@ fn run(args: Vec<String>) -> i32 {
     let mut trace = false;
     let mut why = false;
     let mut include = Vec::new();
+    let mut parts = None;
     let mut library = None;
     let mut file = None;
     let mut i = 1;
@@ -91,6 +94,10 @@ fn run(args: Vec<String>) -> i32 {
             "--lib" if i + 1 < args.len() => {
                 i += 1;
                 library = Some(args[i].clone());
+            }
+            "--parts" if i + 1 < args.len() => {
+                i += 1;
+                parts = args[i].parse::<usize>().ok().filter(|n| *n > 0);
             }
             "--include" if i + 1 < args.len() => {
                 i += 1;
@@ -128,6 +135,7 @@ fn run(args: Vec<String>) -> i32 {
         eprintln!("rattle-python: there is no standard library in '{}': name its folder with --lib DIR", library);
         return 2;
     }
+    lexer::set_characters(format!("{}/characters.txt", library));
     let mut dynamic = Vec::new();
     let mut unions = Vec::new();
     let (mut typed_names, mut typed_rounds) = (Vec::new(), 0);
@@ -161,7 +169,10 @@ fn run(args: Vec<String>) -> i32 {
                 for text in reasons.iter().chain(g.reasons.iter()) {
                     eprintln!("{}", text);
                 }
-                print!("{}", code);
+                match parts {
+                    Some(limit) if code.matches('\n').count() > limit => print!("{}", split::split(&code, limit)),
+                    _ => print!("{}", code),
+                }
                 return 0;
             }
             Err(e) => {

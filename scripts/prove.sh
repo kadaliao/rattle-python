@@ -49,8 +49,10 @@ quiet() { grep -v OrbStack "$1" | head -"${LINES_MAX:-60}" | cut -c1-400; }
 
 LIBS="core os access global alloc heap std rt"
 # SCRIPT=1 says that the program in CRATE_DIR uses script/. The compiler doesn't.
-used=$LIBS script=
+# PARTS names the crates that a large program is split into, the one with the types first.
+used=$LIBS script= parts=${PARTS:-}
 if [ -n "${SCRIPT:-}" ]; then script=" script" used="$LIBS script"; fi
+used="$used $parts"
 declare -A DEPS=([core]="" [os]="core" [access]="core os" [global]="core" [alloc]="core global" [heap]="core access os"
   [std]="core access alloc global heap os" [rt]="core std" [script]="core std rt" [python]="core std rt$script")
 # Every library crate below each crate
@@ -62,8 +64,14 @@ declare -A CONST=([rt]=1 [script]=1 [python]=1 [alloc]=1 [heap]=1 [std]=1)
 declare -A UNPROVED=([core]="any-outline-unproved mem-unproved object-unproved slice-disjoint-unproved"
   [alloc]="alloc-unproved object-unproved vec-unproved"
   [std]="error-unproved object-unproved rc-object-counts-unproved string-unproved sync-arc-object-counts-unproved")
-folder() { case $1 in python) echo "$crate_dir" ;; rt) echo "$runtime_dir" ;; script) echo "$script_dir" ;; *) echo "library/$1" ;; esac; }
-root() { case $1 in python) echo "$crate_dir/src/main.rs" ;; rt | script) echo "$(folder "$1")/src/lib.rs" ;; *) echo "library/$1/src/lib.rt" ;; esac; }
+for part in $parts; do
+  DEPS[$part]=${DEPS[python]} BELOW[$part]=${BELOW[python]} CONST[$part]=1 DEPTH[$part]=""
+  [ "$part" = "${parts%% *}" ] || { DEPS[$part]+=" ${parts%% *}" BELOW[$part]+=" ${parts%% *}"; }
+done
+DEPS[python]+=" $parts" BELOW[python]+=" $parts"
+is_part() { case " $parts " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
+folder() { if is_part "$1"; then echo "$crate_dir/$1"; return; fi; case $1 in python) echo "$crate_dir" ;; rt) echo "$runtime_dir" ;; script) echo "$script_dir" ;; *) echo "library/$1" ;; esac; }
+root() { case $1 in python) echo "$crate_dir/src/main.rs" ;; rt | script | p[0-9]*) echo "$(folder "$1")/src/lib.rs" ;; *) echo "library/$1/src/lib.rt" ;; esac; }
 each() { local option=$1 ext=$2 c; shift 2; for c; do echo "$option" "$out/$c.$ext"; done; }
 
 # The logic libraries, as folder and name, each after those it uses
@@ -140,18 +148,18 @@ for phase; do
       fi ;;
     logic) run checked_logic logic checked_logic logic
       THREADS=1 run checked_linux_logic logic checked_linux_logic linux ;;
-    interfaces) for c in $LIBS script python; do
+    interfaces) for c in $LIBS script $parts python; do
         plain "$c.rti" interface "$c" $(each --interface rti ${DEPS[$c]}) $(each --codegen-interface rtc ${DEPS[$c]}) \
           --codegen-output "$out/$c.rtc" "$(root "$c")"
       done; echo "   $(ls "$out"/*.rti | wc -l) interfaces" ;;
-    contracts) for c in $LIBS script; do
+    contracts) for c in $LIBS script $parts; do
         run "$c.contracts" contracts "$c" logic --library-crates "$(echo ${BELOW[$c]} "$c" | tr ' ' ,)" \
           --checked-logic "$out/checked_logic" $(depth "$c") $(source_options "$c") $(each --contracts contracts ${BELOW[$c]}) \
           $(specs "$c") --untracked "$(root "$c")"
       done ;;
     python) theorem python ;;
-    library) for c in $LIBS script; do theorem "$c"; done ;;
-    bodies) for c in $LIBS script python; do
+    library) for c in $LIBS script $parts; do theorem "$c"; done ;;
+    bodies) for c in $LIBS script $parts python; do
         plain "$c.rtb" bodies "$c" $(each --interface rti ${DEPS[$c]}) $(each --codegen-interface rtc ${DEPS[$c]}) \
           --export-output "$out/$c.rtg" "$(root "$c")"
       done; echo "   $(ls "$out"/*.rtb | wc -l) bodies" ;;

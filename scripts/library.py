@@ -190,6 +190,7 @@ TAKEN = {
     "code": [],
     "codeop": [],
     "http.client": [],
+    "http.cookiejar": [],
     "urllib.error": [],
     "urllib.response": [],
     "urllib.request": [],
@@ -210,6 +211,42 @@ TAKEN = {
     "cmd": [],
     "filecmp": [],
     "fileinput": [],
+    "encodings.aliases": [],
+    "xml": [],
+    "xml.parsers": [],
+    "xml.etree": [],
+    "xml.etree.ElementTree": [
+        # There is no module in C to take over.
+        (("# Import the C accelerators", ""), "_Element_Py = Element\n"),
+    ],
+    "xml.etree.ElementPath": [],
+    "xml.etree.ElementInclude": [],
+    "xml.etree.cElementTree": [],
+    "xml.dom": [],
+    "xml.dom.NodeFilter": [],
+    "xml.dom.domreg": [],
+    "xml.dom.minicompat": [],
+    "xml.dom.minidom": [],
+    "xml.dom.xmlbuilder": [],
+    "xml.dom.expatbuilder": [],
+    "xml.dom.pulldom": [],
+    "xml.sax": [
+        # The parser that it has is found when the program is compiled.
+        ("    drv_module = __import__(parser_name,{},{},['create_parser'])",
+         "    if parser_name == \"xml.sax.expatreader\":\n        import xml.sax.expatreader as drv_module\n"
+         "    else:\n        drv_module = __import__(parser_name,{},{},['create_parser'])"),
+    ],
+    "xml.sax._exceptions": [],
+    "xml.sax.handler": [],
+    "xml.sax.saxutils": [],
+    "xml.sax.xmlreader": [],
+    "xml.sax.expatreader": [
+        (("try:\n    import _weakref", "class _ClosedParser"), "def _mkproxy(o):\n    return o\n\n"),
+    ],
+    "tokenize": [],
+    "zipfile": [],
+    "zipfile._path": [],
+    "zipfile._path.glob": [],
 }
 
 def take(folder):

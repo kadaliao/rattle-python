@@ -1973,7 +1973,8 @@ pub fn repr_plain(v: &V, out: &mut String) -> R<()> {
     match plain(v) {
         V::Inst(_) | V::Obj(_) => {
             let module = class.module();
-            out.push_str(&format!("<{}.{} object at 0x{:x}>", module.as_str(), class.qualname().as_str(), identity(v)));
+            let module = if module.as_str() == "builtins" { String::new() } else { format!("{}.", module.as_str()) };
+            out.push_str(&format!("<{}{} object at 0x{:x}>", module, class.qualname().as_str(), identity(v)));
             Ok(())
         }
         base @ (V::Set(_) | V::Frozen(_) | V::ByteArray(_)) => {

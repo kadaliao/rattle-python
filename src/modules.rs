@@ -140,6 +140,7 @@ pub const NATIVES: &[(&str, &str, &str, &str)] = &[
     ("import_by_name", "import_by_name", "v", "v"),
     ("open_files", "open_files", "", "V"),
     ("sys_modules", "sys_modules", "", "V"),
+    ("meta_path", "meta_path", "", "V"),
     ("os_link", "os_link", "vv", "n"),
     ("os_readlink", "os_readlink", "v", "v"),
     ("os_chmod", "os_chmod", "vi", "n"),
@@ -291,6 +292,7 @@ fn texts_of(e: &Expr) -> Option<Vec<Sym>> {
 }
 
 impl Gen {
+    // Whether the program reads sys.modules
     pub fn module_named(&self, name: &str) -> Option<usize> {
         self.modules.iter().position(|m| m.name.as_str() == name)
     }
@@ -387,6 +389,8 @@ impl Gen {
     }
 
     pub fn add_module(&mut self, name: &str, src: &str, file: &str, package: bool, library: bool) -> C<usize> {
+        // A module that may look itself up in sys.modules has to be there, and only values are. It may do so where it
+        // gives its name to a function, unless that is one that only uses it as text.
         let (mut body, next) = match crate::parser::parse(src, self.next_id) {
             Ok(done) => done,
             Err(e) => return Err(format!("  File \"{}\"\nSyntaxError: {}", file, e)),
@@ -398,6 +402,18 @@ impl Gen {
             if src.contains(word) && (!library || name == "traceback" || name == "logging") {
                 self.asks_handled = true;
             }
+        }
+        // A module that names __doc__ has its docstring there, which it may change.
+        if !library && src.contains("__doc__") {
+            let value = match body.first().map(|s| &s.k) {
+                Some(St::Expr(Expr { k: Ex::Str(text), .. })) => Ex::Str(text.clone()),
+                _ => Ex::None,
+            };
+            let target = Expr { line: 1, id: self.next_id, k: Ex::Name(sym("__doc__")) };
+            let value = Expr { line: 1, id: self.next_id + 1, k: value };
+            self.next_id += 2;
+            let at = if matches!(value.k, Ex::Str(_)) { 1 } else { 0 };
+            body.insert(at, Stmt { line: 1, k: St::Assign(vec![target], value) });
         }
         if src.contains("ExceptionGroup") && name != "_groups" {
             let names = vec![(sym("ExceptionGroup"), None), (sym("BaseExceptionGroup"), None)];
@@ -426,7 +442,7 @@ impl Gen {
             parts: Vec::new(),
             used: false,
             library,
-            as_value: false,
+            as_value: !library && looks_itself_up(src),
             open: false,
             replaced: false,
             // `from __future__ import annotations` keeps them as text.
@@ -497,24 +513,53 @@ impl Gen {
     fn public_names(&self, m: usize) -> Vec<Sym> {
         let body = self.modules[m].body.clone();
         let mut listed: Option<Vec<Sym>> = None;
+        // Whether __all__ gets names that aren't known: then it gives all the public names as well.
+        let mut more_unknown = false;
         for s in body.body.iter() {
             match &s.k {
                 St::Assign(targets, v) if crate::scope::is_name(&targets[0], "__all__") => listed = texts_of(v),
                 St::Aug(t, "+", v) if crate::scope::is_name(t, "__all__") => {
-                    if let (Some(all), Some(more)) = (&mut listed, texts_of(v)) {
-                        all.extend(more);
+                    match (&mut listed, texts_of(v)) {
+                        (Some(all), Some(more)) => all.extend(more),
+                        _ => more_unknown = true,
                     }
                 }
+                // `__all__.extend(...)` and `__all__.append(...)`
+                St::Expr(e) => if let Ex::Call(f, args) = &e.k {
+                    if let Ex::Attr(on, method) = &f.k {
+                        if crate::scope::is_name(on, "__all__") && (method.is("extend") || method.is("append")) {
+                            let more = match (method.is("append"), args.first()) {
+                                (true, Some(a)) => match &a.value.k {
+                                    Ex::Str(t) => Some(vec![sym(t)]),
+                                    _ => None,
+                                },
+                                (false, Some(a)) => texts_of(&a.value),
+                                _ => None,
+                            };
+                            match (&mut listed, more) {
+                                (Some(all), Some(more)) => all.extend(more),
+                                _ => more_unknown = true,
+                            }
+                        }
+                    }
+                },
                 _ => {}
             }
         }
         let unit = &self.units[self.modules[m].unit];
-        if let Some(all) = listed {
-            return all;
-        }
         let mut found: Vec<(usize, Sym)> = Vec::new();
+        if let Some(all) = listed {
+            if !more_unknown {
+                return all;
+            }
+            for n in all.iter() {
+                if let Some(v) = unit.names.get(n) {
+                    found.push((*v, *n));
+                }
+            }
+        }
         for (n, v) in unit.names.iter() {
-            if !n.text().starts_with('_') {
+            if !n.text().starts_with('_') && !found.iter().any(|x| x.1 == *n) {
                 found.push((*v, *n));
             }
         }
@@ -620,7 +665,7 @@ impl Gen {
         }
         let g = self.g();
         let code = self.q(&format!("start_{}({})", m, g));
-        self.line(&format!("if !{}.started_{}.get() {{ {}; }}", g, m, code));
+        self.line(&format!("if !{}.{}.get() {{ {}; }}", g, self.program_code("started", m), code));
     }
 
     // Runs a module and those around it. Gives None, after code that raises an exception, if there is no such module.
@@ -642,8 +687,45 @@ impl Gen {
         Ok(found)
     }
 
+    // Whether the program adds finders to sys.meta_path, which may give modules that it doesn't have
+    pub fn uses_meta_path(&self) -> bool {
+        let Some(m) = self.module_named("sys") else { return false };
+        match self.units[self.modules[m].unit].names.get(&sym("meta_path")) {
+            Some(v) => self.vars[*v].wanted,
+            None => false,
+        }
+    }
+
+    // A module that only a finder of sys.meta_path may give: the code that imports it while the program runs
+    fn hooked_module(&mut self, path: &str) -> Option<String> {
+        if !self.uses_meta_path() || self.module_named(path).is_some() {
+            return None;
+        }
+        // The modules around it are imported first.
+        let first = crate::scope::first_part(path);
+        let m = self.module_named(first)?;
+        self.start_module(m);
+        // The runtime calls these by name, so the classes of the finders keep them.
+        for name in ["find_spec", "find_module", "create_module", "exec_module", "load_module", "loader"] {
+            self.note_get(sym(name));
+        }
+        Some(self.q(&format!("import_by_name(&V::Str(Str::new({})))", quote(path))))
+    }
+
     pub fn import_stmt(&mut self, items: &Vec<(String, Option<Sym>)>) -> C<()> {
         for (path, other) in items.iter() {
+            if let Some(code) = self.hooked_module(path) {
+                match other {
+                    Some(o) if !o.is("%star") => self.set_name(*o, own(code, Ty::Dyn), false)?,
+                    _ => {
+                        self.line(&format!("{};", code));
+                        let first = sym(crate::scope::first_part(path));
+                        let m = self.module_named(crate::scope::first_part(path)).unwrap_or(0);
+                        self.set_name(first, quiet("()".to_string(), Ty::Module(m)), false)?;
+                    }
+                }
+                continue;
+            }
             let last = match self.run_module(path)? {
                 Some(m) => m,
                 None => return Ok(()),
@@ -680,6 +762,17 @@ impl Gen {
             }
             return Ok(());
         }
+        if let Some(code) = self.hooked_module(&full) {
+            self.line("{");
+            self.line(&format!("let hooked = {};", code));
+            for (n, other) in names.iter() {
+                let id = self.name_id(*n);
+                let found = self.q(&format!("from_module(&hooked, {})", id));
+                self.set_name(other.unwrap_or(*n), own(found, Ty::Dyn), false)?;
+            }
+            self.line("}");
+            return Ok(());
+        }
         let m = match self.run_module(&full)? {
             Some(m) => m,
             None => return Ok(()),
@@ -710,6 +803,15 @@ impl Gen {
                             self.start_module(sub);
                             quiet("()".to_string(), Ty::Module(sub))
                         }
+                        // What every module has
+                        None if matches!(n.text().as_str(), "__doc__" | "__name__" | "__file__" | "__package__" | "__dict__") => {
+                            let v = self.module_attr(m, *n)?;
+                            self.set_name(match other {
+                                Some(o) => *o,
+                                None => *n,
+                            }, v, false)?;
+                            continue;
+                        }
                         None if self.builtin_member(m, *n) => {
                             let v = self.builtin_name(&n.text())?;
                             self.set_name(match other {
@@ -718,7 +820,8 @@ impl Gen {
                             }, v, false)?;
                             continue;
                         }
-                        None if self.modules[m].replaced || self.units[unit].names.contains_key(&sym("__getattr__")) => {
+                        // setattr() of any name may have given the module this one.
+                        None if self.modules[m].replaced || self.modules[m].open || self.any_set || self.units[unit].names.contains_key(&sym("__getattr__")) => {
                             self.note_get(*n);
                             self.note_get(sym("__getattr__"));
                             let object = self.module_value(m)?;
@@ -813,16 +916,17 @@ impl Gen {
         self.want(v);
         if is_single(&ty) {
             if let Ty::Module(m) = ty {
-                // What `import` gave is in the dict of a module that hands it on.
+                // What `import` gave is in the dict of a module that hands it on, or that the program reads by that name.
                 let unit = self.vars[v].unit;
-                if !self.modules[self.units[unit].module].replaced || !self.modules[m].used {
+                let asked = self.dyn_gets.contains(&self.vars[v].name) || self.modules[m].as_value;
+                if !(self.modules[self.units[unit].module].replaced || asked) || !self.modules[m].used {
                     return Ok("None".to_string());
                 }
                 let code = self.module_value(m)?;
-                return Ok(format!("if g.started_{}.get() {{ Some({}) }} else {{ None }}", m, code));
+                return Ok(format!("if g.{}.get() {{ Some({}) }} else {{ None }}", self.program_code("started", m), code));
             }
-            if let Ty::Native(_) = ty {
-                return Ok("None".to_string());
+            if let Ty::Native(i) = ty {
+                return Ok(format!("Some({})", self.native_value(i)?));
             }
             // A function or a class that isn't made yet has no value.
             self.fun.errs.push(String::new());
@@ -832,7 +936,7 @@ impl Gen {
         }
         self.escape(&ty);
         let g = self.g();
-        let code = format!("{}.{}", g, self.var_code(v));
+        let code = format!("{}.{}", g, self.global_code(v));
         if self.is_bare(v) {
             return Ok(format!("Some({})", self.cast(format!("{}.get()", code), &ty, &Ty::Dyn)?));
         }
@@ -851,6 +955,11 @@ impl Gen {
     fn names_of(&mut self, m: usize) -> C<String> {
         if self.modules[m].open {
             self.note_any_attr();
+            let object = self.module_value(m)?;
+            return Ok(self.q(&format!("getattr(&{}, n::__dict__)", object)));
+        }
+        // It has the runtime's builtins as well.
+        if self.modules[m].name == "builtins" {
             let object = self.module_value(m)?;
             return Ok(self.q(&format!("getattr(&{}, n::__dict__)", object)));
         }
@@ -881,6 +990,21 @@ impl Gen {
         }
     }
 
+    // `importlib.resources.files("m")`: the name
+    pub fn resource_anchor(f: &Expr, args: &Vec<Arg>) -> Option<String> {
+        match dotted(f) {
+            Some(p) if matches!(p.as_str(), "files" | "resources.files" | "importlib.resources.files") => {}
+            _ => return None,
+        }
+        match args.first() {
+            Some(Arg { kind: ArgKind::Pos, value }) => match &value.k {
+                Ex::Str(s) if !s.is_empty() && !s.starts_with('.') => Some(s.to_string()),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     // `import_module(name)` with a name that only the running program knows. How it begins may be known.
     pub fn note_late(&mut self, f: &Expr, args: &Vec<Arg>) {
         match dotted(f) {
@@ -889,6 +1013,9 @@ impl Gen {
         }
         self.late = true;
         let m = self.units[self.scan.unit].module;
+        if !self.late_importers.contains(&m) {
+            self.late_importers.push(m);
+        }
         let name = self.modules[m].name.clone();
         let package = if self.modules[m].package { name.clone() } else {
             match parent_of(&name) {
@@ -972,11 +1099,32 @@ impl Gen {
             let mut i = 0;
             // Loading one may bring more names.
             while i < self.late_names.len() {
-                let name = self.late_names[i].clone();
+                let (mut name, from) = self.late_names[i].clone();
                 i += 1;
-                match self.module_named(crate::scope::first_part(&name)) {
-                    Some(m) if !self.modules[m].library && self.modules[m].package => {}
-                    _ => continue,
+                if !name.contains('.') {
+                    // A module that imports by name may name a top-level one of the program's folders.
+                    if !self.late_importers.contains(&from) {
+                        continue;
+                    }
+                    match self.module_named(&name) {
+                        Some(m) if self.modules[m].library => continue,
+                        Some(_) => {}
+                        None => if !self.find_source(&name).is_some_and(|(_, file, _, _)| !file.starts_with(self.library.as_str())) {
+                            continue;
+                        },
+                    }
+                } else {
+                    match self.module_named(crate::scope::first_part(&name)) {
+                        Some(m) if !self.modules[m].library && self.modules[m].package => {}
+                        _ => continue,
+                    }
+                }
+                // `package.module.name` may be what the program wants of a module.
+                if self.module_named(&name).is_none() && self.find_source(&name).is_none() {
+                    match name.rfind('.') {
+                        Some(at) => name = name[..at].to_string(),
+                        None => continue,
+                    }
                 }
                 if self.module_named(&name).is_some() || self.find_source(&name).is_some() {
                     if let Some(m) = self.load(&name)? {
@@ -1103,8 +1251,8 @@ impl Gen {
                 let forget = if self.modules[m].as_value { format!("forget_module({});\n", quote(&self.modules[m].name)) } else { String::new() };
                 // The next import of a module that failed runs it again.
                 out.push_str(&format!(
-                    "fn start_{}(g: G) -> R<()> {{\ng.started_{}.set(true);\n{}let out = f_{}({});\nif out.is_err() {{\n{}g.started_{}.set(false);\n}}\nout.map(|_| ())\n}}\n\n",
-                    m, m, note, self.unit_name(unit), call, forget, m));
+                    "fn start_{}(g: G) -> R<()> {{\ng.{}.set(true);\n{}let out = f_{}({});\nif out.is_err() {{\n{}g.{}.set(false);\n}}\nout.map(|_| ())\n}}\n\n",
+                    m, self.program_code("started", m), note, self.unit_name(unit), call, forget, self.program_code("started", m)));
             }
             if !self.modules[m].as_value {
                 continue;
@@ -1144,19 +1292,34 @@ impl Gen {
                 if self.modules[sub].used && (self.any_attr || self.dyn_gets.contains(&n)) && !self.units[unit].names.contains_key(&n) {
                     let code = self.module_value(sub)?;
                     let id = self.name_id(n);
-                    reads.push_str(&format!("{} => if g.started_{}.get() {{ Some({}) }} else {{ None }},\n", id, sub, code));
+                    reads.push_str(&format!("{} => if g.{}.get() {{ Some({}) }} else {{ None }},\n", id, self.program_code("started", sub), code));
                     ids.push(id);
                 }
             }
+            // The module builtins has the builtins, which a program may read by name.
+            let rest = if self.modules[m].name.as_str() == "builtins" {
+                for name in ["exec", "eval", "compile"] {
+                    let code = self.builtin_name(name)?;
+                    let code = self.dynamic(&code)?;
+                    reads.push_str(&format!("{} => Some({}),\n", self.name_id(sym(name)), code));
+                }
+                "builtin(name_text(name).as_str()).ok()"
+            } else {
+                "None"
+            };
             out.push_str(&format!(
                 "fn live_{}(g: G, name: u32, new: Option<&V>) -> R<Option<V>> {{\n\
                  if let Some(v) = new {{\nmatch name {{\n{}_ => return Ok(None),\n}}\nreturn Ok(Some(V::None));\n}}\n\
-                 Ok(match name {{\n{}_ => None,\n}})\n}}\n\n", m, writes, reads));
+                 Ok(match name {{\n{}_ => {},\n}})\n}}\n\n", m, writes, reads, rest));
+            // A module of the library has no file of its own.
+            let file = if self.modules[m].file.starts_with('<') { String::new() } else {
+                format!("module_file(&v, {}, {});\n", quote(&self.modules[m].file.clone()), self.modules[m].package)
+            };
             out.push_str(&format!(
-                "fn value_of_{}(g: G) -> R<V> {{\nif let Some(v) = &*g.module_{}.borrow() {{\nreturn Ok(v.clone());\n}}\n\
+                "fn value_of_{}(g: G) -> R<V> {{\nif let Some(v) = &*g.{}.borrow() {{\nreturn Ok(v.clone());\n}}\n\
                  let v = module_of({}, vec![{}], Rc::new(move |name: u32, new: Option<&V>| live_{}(g, name, new)));\n\
-                 store(&g.module_{}, v.clone());\nOk(v)\n}}\n\n",
-                m, m, quote(&self.modules[m].name.clone()), ids.join(", "), m, m));
+                 {}store(&g.{}, v.clone());\nOk(v)\n}}\n\n",
+                m, self.program_code("module", m), quote(&self.modules[m].name.clone()), ids.join(", "), m, file, self.program_code("module", m)));
         }
         Ok(())
     }
@@ -1318,4 +1481,22 @@ pub fn is_module_path(s: &str) -> bool {
     s.contains('.') && s.len() < 200 && s.split('.').all(|p| {
         !p.is_empty() && !p.starts_with(|c: char| c.is_ascii_digit()) && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
     })
+}
+
+// Whether a module looks itself up by its name in sys.modules, or may give its name to a function that does
+fn looks_itself_up(src: &str) -> bool {
+    if src.contains("modules[__name__]") || src.contains("modules.get(__name__") {
+        return true;
+    }
+    let mut rest = src;
+    while let Some(at) = rest.find("(__name__") {
+        let before = &rest[..at];
+        let word: String = before.chars().rev().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+        let word: String = word.chars().rev().collect();
+        if !matches!(word.as_str(), "getLogger" | "get_logger" | "format" | "print" | "str" | "repr" | "warn" | "") {
+            return true;
+        }
+        rest = &rest[at + 9..];
+    }
+    false
 }

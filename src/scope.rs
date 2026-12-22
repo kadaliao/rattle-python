@@ -434,6 +434,7 @@ impl Gen {
             looped: false,
             first_set: 0,
             firm: false,
+            early: false,
             first_use: usize::MAX,
             def: None,
             class: None,
@@ -607,7 +608,8 @@ impl Gen {
         if owner == self.scan.unit {
             if !self.vars[v].comp && v >= self.scan.first && v - self.scan.first < self.scan.set.len() {
                 if !self.scan.set[v - self.scan.first] && !self.scan.dead {
-                    self.vars[v].flagged = true;
+                    self.vars[v].early = true;
+                    self.flag_with_captures(v);
                 }
             }
             return;
@@ -723,8 +725,12 @@ impl Gen {
         self.line = e.line;
         match &e.k {
             Ex::Str(s) => {
-                if crate::modules::is_module_path(s) && !self.modules[self.units[self.scan.unit].module].library && !self.late_names.contains(s) {
-                    self.late_names.push(s.to_string());
+                let m = self.units[self.scan.unit].module;
+                // A name without dots counts only in a module that imports by name.
+                let top = !s.is_empty() && s.len() < 100 && !s.starts_with(|c: char| c.is_ascii_digit())
+                    && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+                if (crate::modules::is_module_path(s) || top) && !self.modules[m].library && self.late_seen.insert((s.to_string(), m)) {
+                    self.late_names.push((s.to_string(), m));
                 }
                 if s.contains("import") && !self.modules[self.units[self.scan.unit].module].library {
                     for name in crate::modules::imports_in(s) {
@@ -780,6 +786,13 @@ impl Gen {
                 } else if !self.modules[self.units[self.scan.unit].module].library {
                     self.note_late(f, args);
                 }
+                // importlib.resources.files("package") imports the package by its name.
+                if let Some(name) = Gen::resource_anchor(f, args) {
+                    self.late = true;
+                    if !self.late_starts.contains(&name) {
+                        self.late_starts.push(name);
+                    }
+                }
                 let folds = self.folds(f, args);
                 for a in args.iter() {
                     match &a.value.k {
@@ -826,6 +839,14 @@ impl Gen {
                 self.scan_fors(e.id, fors, false)?;
                 self.scan_expr(item)?;
                 self.scan = old;
+                // What it takes from here may have no value yet.
+                for v in self.units[u].captures.clone() {
+                    if self.vars[v].unit == parent && !self.vars[v].comp && v >= self.scan.first && v - self.scan.first < self.scan.set.len()
+                        && !self.scan.set[v - self.scan.first]
+                    {
+                        self.flag_with_captures(v);
+                    }
+                }
             }
             Ex::Comp(_, item, value, fors) => self.scan_comp(e.id, item, value, fors)?,
             Ex::Walrus(n, v) => {
@@ -994,10 +1015,23 @@ impl Gen {
             if self.vars[v].unit == unit && !self.vars[v].comp && v >= self.scan.first && v - self.scan.first < self.scan.set.len()
                 && !self.scan.set[v - self.scan.first]
             {
-                self.vars[v].flagged = true;
+                self.flag_with_captures(v);
             }
         }
         Ok(u)
+    }
+
+    // Notes that a variable may have no value, and so may those that a function it holds takes.
+    fn flag_with_captures(&mut self, v: usize) {
+        self.vars[v].flagged = true;
+        if let Some(u) = self.vars[v].def {
+            let owner = self.vars[v].unit;
+            for c in self.units[u].captures.clone() {
+                if self.vars[c].unit == owner {
+                    self.vars[c].flagged = true;
+                }
+            }
+        }
     }
 
     // A variable of the unit that is scanned which the program can't name
@@ -1580,13 +1614,25 @@ impl Gen {
     // The body of a class whose objects are structs
     fn scan_fixed(&mut self, i: usize, c: &Rc<Class>) -> C<()> {
         let mut names = Vec::new();
+        // `:=` in the body sets a name of the class too.
+        let mut set_by_walrus = Vec::new();
         for s in c.body.iter() {
             match &s.k {
                 St::Assign(_, v) if property_parts(c, v).is_some() => {}
-                St::Assign(targets, _) => target_names(&targets[0], &mut names),
-                St::Annotated(t, _, Some(_)) => target_names(t, &mut names),
+                St::Assign(targets, v) => {
+                    target_names(&targets[0], &mut names);
+                    walrus_names(v, &mut set_by_walrus);
+                }
+                St::Annotated(t, _, Some(v)) => {
+                    target_names(t, &mut names);
+                    walrus_names(v, &mut set_by_walrus);
+                }
+                St::Expr(e) => walrus_names(e, &mut set_by_walrus),
                 _ => {}
             }
+        }
+        for n in set_by_walrus.iter() {
+            add(&mut names, *n);
         }
         let data = !c.decorators.is_empty();
         let mut own = HashMap::new();
@@ -1682,6 +1728,9 @@ impl Gen {
                 }
                 _ => {}
             }
+        }
+        for n in set_by_walrus {
+            self.add_class_var(i, n);
         }
         self.scan.bodies.pop();
         if data {

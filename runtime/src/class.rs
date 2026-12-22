@@ -24,6 +24,8 @@ thread_local! {
     static MODULES: Cell<Option<&'static V>> = const { Cell::new(None) };
     // Starts the modules that the program may import by name
     static IMPORTER: Cell<Option<Importer>> = const { Cell::new(None) };
+    // sys.meta_path
+    static META_PATH: Cell<Option<&'static V>> = const { Cell::new(None) };
 }
 
 #[derive(Clone, Copy)]
@@ -46,11 +48,67 @@ pub fn import_by_name(name: &V) -> R<V> {
             return Ok(m);
         }
     }
+    if let Some(m) = import_hooked(name)? {
+        return Ok(m);
+    }
     let e = raise(k::MODULE_NOT_FOUND_ERROR, &format!("No module named {}", repr(name)?.as_str()));
     if let V::Inst(i) = e.value() {
         i.set(n::name, name.clone());
     }
     Err(e)
+}
+
+// sys.meta_path, the finders that a program adds for modules that it makes itself
+pub fn meta_path() -> V {
+    META_PATH.with(|slot| match slot.get() {
+        Some(all) => all.clone(),
+        None => {
+            let all: &'static V = Box::leak(Box::new(V::List(List::of(Vec::new()))));
+            slot.set(Some(all));
+            all.clone()
+        }
+    })
+}
+
+// Asks the finders of sys.meta_path for a module that the program doesn't have.
+fn import_hooked(name: &V) -> R<Option<V>> {
+    let finders = match META_PATH.with(|slot| slot.get()) {
+        Some(V::List(all)) => all.items().clone(),
+        _ => return Ok(None),
+    };
+    for finder in finders.iter() {
+        if hasattr(finder, intern("find_spec"))? {
+            let spec = call_method(intern("find_spec"), &[finder.clone(), name.clone(), V::None, V::None], &[])?;
+            if matches!(spec, V::None) {
+                continue;
+            }
+            let loader = getattr(&spec, intern("loader"))?;
+            let mut made = V::None;
+            if hasattr(&loader, intern("create_module"))? {
+                made = call_method(intern("create_module"), &[loader.clone(), spec.clone()], &[])?;
+            }
+            if matches!(made, V::None) {
+                made = module(str_of(name)?.as_str(), vec![(n::__spec__, spec.clone()), (n::__loader__, loader.clone())]);
+            }
+            setitem(&sys_modules(), name, &made)?;
+            if hasattr(&loader, intern("exec_module"))? {
+                call_method(intern("exec_module"), &[loader.clone(), made.clone()], &[])?;
+            }
+            if let V::Dict(all) = sys_modules() {
+                if let Some(m) = all.find(name)? {
+                    return Ok(Some(m));
+                }
+            }
+            return Ok(Some(made));
+        }
+        if hasattr(finder, intern("find_module"))? {
+            let loader = call_method(intern("find_module"), &[finder.clone(), name.clone(), V::None], &[])?;
+            if !matches!(loader, V::None) {
+                return Ok(Some(call_method(intern("load_module"), &[loader, name.clone()], &[])?));
+            }
+        }
+    }
+    Ok(None)
 }
 
 // `globals()[name] = x`
@@ -1640,10 +1698,17 @@ pub fn init_object(made: &V, args: &[V], kw: &[Kw]) -> R<()> {
     let class = class_of(made);
     match class.special(n::__init__) {
         Some(f) => {
-            let mut all = Vec::with_capacity(args.len() + 1);
-            all.push(made.clone());
-            all.extend_from_slice(args);
-            match call(&f, &all, kw)? {
+            let out = match &f {
+                // functools.partialmethod and other objects that make the method with __get__
+                V::Inst(_) => call(&bind_attr(&f, made)?, args, kw)?,
+                _ => {
+                    let mut all = Vec::with_capacity(args.len() + 1);
+                    all.push(made.clone());
+                    all.extend_from_slice(args);
+                    call(&f, &all, kw)?
+                }
+            };
+            match out {
                 V::None => Ok(()),
                 other => Err(type_error(&format!("__init__() should return None, not '{}'", type_name(&other)))),
             }
@@ -1765,7 +1830,7 @@ pub fn builtin_init(v: &V, args: &[V], kw: &[Kw], quiet: bool) -> R<()> {
 // Attributes
 
 // What an attribute of a class becomes when an object asks for it
-fn bind_attr(found: &V, v: &V) -> R<V> {
+pub fn bind_attr(found: &V, v: &V) -> R<V> {
     match found {
         V::Func(f) if f.sig.flags & UNBOUND != 0 => Ok(found.clone()),
         V::Func(_) => Ok(V::Bound(Rc::new((found.clone(), v.clone())))),
@@ -1946,7 +2011,7 @@ fn getattr_slow(v: &V, name: u32) -> R<V> {
             }
             match name {
                 n::__name__ => return Ok(V::Str(m.name.clone())),
-                n::__dict__ => return Ok(V::Dict(attrs_dict(&m.items()))),
+                n::__dict__ => return Ok(V::Dict(m.namespace())),
                 n::__class__ => return Ok(V::Class(builtin_class(k::MODULE))),
                 _ => {}
             }
@@ -1975,7 +2040,12 @@ fn getattr_slow(v: &V, name: u32) -> R<V> {
                 n::__doc__ | n::__closure__ => Ok(V::None),
                 n::__kwdefaults__ => f.kwdefaults(),
                 n::__code__ if !f.is_builtin() => f.code_object(),
-                n::__globals__ if !f.is_builtin() => Ok(V::Dict(Dict::new())),
+                n::__globals__ if !f.is_builtin() => {
+                    let all = Dict::new();
+                    let module = f.get(n::__module__).unwrap_or(V::Str(Str::new("__main__")));
+                    all.set(V::Str(Str::new("__name__")), module)?;
+                    Ok(V::Dict(all))
+                }
                 n::__type_params__ => Ok(tuple(Vec::new())),
                 n::__annotations__ => Ok(V::Dict(Dict::new())),
                 n::__dict__ => Ok(V::Dict(attrs_dict(&f.attrs.borrow().items().iter().filter(|(k, _)| !matches!(*k,
@@ -2042,6 +2112,11 @@ fn builtin_attr(v: &V, name: u32) -> R<V> {
     if name == n::__class__ {
         return Ok(V::Class(class_of(v)));
     }
+    if let V::File(f) = v {
+        if let Some(out) = f.attr(name) {
+            return Ok(out);
+        }
+    }
     if let Some(out) = builtin_data(v, name)? {
         return Ok(out);
     }
@@ -2079,6 +2154,21 @@ fn class_attr(c: &Class, name: u32) -> R<V> {
             for name in builtin_names(c.id()) {
                 if let Some(f) = builtin_class_attr(c, name) {
                     all.push((name, f));
+                }
+            }
+            // A slot is an attribute of each object.
+            let slots = match c.own(n::__slots__) {
+                Some(V::Str(s)) => vec![V::Str(s)],
+                Some(V::Tuple(t)) => t.to_vec(),
+                Some(V::List(l)) => l.items(),
+                _ => Vec::new(),
+            };
+            for slot in slots.iter() {
+                if let V::Str(text) = slot {
+                    let name = intern(text.as_str());
+                    if name != n::__dict__ && !text.is("__weakref__") && !all.iter().any(|(k, _)| *k == name) {
+                        all.push((name, member(name)));
+                    }
                 }
             }
             return Ok(V::Dict(attrs_dict(&all)));
@@ -2294,6 +2384,17 @@ fn setattr_slow(v: &V, name: u32, x: &V) -> R<()> {
             f.rename(x.clone());
             Ok(())
         }
+        V::File(f) if builtin_data(v, name)?.is_none() => {
+            f.set_attr(name, x);
+            Ok(())
+        }
+        V::Dict(d) if name == n::default_factory && d.kind() == k::DEFAULTDICT => {
+            if !matches!(x, V::None) && matches!(crate::builtins::b_callable(&[x.clone()], &[])?, V::Bool(false)) {
+                return Err(raise(k::TYPE_ERROR, "first argument must be callable or None"));
+            }
+            crate::dict::set_factory(d, x);
+            Ok(())
+        }
         V::Func(f) => {
             if name == n::__defaults__ {
                 *f.defaults.borrow_mut() = if matches!(x, V::None) { Vec::new() } else { collect(x)? };
@@ -2342,7 +2443,7 @@ pub fn delete_checked(v: &V, name: u32) -> R<()> {
     let gone = match v {
         V::Inst(i) => i.take(name).is_some(),
         V::Class(c) => c.unset(name),
-        V::Module(m) => m.attrs.borrow_mut().take(name).is_some(),
+        V::Module(m) => m.unset(name),
         V::Func(f) => f.attrs.borrow_mut().take(name).is_some(),
         _ => false,
     };
@@ -2512,7 +2613,7 @@ pub fn issubclass(v: &V, class: &V) -> R<bool> {
 }
 
 pub fn module(name: &str, attrs: Vec<(u32, V)>) -> V {
-    V::Module(Rc::new(Module { name: Str::new(name), attrs: RefCell::new(Names::of(attrs)), names: Vec::new(), live: None }))
+    V::Module(Rc::new(Module { name: Str::new(name), attrs: RefCell::new(Names::of(attrs)), names: Vec::new(), live: None, dict: RefCell::new(None) }))
 }
 
 // The names that dir() gives
@@ -2587,4 +2688,38 @@ impl<T: Clone> Cellv<T> {
         let old = self.0.replace(None);
         drop(old);
     }
+}
+
+// What a class has for a name in __slots__: it reads and writes the attribute of an object.
+fn member(name: u32) -> V {
+    let own = |args: &[V]| -> R<V> {
+        match args.first() {
+            Some(V::Inst(i)) => Ok(V::Inst(i.clone())),
+            _ => Err(type_error("descriptor needs an object")),
+        }
+    };
+    let get: Native = Rc::new(move |args: &[V], _: &[Kw]| match own(args)? {
+        V::Inst(i) => match i.get(name) {
+            Some(v) => Ok(v),
+            None => Err(raise(k::ATTRIBUTE_ERROR, name_text(name).as_str())),
+        },
+        _ => Ok(V::None),
+    });
+    let set: Native = Rc::new(move |args: &[V], _: &[Kw]| {
+        if let (V::Inst(i), Some(v)) = (own(args)?, args.get(1)) {
+            i.set(name, v.clone());
+        }
+        Ok(V::None)
+    });
+    let del: Native = Rc::new(move |args: &[V], _: &[Kw]| {
+        if let V::Inst(i) = own(args)? {
+            if i.take(name).is_none() {
+                return Err(raise(k::ATTRIBUTE_ERROR, name_text(name).as_str()));
+            }
+        }
+        Ok(V::None)
+    });
+    V::Property(Rc::new(Property {
+        get: native("__get__", get), set: native("__set__", set), del: native("__delete__", del), doc: RefCell::new(None),
+    }))
 }

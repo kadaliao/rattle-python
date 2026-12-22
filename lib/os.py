@@ -42,6 +42,10 @@ rmdir = os_rmdir
 class PathLike(ABC):
     __slots__ = ()
 
+    def __class_getitem__(cls, item):
+        from types import GenericAlias
+        return GenericAlias(cls, item)
+
     @abstractmethod
     def __fspath__(self):
         raise NotImplementedError

@@ -1,5 +1,28 @@
 // Turns Python source into tokens, with INDENT and DEDENT for the layout.
 
+use std::cell::Cell;
+use std::fs;
+
+thread_local! {
+    // The file with the names of characters, which only a \N{..} needs
+    static CHARACTERS: Cell<Option<&'static String>> = const { Cell::new(None) };
+}
+
+pub fn set_characters(file: String) {
+    CHARACTERS.with(|c| c.set(Some(Box::leak(Box::new(file)))));
+}
+
+fn character(name: &str) -> Option<char> {
+    let shown = if let Some(code) = name.strip_prefix("CJK UNIFIED IDEOGRAPH-") {
+        code.to_string()
+    } else {
+        let text = fs::read_to_string(CHARACTERS.with(|c| c.get())?.as_str()).ok()?;
+        let line = text.lines().find(|l| l.split_once(' ').is_some_and(|(_, n)| n == name))?;
+        line.split_once(' ')?.0.to_string()
+    };
+    char::from_u32(u32::from_str_radix(&shown, 16).ok()?)
+}
+
 
 #[derive(Clone, PartialEq)]
 pub enum Tok {
@@ -153,7 +176,21 @@ impl Lexer {
                     },
                 }
             }
-            'N' if !bytes => return self.err("\\N{..} in strings is not supported"),
+            'N' if !bytes => {
+                if self.at(0) != '{' {
+                    return self.err("malformed \\N character escape");
+                }
+                self.pos += 1;
+                let mut name = String::new();
+                while !self.done() && self.at(0) != '}' && self.at(0) != '\n' {
+                    name.push(self.next());
+                }
+                self.pos += 1;
+                match character(&name.to_uppercase()) {
+                    Some(c) => out.push(c),
+                    None => return self.err(&format!("the compiler doesn't know the character \\N{{{}}}", name)),
+                }
+            }
             _ => {
                 out.push('\\');
                 out.push(d);

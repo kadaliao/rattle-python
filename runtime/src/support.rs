@@ -599,7 +599,23 @@ pub fn object_text(class: &str, address: usize, out: &mut String) {
 pub fn module_of(name: &str, names: Vec<u32>, live: Rc<dyn Fn(u32, Option<&V>) -> R<Option<V>>>) -> V {
     V::Module(Rc::new(Module {
         name: Str::new(name), attrs: RefCell::new(Names::of(vec![(n::__name__, V::Str(Str::new(name)))])), names, live: Some(live),
+        dict: RefCell::new(None),
     }))
+}
+
+// Gives a module its __file__, and a package its __path__ as well.
+pub fn module_file(v: &V, file: &str, package: bool) {
+    if let V::Module(m) = v {
+        let mut attrs = m.attrs.borrow_mut();
+        drop(attrs.set(n::__file__, V::Str(Str::new(file))));
+        if package {
+            let folder = match file.rfind('/') {
+                Some(at) => &file[..at],
+                None => "",
+            };
+            drop(attrs.set(n::__path__, V::List(List::of(vec![V::Str(Str::new(folder))]))));
+        }
+    }
 }
 
 // globals()
