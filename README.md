@@ -166,7 +166,7 @@ The whole executable is verified, Rattle's standard library included, under the 
 
 That's all the proof says. It doesn't say that the compiler translates Python correctly. Tests check that:
 
-- 186 test programs print the same as CPython, or stop with the right message where they can't.
+- 187 test programs print the same as CPython, or stop with the right message where they can't.
 - The 35 programs of pyperformance give the same results as CPython.
 - [`tests/fuzz.py`](tests/fuzz.py) makes up random programs, with expressions, loops, classes, exceptions and values of mixed types. Of the last 600, 599 printed the same as CPython. In the other one, an exception had another one as its `__context__`, where CPython has `None`.
 
@@ -200,7 +200,7 @@ scripts/compile.sh /path/to/rattle/rattle out PROGRAM.py
 
 `prove.sh` checks Rattle's logic, proves the standard library, the runtime and the compiler, and leaves the verified compiler in `out/python`. That took about 11 minutes in an arm64 Linux machine with 9 cores of an M1 Max, under Rosetta. `compile.sh` reuses the proofs of the standard library and the runtime.
 
-We used a compiler that we bootstrapped in that machine, although Rattle doesn't support doing that. Its SHA-256 is `23e6913c2e428dbf0972dba09fabd78a4fa6da16f51076cfa222488fc8d781de`, and that of the executable of this version is `5f654abf37330785eb1c73b7e489810a7680e1cc19d7f72b4685b6d121a4323e`. We haven't built the compiler on another machine, so we don't know if yours will give the same bytes.
+We used a compiler that we bootstrapped in that machine, although Rattle doesn't support doing that. Its SHA-256 is `23e6913c2e428dbf0972dba09fabd78a4fa6da16f51076cfa222488fc8d781de`, and that of the executable of this version is `3b73424c9630d93342c5ed8f8e31eeb59dac1d3ec80dc12544f48fd4689ef680`. We haven't built the compiler on another machine, so we don't know if yours will give the same bytes.
 
 `BUILD.bazel` is meant for `bazel run //examples/python -- --lib LIB PROGRAM.py` in a Rattle checkout, but we haven't tried it.
 

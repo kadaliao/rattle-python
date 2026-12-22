@@ -166,7 +166,7 @@ attrs, beautifulsoup4, cachetools, click, decorator, Flask, h11, hpack, idna, Ji
 
 证明只说明这一点，它不说明编译器的翻译是对的。这一点靠测试检查：
 
-- 186 个测试程序的输出和 CPython 相同，或者在做不到的地方以正确的报错停下。
+- 187 个测试程序的输出和 CPython 相同，或者在做不到的地方以正确的报错停下。
 - pyperformance 的 35 个程序，结果和 CPython 相同。
 - [`tests/fuzz.py`](tests/fuzz.py) 随机生成程序，里面有表达式、循环、类、异常和混合类型的值。最近的 600 个里，有 599 个输出和 CPython 相同。不同的那一个里，有个异常的 `__context__` 是另一个异常，而 CPython 里是 `None`。
 
@@ -200,7 +200,7 @@ scripts/compile.sh /path/to/rattle/rattle out PROGRAM.py
 
 `prove.sh` 检查 Rattle 的逻辑，证明标准库、运行时库和编译器，把验证过的编译器放在 `out/python`。在一台 M1 Max 上、分了 9 个核的 arm64 Linux 虚拟机里经 Rosetta 运行，大约用了 11 分钟。`compile.sh` 会复用标准库和运行时库的证明。
 
-我们用的 Rattle 编译器是在那台虚拟机里自举出来的，Rattle 官方并不支持这么做。它的 SHA-256 是 `23e6913c2e428dbf0972dba09fabd78a4fa6da16f51076cfa222488fc8d781de`，这个版本的可执行文件的 SHA-256 是 `5f654abf37330785eb1c73b7e489810a7680e1cc19d7f72b4685b6d121a4323e`。我们没在别的机器上构建过 Rattle 编译器，所以不知道你构建出来的是否逐字节相同。
+我们用的 Rattle 编译器是在那台虚拟机里自举出来的，Rattle 官方并不支持这么做。它的 SHA-256 是 `23e6913c2e428dbf0972dba09fabd78a4fa6da16f51076cfa222488fc8d781de`，这个版本的可执行文件的 SHA-256 是 `3b73424c9630d93342c5ed8f8e31eeb59dac1d3ec80dc12544f48fd4689ef680`。我们没在别的机器上构建过 Rattle 编译器，所以不知道你构建出来的是否逐字节相同。
 
 `BUILD.bazel` 是给 Rattle 代码里的 `bazel run //examples/python -- --lib LIB PROGRAM.py` 用的，但我们没试过。
 

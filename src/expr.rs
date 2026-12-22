@@ -1460,6 +1460,8 @@ impl Gen {
             "datetime" | "_pydatetime" => !timed,
             // These give a float with a float, or an error.
             "collections" | "fractions" | "decimal" | "_pydecimal" | "pathlib" | "ipaddress" => float,
+            // A proxy gives what its object gives, and the class of that counts itself.
+            "_weakref" => true,
             _ => false,
         };
         self.dyn_defs.iter().any(|(m, n)| *n == name && !exempt(*m)) || self.classes.iter().any(|c| {
