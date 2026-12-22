@@ -167,7 +167,7 @@ The whole executable is verified, Rattle's standard library included, under the 
 
 That's all the proof says. It doesn't say that the compiler translates Python correctly. Tests check that:
 
-- 187 test programs print the same as CPython, or stop with the right message where they can't.
+- 188 test programs print the same as CPython, or stop with the right message where they can't.
 - The 35 programs of pyperformance give the same results as CPython.
 - [`tests/fuzz.py`](tests/fuzz.py) makes up random programs, with expressions, loops, classes, exceptions and values of mixed types. Of the last 600, 599 printed the same as CPython. In the other one, an exception had another one as its `__context__`, where CPython has `None`.
 

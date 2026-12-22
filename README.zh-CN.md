@@ -167,7 +167,7 @@ attrs, beautifulsoup4, cachetools, click, decorator, Flask, h11, hpack, idna, Ji
 
 证明只说明这一点，它不说明编译器的翻译是对的。这一点靠测试检查：
 
-- 187 个测试程序的输出和 CPython 相同，或者在做不到的地方以正确的报错停下。
+- 188 个测试程序的输出和 CPython 相同，或者在做不到的地方以正确的报错停下。
 - pyperformance 的 35 个程序，结果和 CPython 相同。
 - [`tests/fuzz.py`](tests/fuzz.py) 随机生成程序，里面有表达式、循环、类、异常和混合类型的值。最近的 600 个里，有 599 个输出和 CPython 相同。不同的那一个里，有个异常的 `__context__` 是另一个异常，而 CPython 里是 `None`。
 

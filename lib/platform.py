@@ -32,7 +32,7 @@ def platform(aliased=False, terse=False):
     return "Linux-x86_64"
 
 def python_implementation():
-    return "CPython"
+    return "Rattle"
 
 def python_version():
     return "3.13.0"
