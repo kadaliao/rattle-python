@@ -16,7 +16,11 @@
 #
 # The phases are list, logic, interfaces, contracts, library, python, bodies and
 # verdict. With none given, all of them run. A step that finished is skipped
-# when you run the script again, so delete OUT_DIR to start over.
+# when you run the script again, so that a run can go on where it stopped. For
+# that, OUT_DIR/*.inputs records what the steps were given: the sources, Rattle's
+# compiler and library, this script and its settings. If any of it changed, the
+# script stops rather than reuse old results, and leaves them as they are. Use a
+# new OUT_DIR then, or delete the files that it names.
 #
 # OPT_LEVEL sets how much the executable is optimized: -O3, unless you set it to -O0 to -O2.
 #
@@ -36,12 +40,16 @@ runtime_dir=${RUNTIME_DIR:-examples/python-runtime} script_dir=examples/python-s
 THREADS=${THREADS:-$(nproc)} OPT_LEVEL=${OPT_LEVEL--O3}
 export LC_ALL=C GLIBC_TUNABLES=glibc.malloc.top_pad=67108864:glibc.malloc.hugetlb=1:glibc.malloc.tcache_count=1000
 cd "$R"
-if [ -z "${CRATE_DIR:-}" ]; then
+# What the crates are made from: this repository, or the copies in RATTLE_DIR if CRATE_DIR is set.
+python_src=$repo/src runtime_src=$repo/runtime/src script_src=$repo/script/src
+[ -z "${CRATE_DIR:-}" ] || python_src=$crate_dir runtime_src=$runtime_dir/src script_src=$script_dir/src
+copy_sources() {
+  [ -z "${CRATE_DIR:-}" ] || return 0
   rm -rf examples/python/src "$runtime_dir/src" "$script_dir/src"; mkdir -p examples/python "$runtime_dir" "$script_dir"
   cp -R "$repo/src" examples/python/src; cp -RL "$repo/runtime/src" "$runtime_dir/src"
   # Links to files of src/ become copies.
   cp -RL "$repo/script/src" "$script_dir/src"
-fi
+}
 mkdir -p "$out"
 say() { echo "== $(date +%T) $*"; }
 # OrbStack's Rosetta prints a harmless line about DT_STRTAB each time the compiler starts.
@@ -91,6 +99,49 @@ hashes() {
   done > "$out/$1.hashes"
 }
 
+# digest FOLDER...: one hash of the names and the contents of the files in the folders
+digest() {
+  local folder
+  for folder; do
+    [ -d "$folder" ] || { echo "$folder isn't there" >&2; return 1; }
+    (cd "$folder" && find -L . -type f -print0 | sort -z | xargs -0 -r sha256sum)
+  done | sha256sum | cut -d' ' -f1
+}
+file_digest() { sha256sum < "$1" | cut -d' ' -f1; }
+# guard NAME WHAT INPUTS PATTERN...: goes on if OUT_DIR/NAME.inputs has the same INPUTS, or if nothing
+# in OUT_DIR was made from others: no file there matches a PATTERN.
+guard() {
+  local record=$out/$1.inputs what=$2 inputs=$3 pattern old=(); shift 3
+  [ ! -e "$record" ] || [ "$(cat "$record")" != "$inputs" ] || return 0
+  for pattern; do
+    old+=($(find "$out" -mindepth 1 -maxdepth 1 -name "$pattern" ! -name '*.inputs' ! -name programs -printf '%f\n'))
+  done
+  if [ ${#old[@]} -gt 0 ]; then
+    if [ -e "$record" ]; then echo "$out has results from before a change of $what:"; diff "$record" <(echo "$inputs") | grep '^[<>]' || true
+    else echo "$out has results, but no record of $what that they were made from."; fi
+    echo "Use a new OUT_DIR, or delete these there first: $*"
+    exit 1
+  fi >&2
+  # compile.sh makes hard links to the records, so a new one takes the place of the old.
+  echo "$inputs" > "$record.new"; mv -f "$record.new" "$record"
+}
+check_inputs() {
+  local folder library folders=() of_library of_runtime of_script of_python
+  while read -r folder library; do folders+=("$folder/src"); done < <(libraries linux)
+  # In assignments of their own, so that a failure stops the script
+  of_library=$(digest library "${folders[@]}"); of_runtime=$(digest "$runtime_src")
+  of_script=$(digest "$script_src"); of_python=$(digest "$python_src")
+  guard library "Rattle or this script" "compiler $(file_digest "$compiler")
+library $of_library
+steps $(cat bazel/BUILD.bazel bazel/hash_library.sh "$repo/scripts/prove.sh" | sha256sum | cut -d' ' -f1)" '*'
+  guard rt "the runtime" "runtime $of_runtime" 'rt.*' 'script.*' 'python*' 'p[0-9]*.*' "$theorem_name.theorem*"
+  guard script "script/" "script $of_script" 'script.*' 'python*' 'p[0-9]*.*' "$theorem_name.theorem*"
+  guard python "the program" "crate $crate_dir
+theorem $theorem_name
+source $of_python
+settings OPT_LEVEL=$OPT_LEVEL WHOLE_PROGRAM=${WHOLE_PROGRAM:-} SCRIPT=${SCRIPT:-} PARTS=$parts" 'python*' 'p[0-9]*.*' "$theorem_name.theorem*"
+}
+
 # run OUTPUT STEP CRATE LOGIC ARGUMENT...: a step that checks proofs. AnTT trusts the cache beside
 # its output, so the cache is emptied first.
 run() {
@@ -135,6 +186,8 @@ theorem() {
     "${extra[@]}" $(proofs "$c") --untracked "$(root "$c")"
 }
 
+check_inputs
+copy_sources
 for phase; do
   say "$phase"
   case $phase in

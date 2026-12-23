@@ -203,6 +203,8 @@ scripts/compile.sh /path/to/rattle/rattle out PROGRAM.py
 
 `prove.sh` 检查 Rattle 的逻辑，证明标准库、运行时库和编译器，把验证过的编译器放在 `out/python`。在一台 M1 Max 上、分了 9 个核的 arm64 Linux 虚拟机里经 Rosetta 运行，大约用了 11 分钟。`compile.sh` 会复用标准库和运行时库的证明。
 
+`prove.sh` 中途停了，再运行一次就会从那里接着做。如果这期间源码、Rattle 或设置变了，它会拒绝复用旧结果。
+
 我们用的 Rattle 编译器是在那台虚拟机里自举出来的，Rattle 官方并不支持这么做。它的 SHA-256 是 `23e6913c2e428dbf0972dba09fabd78a4fa6da16f51076cfa222488fc8d781de`，这个版本的可执行文件的 SHA-256 是 `2dc6fdc074b364c3d81e7e744be3f2f2214149aa16d29f300c7d3e62638835e2`。我们没在别的机器上构建过 Rattle 编译器，所以不知道你构建出来的是否逐字节相同。
 
 `BUILD.bazel` 是给 Rattle 代码里的 `bazel run //examples/python -- --lib LIB PROGRAM.py` 用的，但我们没试过。
@@ -213,6 +215,7 @@ scripts/compile.sh /path/to/rattle/rattle out PROGRAM.py
 tests/run.sh ./rattle-python
 tests/fuzz.py ./rattle-python 50    # 50 个随机程序
 tests/cpython/run.py ./rattle-python json.test_dump textwrap    # CPython 的测试，需要作为 python3.13 的 CPython 3.13
+tests/resume.sh    # 检查 prove.sh 不会复用别的源码的结果（在 Linux 上跑，不需要 rustc 和 Rattle）
 ```
 
 [`bench/pyperformance.sh`](bench/pyperformance.sh) 和 [`bench/small.sh`](bench/small.sh) 可以重复上面的测速。

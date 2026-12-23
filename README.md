@@ -203,6 +203,8 @@ scripts/compile.sh /path/to/rattle/rattle out PROGRAM.py
 
 `prove.sh` checks Rattle's logic, proves the standard library, the runtime and the compiler, and leaves the verified compiler in `out/python`. That took about 11 minutes in an arm64 Linux machine with 9 cores of an M1 Max, under Rosetta. `compile.sh` reuses the proofs of the standard library and the runtime.
 
+If `prove.sh` stops, run it again and it goes on from there. If the sources, Rattle or the settings changed since, it refuses to reuse the old results.
+
 We used a compiler that we bootstrapped in that machine, although Rattle doesn't support doing that. Its SHA-256 is `23e6913c2e428dbf0972dba09fabd78a4fa6da16f51076cfa222488fc8d781de`, and that of the executable of this version is `2dc6fdc074b364c3d81e7e744be3f2f2214149aa16d29f300c7d3e62638835e2`. We haven't built the compiler on another machine, so we don't know if yours will give the same bytes.
 
 `BUILD.bazel` is meant for `bazel run //examples/python -- --lib LIB PROGRAM.py` in a Rattle checkout, but we haven't tried it.
@@ -213,6 +215,7 @@ To run the tests, which need rustc and CPython 3.15 as `python3`:
 tests/run.sh ./rattle-python
 tests/fuzz.py ./rattle-python 50    # 50 random programs
 tests/cpython/run.py ./rattle-python json.test_dump textwrap    # CPython's tests, which need CPython 3.13 as python3.13
+tests/resume.sh    # prove.sh doesn't reuse results of other sources (Linux, without rustc or Rattle)
 ```
 
 [`bench/pyperformance.sh`](bench/pyperformance.sh) and [`bench/small.sh`](bench/small.sh) repeat the measurements above.
