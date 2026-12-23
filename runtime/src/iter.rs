@@ -105,7 +105,7 @@ fn remade(class: u32, before: Vec<V>, items: Vec<Option<V>>, after: Vec<V>) -> R
         }
     }
     args.extend(after);
-    Ok(Some(tuple(vec![V::Class(builtin_class(class)), tuple(args)])))
+    Ok(Some(pair(V::Class(builtin_class(class)), tuple(args))))
 }
 
 // An iterator that may be shared
@@ -561,11 +561,13 @@ impl<T: Value> Source<T> for Gen<T> {
                 let mut before = 0;
                 if let Some(count) = handled_count() {
                     before = count;
-                    bring_handled_back(self.handled.replace(Vec::new()));
+                    if !self.handled.borrow().is_empty() {
+                        bring_handled_back(self.handled.replace(Vec::new()));
+                    }
                 }
                 match body.as_mut().poll(&mut cx) {
                     Poll::Pending => {
-                        if handled_count().is_some() {
+                        if handled_count().is_some_and(|count| count > before) {
                             *self.handled.borrow_mut() = put_handled_away(before);
                         }
                         return Ok(self.channel.out.borrow_mut().take());
@@ -1060,7 +1062,7 @@ impl<A: Steps, B: Steps, C: Steps> Steps for Zip3<A, B, C> {
 // The items of a tuple
 #[derive(Clone)]
 pub struct Tuples {
-    items: Rc<[V]>,
+    items: Packed<V>,
     at: usize,
 }
 
@@ -1213,7 +1215,7 @@ impl Each {
             Each::Keys(it) => it.step(),
             Each::Values(it) => it.step(),
             Each::Pairs(it) => match it.step()? {
-                Some((k, v)) => Ok(Some(tuple(vec![k, v]))),
+                Some((k, v)) => Ok(Some(pair(k, v))),
                 None => Ok(None),
             },
             Each::Set(it) => it.step(),
@@ -1435,6 +1437,29 @@ pub fn unpacked<const N: usize>(v: &V) -> R<[V; N]> {
     }
 }
 
+// The same for a value that nothing else needs
+#[inline]
+pub fn into_two(v: V) -> R<[V; 2]> {
+    match v {
+        V::Tuple(t) => match t.into_two() {
+            Ok(items) => Ok(items),
+            Err(t) => unpacked::<2>(&V::Tuple(t)),
+        },
+        v => unpacked::<2>(&v),
+    }
+}
+
+#[inline]
+pub fn into_three(v: V) -> R<[V; 3]> {
+    match v {
+        V::Tuple(t) => match t.into_three() {
+            Ok(items) => Ok(items),
+            Err(t) => unpacked::<3>(&V::Tuple(t)),
+        },
+        v => unpacked::<3>(&v),
+    }
+}
+
 pub fn unpack(v: &V, n: usize) -> R<Vec<V>> {
     let items = match v {
         V::Tuple(t) => t.to_vec(),
@@ -1610,7 +1635,7 @@ impl Steps for Numbered {
     }
     fn step(&mut self) -> R<Option<V>> {
         match self.0.step()? {
-            Some((i, x)) => Ok(Some(tuple(vec![V::Int(i), x]))),
+            Some((i, x)) => Ok(Some(pair(V::Int(i), x))),
             None => Ok(None),
         }
     }
@@ -1637,7 +1662,7 @@ impl Steps for Counted {
         };
         let next = add_v(&self.at, &V::Int(1))?;
         let i = std::mem::replace(&mut self.at, next);
-        Ok(Some(tuple(vec![i, x])))
+        Ok(Some(pair(i, x)))
     }
     fn remake(&self) -> R<Option<V>> {
         remade(k::ENUMERATE, Vec::new(), vec![self.items.again()?], vec![self.at.clone()])

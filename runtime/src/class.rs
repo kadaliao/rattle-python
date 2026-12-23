@@ -17,6 +17,8 @@ type Table2 = Dict<Str, i64>;
 thread_local! {
     static INTERNED: Cell<Option<&'static RefCell<Interned>>> = const { Cell::new(None) };
     static BUILTINS: Cell<Option<&'static Vec<Class>>> = const { Cell::new(None) };
+    // The same as values
+    static TYPES: Cell<Option<&'static Vec<V>>> = const { Cell::new(None) };
     static VERSION: Cell<u32> = const { Cell::new(1) };
     static NEXT_CLASS: Cell<u32> = const { Cell::new(1000) };
     // The classes of the program by module and name, and the modules that the program can see as values
@@ -195,12 +197,12 @@ pub fn all_classes() -> &'static Dict<V, V> {
 
 // Lets find_class() find it.
 pub fn note_class(c: &Class) -> R<()> {
-    all_classes().set(tuple(vec![V::Str(c.module()), V::Str(c.qualname())]), V::Class(c.clone()))
+    all_classes().set(pair(V::Str(c.module()), V::Str(c.qualname())), V::Class(c.clone()))
 }
 
 // The class with the name in the module, or None
 pub fn find_class(module: &V, name: &V) -> R<V> {
-    if let Some(c) = all_classes().find(&tuple(vec![module.clone(), name.clone()]))? {
+    if let Some(c) = all_classes().find(&pair(module.clone(), name.clone()))? {
         return Ok(c);
     }
     if text(module)?.is("builtins") {
@@ -331,13 +333,15 @@ pub struct Names {
     items: Vec<(u32, V)>,
     // Finds the items of a long list: 0 is free, and n + 1 is the item n.
     index: Vec<u32>,
+    // A bit for each name that is there, which others may share
+    bits: u64,
 }
 
 const FEW: usize = 12;
 
 impl Names {
     pub const fn new() -> Names {
-        Names { items: Vec::new(), index: Vec::new() }
+        Names { items: Vec::new(), index: Vec::new(), bits: 0 }
     }
 
     pub fn of(items: Vec<(u32, V)>) -> Names {
@@ -350,6 +354,9 @@ impl Names {
 
     #[inline]
     fn find(&self, name: u32) -> Option<usize> {
+        if self.bits >> (name & 63) & 1 == 0 {
+            return None;
+        }
         if self.index.is_empty() {
             let mut i = 0;
             while i < self.items.len() {
@@ -392,6 +399,7 @@ impl Names {
             return Some(std::mem::replace(&mut self.items[i].1, v));
         }
         self.items.push((name, v));
+        self.bits |= 1 << (name & 63);
         if self.items.len() > FEW {
             if self.items.len() * 2 > self.index.len() {
                 self.rebuild();
@@ -484,6 +492,8 @@ const FLAGS_KNOWN: u32 = 16;
 const HAS_NEW: u32 = 32;
 const HAS_DEL: u32 = 128;
 const HAS_EQ: u32 = 256;
+// How many attributes a class remembers where it found them, a power of two
+const CACHED: usize = 128;
 
 // The flag that tells whether a class has a special method of the program, for those that are looked for all
 // the time
@@ -514,6 +524,23 @@ impl Clone for Class {
     fn clone(&self) -> Class {
         Class(self.0.clone())
     }
+}
+
+// A builtin class as a value that nobody has to copy
+pub fn builtin_type(id: u32) -> &'static V {
+    let types = match TYPES.with(|all| all.get()) {
+        Some(all) => all,
+        None => {
+            let mut made = Vec::with_capacity(BUILTIN_CLASSES.len());
+            for id in 0..BUILTIN_CLASSES.len() {
+                made.push(V::Class(builtin_class(id as u32)));
+            }
+            let made: &'static Vec<V> = Box::leak(Box::new(made));
+            TYPES.with(|all| all.set(Some(made)));
+            made
+        }
+    };
+    &types[id as usize]
 }
 
 pub fn builtin_class(id: u32) -> Class {
@@ -646,7 +673,7 @@ impl Class {
     #[inline]
     pub fn lookup(&self, name: u32) -> Option<V> {
         let version = VERSION.with(|v| v.get());
-        let at = name as usize & 63;
+        let at = name as usize & (CACHED - 1);
         if self.0.cache_version.get() == version {
             if let Some(entry) = self.0.cache.borrow().get(at) {
                 if entry.0 == name && entry.1 == version {
@@ -659,12 +686,21 @@ impl Class {
 
     #[inline(never)]
     fn lookup_slow(&self, name: u32, version: u32, at: usize) -> Option<V> {
+        // What another name pushed out of its place is in the other half.
+        if self.0.cache_version.get() == version {
+            if let Some(entry) = self.0.cache.borrow().get(at ^ CACHED / 2) {
+                if entry.0 == name && entry.1 == version {
+                    return entry.2.clone();
+                }
+            }
+        }
         let found = self.look(name, 0);
         let mut cache = self.0.cache.borrow_mut();
         if cache.is_empty() {
-            cache.resize(64, (u32::MAX, 0, None));
+            cache.resize(CACHED, (u32::MAX, 0, None));
         }
-        let old = std::mem::replace(&mut cache[at], (name, version, found.clone()));
+        let pushed = std::mem::replace(&mut cache[at], (name, version, found.clone()));
+        let old = std::mem::replace(&mut cache[at ^ CACHED / 2], pushed);
         self.0.cache_version.set(version);
         // The end of what was there may run code that looks here.
         drop(cache);
@@ -1355,6 +1391,32 @@ impl Instance {
         self.class.borrow().clone()
     }
 
+    // Whether its class leaves `==` as it is
+    #[inline]
+    pub fn is_plainly_equal(&self) -> bool {
+        self.class.borrow().is_plainly_equal()
+    }
+
+    // Whether two objects are equal, if that takes no code of the program
+    pub fn equal_at_once(&self, other: &Instance) -> Option<bool> {
+        if !self.is_plainly_equal() || !other.is_plainly_equal() {
+            return None;
+        }
+        if std::ptr::eq(self, other) {
+            return Some(true);
+        }
+        match (&*self.base.borrow(), &*other.base.borrow()) {
+            (V::None, _) | (_, V::None) => Some(false),
+            (x, y) => x.equal_at_once(y),
+        }
+    }
+
+    // Whether it has no value of a builtin class in it
+    #[inline]
+    pub fn is_bare(&self) -> bool {
+        matches!(&*self.base.borrow(), V::None)
+    }
+
     pub fn base(&self) -> V {
         self.base.borrow().clone()
     }
@@ -1663,12 +1725,21 @@ pub fn payload(v: &V) -> Option<V> {
 
 // A builtin value, also where a class of the program comes from its type
 pub fn plain(v: &V) -> V {
+    match base_of(v) {
+        Some(base) => base,
+        None => v.clone(),
+    }
+}
+
+// The list, dict and so on in an object whose class comes from a builtin one
+#[inline]
+pub fn base_of(v: &V) -> Option<V> {
     match v {
-        V::Inst(i) => match i.base() {
-            V::None => v.clone(),
-            base => base,
+        V::Inst(i) => match &*i.base.borrow() {
+            V::None => None,
+            base => Some(base.clone()),
         },
-        _ => v.clone(),
+        _ => None,
     }
 }
 
@@ -1682,6 +1753,15 @@ pub fn class_of(v: &V) -> Class {
             None => builtin_class(k::TYPE),
         },
         _ => builtin_class(class_id(v)),
+    }
+}
+
+// `type(v) is` a builtin class
+#[inline]
+pub fn is_exactly(v: &V, id: u32) -> bool {
+    match v {
+        V::Class(_) => class_of(v).id() == id,
+        _ => class_id(v) == id,
     }
 }
 
@@ -1714,7 +1794,7 @@ pub fn class_id(v: &V) -> u32 {
             _ => k::METHOD,
         },
         V::Class(_) => k::TYPE,
-        V::Inst(i) => i.class().id(),
+        V::Inst(i) => i.class.borrow().id(),
         V::Obj(o) => o.class().id(),
         V::Iter(it) => it.0.kind(),
         V::Module(_) => k::MODULE,
@@ -1760,23 +1840,25 @@ pub struct Sig {
     pub line: i64,
 }
 
+pub type Full = Rc<dyn Fn(&[&V]) -> R<V>>;
+
 pub enum Code {
     // Takes one value for each parameter.
-    Full(Rc<dyn Fn(&[V]) -> R<V>>),
+    Full(Full),
     // Sees the arguments as they come.
     Native(Native),
 }
 
 pub struct Func {
     pub sig: &'static Sig,
-    defaults: RefCell<Vec<V>>,
+    defaults: RefCell<Rc<Vec<V>>>,
     code: Code,
     attrs: RefCell<Names>,
 }
 
-pub fn function(sig: &'static Sig, defaults: Vec<V>, attrs: Vec<(u32, V)>, code: Rc<dyn Fn(&[V]) -> R<V>>) -> V {
+pub fn function(sig: &'static Sig, defaults: Vec<V>, attrs: Vec<(u32, V)>, code: Full) -> V {
     V::Func(Rc::new(Func {
-        sig, defaults: RefCell::new(defaults), code: Code::Full(code), attrs: RefCell::new(Names::of(attrs)),
+        sig, defaults: RefCell::new(Rc::new(defaults)), code: Code::Full(code), attrs: RefCell::new(Names::of(attrs)),
     }))
 }
 
@@ -1798,47 +1880,55 @@ pub fn native_method(name: &str, code: Native) -> V {
 fn native_with(sig: &'static Sig, name: &str, code: Native) -> V {
     V::Func(Rc::new(Func {
         sig,
-        defaults: RefCell::new(Vec::new()),
+        defaults: RefCell::new(Rc::new(Vec::new())),
         code: Code::Native(code),
         attrs: RefCell::new(Names::of(vec![(n::__name__, V::Str(Str::new(name)))])),
     }))
 }
 
-// The same for arguments that are all given by place, if they fit
-fn bind_plain(sig: &'static Sig, defaults: &Vec<V>, args: &[V]) -> Option<Vec<V>> {
-    let mut out = Vec::with_capacity(sig.params.len());
-    let mut next = 0;
-    let mut next_default = 0;
-    let mut has_star = false;
-    for (_, kind, has_default) in sig.params.iter() {
-        let default = if *has_default {
-            next_default += 1;
-            defaults.get(next_default - 1)
-        } else {
-            None
-        };
-        out.push(match *kind {
-            '*' => {
-                has_star = true;
-                if next < args.len() { V::Tuple(Rc::from(&args[next..])) } else { empty_tuple() }
-            }
-            '2' => V::Dict(Dict::new()),
-            'k' => default?.clone(),
-            _ => {
-                next += 1;
-                match args.get(next - 1) {
-                    Some(v) => v.clone(),
-                    None => default?.clone(),
-                }
-            }
-        });
+// Arguments as references to them, and the other way around. The usual counts need no memory of their own.
+#[inline]
+pub fn with_refs<T>(args: &[V], run: impl FnOnce(&[&V]) -> T) -> T {
+    match args {
+        [] => run(&[]),
+        [a] => run(&[a]),
+        [a, b] => run(&[a, b]),
+        [a, b, c] => run(&[a, b, c]),
+        [a, b, c, d] => run(&[a, b, c, d]),
+        _ => {
+            let all: Vec<&V> = args.iter().collect();
+            run(&all)
+        }
     }
-    if args.len() > next && !has_star { None } else { Some(out) }
+}
+
+#[inline]
+pub fn with_values<T>(args: &[&V], run: impl FnOnce(&[V]) -> T) -> T {
+    match args {
+        [] => run(&[]),
+        [a] => run(std::slice::from_ref(*a)),
+        [a, b] => run(&[(*a).clone(), (*b).clone()]),
+        [a, b, c] => run(&[(*a).clone(), (*b).clone(), (*c).clone()]),
+        [a, b, c, d] => run(&[(*a).clone(), (*b).clone(), (*c).clone(), (*d).clone()]),
+        _ => {
+            let all: Vec<V> = args.iter().map(|v| (*v).clone()).collect();
+            run(&all)
+        }
+    }
+}
+
+// What *args gets
+fn rest_of(args: &[&V], from: usize) -> V {
+    if from < args.len() { tuple(args[from..].iter().map(|v| (*v).clone()).collect()) } else { empty_tuple() }
 }
 
 // Gives each parameter of a function its value.
 #[inline(never)]
 pub fn bind_args(sig: &'static Sig, qualname: &str, defaults: &[V], args: &[V], kw: &[Kw]) -> R<Vec<V>> {
+    with_refs(args, |args| bind_refs(sig, qualname, defaults, args, kw))
+}
+
+fn bind_refs(sig: &'static Sig, qualname: &str, defaults: &[V], args: &[&V], kw: &[Kw]) -> R<Vec<V>> {
     let params = sig.params;
     let mut out: Vec<Option<V>> = Vec::with_capacity(params.len());
     let mut next = 0;
@@ -1850,14 +1940,14 @@ pub fn bind_args(sig: &'static Sig, qualname: &str, defaults: &[V], args: &[V], 
             '/' | ' ' => {
                 positional += 1;
                 out.push(match args.get(next) {
-                    Some(v) => Some(v.clone()),
+                    Some(v) => Some((*v).clone()),
                     None => None,
                 });
                 next += 1;
             }
             '*' => {
                 has_star = true;
-                out.push(Some(tuple(if next < args.len() { args[next..].to_vec() } else { Vec::new() })));
+                out.push(Some(rest_of(args, next)));
             }
             '2' => {
                 let more = Dict::new();
@@ -1952,26 +2042,99 @@ fn too_many(sig: &'static Sig, qualname: &str, given: usize, most: usize) -> Exc
         if most == 1 && least == most { "" } else { "s" }, given, if given == 1 { "was" } else { "were" }))
 }
 
+// How many parameters a function has at most to need no memory for their list
+const FEW_PARAMS: usize = 8;
+
 impl Func {
     #[inline]
     pub fn call(&self, args: &[V], kw: &[Kw]) -> R<V> {
         match &self.code {
-            Code::Full(code) => {
-                if is_deep() {
-                    return Err(too_deep());
-                }
-                if args.len() as i64 == self.sig.plain && kw.is_empty() {
-                    return code(args);
-                }
-                let quick = if kw.is_empty() { bind_plain(self.sig, &self.defaults.borrow(), args) } else { None };
-                let all = match quick {
-                    Some(all) => all,
-                    None => bind_args(self.sig, self.qualname().as_str(), &self.defaults.borrow().clone(), args, kw)?,
-                };
-                code(&all)
-            }
+            Code::Full(code) => with_refs(args, |args| self.run(code, args, kw)),
             Code::Native(code) => code(args, kw),
         }
+    }
+
+    #[inline]
+    pub fn call_refs(&self, args: &[&V], kw: &[Kw]) -> R<V> {
+        match &self.code {
+            Code::Full(code) => self.run(code, args, kw),
+            Code::Native(code) => with_values(args, |args| code(args, kw)),
+        }
+    }
+
+    #[inline]
+    fn run(&self, code: &Full, args: &[&V], kw: &[Kw]) -> R<V> {
+        if is_deep() {
+            return Err(too_deep());
+        }
+        if args.len() as i64 == self.sig.plain && kw.is_empty() {
+            return code(args);
+        }
+        self.run_bound(code, args, kw)
+    }
+
+    // A call that needs defaults, or parameters that take several arguments
+    #[inline(never)]
+    fn run_bound(&self, code: &Full, args: &[&V], kw: &[Kw]) -> R<V> {
+        let defaults = self.defaults.borrow().clone();
+        if kw.is_empty() {
+            if let Some(out) = self.run_plain(code, &defaults, args) {
+                return out;
+            }
+        }
+        let all = bind_refs(self.sig, self.qualname().as_str(), &defaults, args, kw)?;
+        with_refs(&all, |all| code(all))
+    }
+
+    // The same for arguments that are all given by place, if they fit
+    fn run_plain(&self, code: &Full, defaults: &[V], args: &[&V]) -> Option<R<V>> {
+        let params = self.sig.params;
+        let mut places = 0;
+        let mut has_star = false;
+        let mut names = V::None;
+        for (_, kind, _) in params.iter() {
+            match *kind {
+                '/' | ' ' => places += 1,
+                '*' => has_star = true,
+                '2' => names = V::Dict(Dict::new()),
+                _ => {}
+            }
+        }
+        if args.len() > places && !has_star {
+            return None;
+        }
+        let rest = if has_star { rest_of(args, places) } else { V::None };
+        let mut few = [&rest; FEW_PARAMS];
+        let mut many = Vec::new();
+        let all = if params.len() > FEW_PARAMS {
+            many.resize(params.len(), &rest);
+            &mut many[..]
+        } else {
+            &mut few[..params.len()]
+        };
+        let mut next = 0;
+        let mut next_default = 0;
+        for (i, (_, kind, has_default)) in params.iter().enumerate() {
+            let default = if *has_default {
+                next_default += 1;
+                defaults.get(next_default - 1)
+            } else {
+                None
+            };
+            all[i] = match *kind {
+                '*' => &rest,
+                '2' => &names,
+                'k' => default?,
+                _ => {
+                    next += 1;
+                    match args.get(next - 1) {
+                        Some(v) => *v,
+                        None => default?,
+                    }
+                }
+            };
+        }
+        Some(code(all))
     }
 
     pub fn is_builtin(&self) -> bool {
@@ -2070,12 +2233,40 @@ pub fn call(f: &V, args: &[V], kw: &[Kw]) -> R<V> {
     }
 }
 
+#[inline]
+pub fn call_refs(f: &V, args: &[&V], kw: &[Kw]) -> R<V> {
+    match f {
+        V::Func(f) => f.call_refs(args, kw),
+        V::Bound(b) => match args {
+            [] => call_refs(&b.0, &[&b.1], kw),
+            [x] => call_refs(&b.0, &[&b.1, *x], kw),
+            [x, y] => call_refs(&b.0, &[&b.1, *x, *y], kw),
+            [x, y, z] => call_refs(&b.0, &[&b.1, *x, *y, *z], kw),
+            _ => {
+                let mut all = Vec::with_capacity(args.len() + 1);
+                all.push(&b.1);
+                all.extend_from_slice(args);
+                call_refs(&b.0, &all, kw)
+            }
+        },
+        _ => with_values(args, |args| call(f, args, kw)),
+    }
+}
+
 // Calls with one more argument in front.
 fn call_first(f: &V, first: &V, args: &[V], kw: &[Kw]) -> R<V> {
-    let mut all = Vec::with_capacity(args.len() + 1);
-    all.push(first.clone());
-    all.extend_from_slice(args);
-    call(f, &all, kw)
+    match args {
+        [] => call(f, std::slice::from_ref(first), kw),
+        [a] => call_refs(f, &[first, a], kw),
+        [a, b] => call_refs(f, &[first, a, b], kw),
+        [a, b, c] => call_refs(f, &[first, a, b, c], kw),
+        _ => {
+            let mut all = Vec::with_capacity(args.len() + 1);
+            all.push(first);
+            all.extend(args.iter());
+            call_refs(f, &all, kw)
+        }
+    }
 }
 
 #[inline(never)]
@@ -2089,7 +2280,7 @@ fn call_object(f: &V, args: &[V], kw: &[Kw]) -> R<V> {
             all.push(f.clone());
             all.extend_from_slice(args);
             if let V::Obj(o) = f {
-                if let Some(out) = o.call(n::__call__, &all, kw)? {
+                if let Some(out) = with_refs(&all, |all| o.call(n::__call__, all, kw))? {
                     return Ok(out);
                 }
             }
@@ -2177,12 +2368,7 @@ pub fn init_object(made: &V, args: &[V], kw: &[Kw]) -> R<()> {
             let out = match &f {
                 // functools.partialmethod and other objects that make the method with __get__
                 V::Inst(_) => call(&bind_attr(&f, made)?, args, kw)?,
-                _ => {
-                    let mut all = Vec::with_capacity(args.len() + 1);
-                    all.push(made.clone());
-                    all.extend_from_slice(args);
-                    call(&f, &all, kw)?
-                }
+                _ => call_first(&f, made, args, kw)?,
             };
             match out {
                 V::None => Ok(()),
@@ -2442,18 +2628,18 @@ pub fn delete_property(p: &Property, v: &V) -> R<()> {
 }
 
 // The same for a class
-fn bind_class_attr(found: &V, c: &Class) -> R<V> {
-    match found {
+fn bind_class_attr(found: V, c: &Class) -> R<V> {
+    match &found {
         V::Static(f) => Ok((**f).clone()),
         V::ClassMethod(f) => match &**f {
             V::Property(p) => call(&p.get, &[V::Class(c.clone())], &[]),
             f => Ok(V::Bound(Rc::new((f.clone(), V::Class(c.clone()))))),
         },
-        V::Inst(_) | V::Obj(_) => match call_special(found, n::__get__, &[V::None, V::Class(c.clone())])? {
+        V::Inst(_) | V::Obj(_) => match call_special(&found, n::__get__, &[V::None, V::Class(c.clone())])? {
             Some(out) => Ok(out),
-            None => Ok(found.clone()),
+            None => Ok(found),
         },
-        _ => Ok(found.clone()),
+        _ => Ok(found),
     }
 }
 
@@ -2753,8 +2939,8 @@ fn getattr_slow(v: &V, name: u32) -> R<V> {
         V::ClassMethod(_) if name == n::__get__ => {
             let me = v.clone();
             Ok(native("__get__", Rc::new(move |args: &[V], _kw: &[Kw]| match (args.get(0), args.get(1)) {
-                (_, Some(V::Class(c))) => bind_class_attr(&me, c),
-                (Some(x), _) if !matches!(x, V::None) => bind_class_attr(&me, &class_of(x)),
+                (_, Some(V::Class(c))) => bind_class_attr(me.clone(), c),
+                (Some(x), _) if !matches!(x, V::None) => bind_class_attr(me.clone(), &class_of(x)),
                 _ => Err(type_error("__get__(None, None) is invalid")),
             })))
         }
@@ -2799,6 +2985,11 @@ fn builtin_attr(v: &V, name: u32) -> R<V> {
 
 fn class_attr(c: &Class, name: u32) -> R<V> {
     let found = c.lookup(name);
+    if let (None, Some(V::Func(f))) = (c.meta(), &found) {
+        if !f.is_builtin() || name == n::__repr__ || name == n::__str__ || name == n::__init__ {
+            return Ok(V::Func(f.clone()));
+        }
+    }
     if let Some(meta) = c.meta() {
         if let Some(m) = meta.lookup(name) {
             if is_data(&m) || (found.is_none() && !matches!(&m, V::Func(f) if f.is_builtin())) {
@@ -2882,7 +3073,7 @@ fn class_attr(c: &Class, name: u32) -> R<V> {
         _ => {}
     }
     match found {
-        Some(found) => bind_class_attr(&found, c),
+        Some(found) => bind_class_attr(found, c),
         None => {
             if let Some(meta) = c.meta() {
                 if let Some(f) = meta.special(n::__getattr__) {
@@ -2927,7 +3118,7 @@ fn super_attr(above: &Class, v: &V, name: u32) -> R<V> {
             V::Class(c) if c.is_a(above) => match &found {
                 V::Func(_) if c.layout() != k::TYPE => Ok(found),
                 V::Func(f) if f.is_builtin() && name == n::__new__ => Ok(found.clone()),
-                _ => bind_class_attr(&found, c),
+                _ => bind_class_attr(found, c),
             },
             _ => match (&found, name) {
                 (V::Static(f), _) => Ok((**f).clone()),
@@ -3103,7 +3294,8 @@ fn setattr_slow(v: &V, name: u32, x: &V) -> R<()> {
         }
         V::Func(f) => {
             if name == n::__defaults__ {
-                *f.defaults.borrow_mut() = if matches!(x, V::None) { Vec::new() } else { collect(x)? };
+                let defaults = if matches!(x, V::None) { Vec::new() } else { collect(x)? };
+                drop(f.defaults.replace(Rc::new(defaults)));
                 return Ok(());
             }
             match (name, plain(x)) {
@@ -3177,7 +3369,7 @@ pub fn delete_checked(v: &V, name: u32) -> R<()> {
         }
         V::Func(_) if name == n::__dict__ => return Err(type_error("cannot delete __dict__")),
         V::Func(f) if name == n::__defaults__ => {
-            f.defaults.borrow_mut().clear();
+            drop(f.defaults.replace(Rc::new(Vec::new())));
             true
         }
         V::Func(f) => f.attrs.borrow_mut().take(name).is_some(),
@@ -3215,7 +3407,7 @@ pub fn call_method(name: u32, all: &[V], kw: &[Kw]) -> R<V> {
             if is_deep() {
                 return Err(too_deep());
             }
-            if let Some(out) = o.call(name, all, kw)? {
+            if let Some(out) = with_refs(all, |all| o.call(name, all, kw))? {
                 return Ok(out);
             }
         }
@@ -3236,42 +3428,74 @@ pub fn call_method(name: u32, all: &[V], kw: &[Kw]) -> R<V> {
     call(&getattr(v, name)?, &all[1..], kw)
 }
 
+// The same with references to the arguments. Methods that the program wrote take them so.
+pub fn call_method_refs(name: u32, all: &[&V]) -> R<V> {
+    let v = all[0];
+    match v {
+        V::Inst(i) if name != n::__enter__ && name != n::__exit__ => {
+            let class = i.class.borrow();
+            if class.flags() & HAS_GETATTRIBUTE == 0 {
+                if let Some(V::Func(f)) = class.lookup(name) {
+                    drop(class);
+                    if f.sig.flags & UNBOUND == 0 && i.get(name).is_none() {
+                        return f.call_refs(all, &[]);
+                    }
+                }
+            }
+        }
+        V::Obj(o) => {
+            if is_deep() {
+                return Err(too_deep());
+            }
+            if let Some(out) = o.call(name, all, &[])? {
+                return Ok(out);
+            }
+        }
+        _ => return with_values(all, |all| call_method(name, all, &[])),
+    }
+    call_refs(&getattr(v, name)?, &all[1..], &[])
+}
+
 // Calls a special method, if the object's class has one that the program wrote.
 pub fn call_special(v: &V, name: u32, args: &[V]) -> R<Option<V>> {
     if is_deep() {
         return Err(too_deep());
     }
-    let class = match v {
-        V::Inst(i) => i.class(),
+    let found = match v {
+        V::Inst(i) => i.class.borrow().special(name),
         V::Obj(o) => {
             let out = match args.len() {
-                0 => o.call(name, std::slice::from_ref(v), &[])?,
-                1 => o.call(name, &[v.clone(), args[0].clone()], &[])?,
+                0 => o.call(name, &[v], &[])?,
+                1 => o.call(name, &[v, &args[0]], &[])?,
                 _ => {
                     let mut all = Vec::with_capacity(args.len() + 1);
-                    all.push(v.clone());
-                    all.extend_from_slice(args);
+                    all.push(v);
+                    all.extend(args.iter());
                     o.call(name, &all, &[])?
                 }
             };
             if out.is_some() {
                 return Ok(out);
             }
-            o.class()
+            o.class().special(name)
         }
         V::Class(c) => match c.meta() {
-            Some(m) => m.clone(),
+            Some(m) => m.special(name),
             None => return Ok(None),
         },
         _ => return Ok(None),
     };
-    match class.special(name) {
-        Some(V::Func(f)) => {
-            let mut all = Vec::with_capacity(args.len() + 1);
-            all.push(v.clone());
-            all.extend_from_slice(args);
-            Ok(Some(f.call(&all, &[])?))
-        }
+    match found {
+        Some(V::Func(f)) => Ok(Some(match args {
+            [] => f.call(std::slice::from_ref(v), &[])?,
+            [x] => f.call_refs(&[v, x], &[])?,
+            _ => {
+                let mut all = Vec::with_capacity(args.len() + 1);
+                all.push(v);
+                all.extend(args.iter());
+                f.call_refs(&all, &[])?
+            }
+        })),
         Some(found) => Ok(Some(call(&bind_attr(&found, v)?, args, &[])?)),
         None => Ok(None),
     }

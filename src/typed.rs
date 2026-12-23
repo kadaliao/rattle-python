@@ -458,7 +458,7 @@ impl Gen {
         let mut items = Vec::new();
         for (i, p) in def.params.iter().enumerate() {
             let kind = if p.kind == ParamKind::KwOnly { ArgKind::Kw(p.name) } else { ArgKind::Pos };
-            items.push((kind, place(format!("a[{}]", i), Ty::Dyn)));
+            items.push((kind, reference(format!("a[{}]", i), Ty::Dyn)));
         }
         self.call_unit(u, None, &args_of(items))
     }

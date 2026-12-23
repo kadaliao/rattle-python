@@ -243,7 +243,7 @@ impl<'a> Reader<'a> {
         self.at += 1;
         if let Some(h) = &self.hooks {
             if !matches!(h.pairs, V::None) {
-                let items = self.room.pairs.split_off(start).into_iter().map(|(k, v)| tuple(vec![k, v])).collect();
+                let items = self.room.pairs.split_off(start).into_iter().map(|(k, v)| pair(k, v)).collect();
                 return call(&h.pairs, &[V::List(List::of(items))], &[]);
             }
         }
@@ -566,7 +566,7 @@ pub fn json_scan(text: &Str, from: i64, hooks: &V, strict: bool) -> R<V> {
     };
     let mut r = Reader::new(text.as_str(), start, hooks_of(hooks)?, strict);
     let v = r.value()?;
-    Ok(tuple(vec![v, V::Int(from + count_chars(&r.bytes[start..r.at]))]))
+    Ok(pair(v, V::Int(from + count_chars(&r.bytes[start..r.at]))))
 }
 
 // Writing

@@ -537,7 +537,7 @@ pub fn binary_builtin(op: Op, a: &V, b: &V) -> R<Option<V>> {
         }
         (Op::Or, V::Dict(_), V::Dict(_)) => merged_dicts(a, b)?,
         (Op::Or, V::Class(_) | V::None, V::Class(_) | V::None) if !matches!((a, b), (V::None, V::None)) => {
-            Some(make_union(&tuple(vec![a.clone(), b.clone()]))?)
+            Some(make_union(&pair(a.clone(), b.clone()))?)
         }
         // The keys and the items of a dict take any iterable.
         (Op::And | Op::Or | Op::Sub | Op::Xor, V::View(view), _) if view.0 != 'v' && set_of(b).is_none() => {
@@ -847,7 +847,7 @@ pub fn divmod_v(a: &V, b: &V) -> R<V> {
             }
         }
     }
-    Ok(tuple(vec![binary(Op::FloorDiv, a, b)?, binary(Op::Mod, a, b)?]))
+    Ok(pair(binary(Op::FloorDiv, a, b)?, binary(Op::Mod, a, b)?))
 }
 
 pub fn neg_v(v: &V) -> R<V> {
@@ -1036,7 +1036,7 @@ pub fn eq(a: &V, b: &V) -> R<bool> {
         (V::Int(x), V::Int(y)) => Ok(*x == *y),
         (V::Str(x), V::Str(y)) => Ok(x.same(y)),
         (V::None, V::None) => Ok(true),
-        (V::Tuple(x), V::Tuple(y)) => if Rc::ptr_eq(x, y) { Ok(true) } else { equal_items(x, y) },
+        (V::Tuple(x), V::Tuple(y)) => if x.same(y) { Ok(true) } else if x.differs(y) { Ok(false) } else { equal_items(x, y) },
         _ => eq_slow(a, b),
     }
 }
@@ -1050,23 +1050,45 @@ pub fn eq_int(a: &V, n: i64) -> R<bool> {
     }
 }
 
+// Whether nothing but itself is equal to an object
+fn is_only_itself(v: &V) -> bool {
+    match v {
+        V::Inst(i) => i.is_plainly_equal() && i.is_bare(),
+        V::Obj(o) => {
+            let class = o.class();
+            class.is_program() && class.layout() == k::OBJECT && class.is_plainly_equal()
+        }
+        _ => false,
+    }
+}
+
+// `a == b` for objects whose classes say nothing about it
+fn equal_objects(a: &V, b: &V) -> Option<bool> {
+    match (is_object(a), is_object(b)) {
+        (true, true) if is_only_itself(a) && is_only_itself(b) => Some(identity(a) == identity(b)),
+        (true, false) if is_only_itself(a) => Some(false),
+        (false, true) if is_only_itself(b) => Some(false),
+        _ => None,
+    }
+}
+
 fn eq_slow(a: &V, b: &V) -> R<bool> {
     // A list can have itself in it.
     if is_deep() {
         return Err(too_deep());
     }
     if let (V::Inst(x), V::Inst(y)) = (a, b) {
-        if x.class().is_plainly_equal() && y.class().is_plainly_equal() {
-            if same(a, b) {
+        if x.is_plainly_equal() && y.is_plainly_equal() {
+            if Rc::ptr_eq(x, y) {
                 return Ok(true);
             }
-            return match (x.base(), y.base()) {
-                (V::None, _) | (_, V::None) => Ok(false),
-                (x, y) => eq(&x, &y),
-            };
+            return if x.is_bare() || y.is_bare() { Ok(false) } else { eq(&x.base(), &y.base()) };
         }
     }
     if is_object(a) || is_object(b) {
+        if let Some(out) = equal_objects(a, b) {
+            return Ok(out);
+        }
         if let Some(out) = exact_order("==", a, b)? {
             return Ok(out);
         }
@@ -1111,7 +1133,7 @@ fn number_order(a: &V, b: &V) -> R<Option<f64>> {
 
 fn equal_builtin(a: &V, b: &V) -> R<bool> {
     match (a, b) {
-        (V::Tuple(x), V::Tuple(y)) => return if Rc::ptr_eq(x, y) { Ok(true) } else { equal_items(x, y) },
+        (V::Tuple(x), V::Tuple(y)) => return if x.same(y) { Ok(true) } else if x.differs(y) { Ok(false) } else { equal_items(x, y) },
         (V::Bytes(x), V::Bytes(y)) => return Ok(x == y),
         (V::Str(x), V::Str(y)) => return Ok(x.same(y)),
         (V::Str(_), _) | (_, V::Str(_)) => return Ok(false),
@@ -1146,7 +1168,7 @@ fn equal_builtin(a: &V, b: &V) -> R<bool> {
 fn rich_eq(a: &V, b: &V, negate: bool) -> R<V> {
     if negate {
         for (v, other) in [(a, b), (b, a)] {
-            if let Some(out) = call_special(v, n::__ne__, &[other.clone()])? {
+            if let Some(out) = call_special(v, n::__ne__, std::slice::from_ref(other))? {
                 if !matches!(out, V::NotImplemented) {
                     return Ok(out);
                 }
@@ -1161,14 +1183,15 @@ fn rich_eq(a: &V, b: &V, negate: bool) -> R<V> {
         }
     }
     for (v, other) in pairs {
-        if let Some(out) = call_special(v, n::__eq__, &[other.clone()])? {
+        if let Some(out) = call_special(v, n::__eq__, std::slice::from_ref(other))? {
             if !matches!(out, V::NotImplemented) {
                 return if negate { Ok(V::Bool(!truth(&out)?)) } else { Ok(out) };
             }
         }
     }
-    let (x, y) = (plain(a), plain(b));
-    let out = if is_object(&x) || is_object(&y) { same(&x, &y) } else { equal_builtin(&x, &y)? };
+    let (x, y) = (base_of(a), base_of(b));
+    let (x, y) = (x.as_ref().unwrap_or(a), y.as_ref().unwrap_or(b));
+    let out = if is_object(x) || is_object(y) { same(x, y) } else { equal_builtin(x, y)? };
     Ok(V::Bool(out != negate))
 }
 
@@ -1223,6 +1246,9 @@ pub fn ne(a: &V, b: &V) -> R<bool> {
         _ => {
             if !is_object(a) && !is_object(b) {
                 return Ok(!eq_slow(a, b)?);
+            }
+            if let Some(out) = equal_objects(a, b) {
+                return Ok(!out);
             }
             match exact_order("!=", a, b)? {
                 Some(out) => Ok(out),
@@ -1355,15 +1381,38 @@ pub fn hash_v(v: &V) -> R<i64> {
         }
         V::Bytes(b) => Str::new("").hash()? ^ hash_bytes(b) as i64,
         V::Tuple(items) => {
+            let kept = items.hash().get();
+            if kept != -1 {
+                return Ok(kept);
+            }
             let mut h = TupleHash::new();
+            // An object of the program may have another hash the next time.
+            let mut stays = true;
             for x in items.iter() {
                 h.add(match x {
                     V::Int(i) => hash_int(*i),
-                    V::Inst(i) if i.kept_hash().get() != -1 => i.kept_hash().get(),
-                    _ => hash_v(x)?,
+                    V::Str(s) => s.hash()?,
+                    V::Inst(i) if i.kept_hash().get() != -1 => {
+                        stays = stays && i.is_plainly_equal();
+                        i.kept_hash().get()
+                    }
+                    V::Tuple(inner) => {
+                        let one = hash_v(x)?;
+                        stays = stays && inner.hash().get() != -1;
+                        one
+                    }
+                    V::None | V::Bool(_) | V::Float(_) | V::Big(_) | V::Bytes(_) => hash_v(x)?,
+                    _ => {
+                        stays = false;
+                        hash_v(x)?
+                    }
                 });
             }
-            h.end()
+            let out = h.end();
+            if stays {
+                items.hash().set(out);
+            }
+            out
         }
         V::Slice(s) => {
             let mut h = TupleHash::new();
@@ -1377,6 +1426,10 @@ pub fn hash_v(v: &V) -> R<i64> {
         V::List(_) | V::Dict(_) | V::Set(_) | V::ByteArray(_) | V::Deque(_) => return Err(unhashable(&type_name(v))),
         V::View(view) if view.0 != 'v' => return Err(unhashable(&type_name(v))),
         V::Bound(b) => hash_v(&b.0)? ^ (identity(&b.1) >> 4) as i64,
+        V::Class(c) if c.meta().is_none() => {
+            let h = (c.address() >> 4) as i64;
+            if h == -1 { -2 } else { h }
+        }
         V::Inst(_) | V::Obj(_) | V::Class(_) => {
             if let V::Inst(i) = v {
                 if i.kept_hash().get() != -1 {

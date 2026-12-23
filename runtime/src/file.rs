@@ -43,7 +43,7 @@ pub fn file_numbered(number: i64) -> V {
     match found {
         Some(f) => {
             let path = V::Str(f.name.clone());
-            tuple(vec![V::File(File(f, true)), path])
+            pair(V::File(File(f, true)), path)
         }
         None => V::None,
     }

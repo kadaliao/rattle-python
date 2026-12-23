@@ -79,7 +79,7 @@ pub fn plain_state(v: &V) -> R<V> {
     for (name, x) in slots {
         all.set(V::Str(name_text(name)), x)?;
     }
-    Ok(tuple(vec![own, V::Dict(all)]))
+    Ok(pair(own, V::Dict(all)))
 }
 
 // The names in `__slots__` of a class and those above it
@@ -148,7 +148,7 @@ fn items_of(v: &V) -> (V, V) {
         match i.base() {
             V::List(l) => return (V::Iter(Iter::new(l.iter())), V::None),
             V::Dict(d) => {
-                let pairs = d.pairs().iter().map(|(k, x)| tuple(vec![k.clone(), x.clone()])).collect();
+                let pairs = d.pairs().iter().map(|(k, x)| pair(k.clone(), x.clone())).collect();
                 return (V::None, V::Iter(Iter::new(List::of(pairs).iter())));
             }
             _ => {}
@@ -175,7 +175,7 @@ pub fn reduce_plain(v: &V) -> R<V> {
                 Some(f) => vec![f],
                 None => Vec::new(),
             };
-            let pairs = d.pairs().iter().map(|(k, x)| tuple(vec![k.clone(), x.clone()])).collect();
+            let pairs = d.pairs().iter().map(|(k, x)| pair(k.clone(), x.clone())).collect();
             let state = match d.attrs() {
                 Some(attrs) if attrs.len() > 0 => V::Dict(attrs),
                 _ => V::None,
@@ -205,7 +205,7 @@ pub fn reduce_plain(v: &V) -> R<V> {
                     Some(f) => vec![f],
                     None => Vec::new(),
                 };
-                let pairs = d.pairs().iter().map(|(k, x)| tuple(vec![k.clone(), x.clone()])).collect();
+                let pairs = d.pairs().iter().map(|(k, x)| pair(k.clone(), x.clone())).collect();
                 let state = call_method(n::__getstate__, &[v.clone()], &[])?;
                 return Ok(tuple(vec![class, tuple(args), state, V::None, list(pairs)]));
             }

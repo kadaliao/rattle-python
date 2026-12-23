@@ -2,9 +2,141 @@
 // knows that type; dynamic values have V::Tuple and V::Frozen.
 
 use crate::*;
+use std::cell::Cell;
+use std::ops::Deref;
 use std::rc::Rc;
 
-pub struct Row<T>(pub Rc<[T]>);
+// The items of a tuple. A few lie right beside the counts, so that a small tuple needs only one piece of memory.
+pub struct Packed<T>(Rc<Held<T>>);
+
+struct Held<T> {
+    items: Few<T>,
+    // The hash, or -1 before it is known
+    hash: Cell<i64>,
+}
+
+enum Few<T> {
+    One([T; 1]),
+    Two([T; 2]),
+    Three([T; 3]),
+    More(Vec<T>),
+}
+
+impl<T> Clone for Packed<T> {
+    #[inline]
+    fn clone(&self) -> Packed<T> {
+        Packed(self.0.clone())
+    }
+}
+
+impl<T> Deref for Packed<T> {
+    type Target = [T];
+    #[inline]
+    fn deref(&self) -> &[T] {
+        match &self.0.items {
+            Few::One(items) => items,
+            Few::Two(items) => items,
+            Few::Three(items) => items,
+            Few::More(items) => items,
+        }
+    }
+}
+
+impl<T> Packed<T> {
+    #[inline]
+    fn new(items: Few<T>) -> Packed<T> {
+        Packed(Rc::new(Held { items, hash: Cell::new(-1) }))
+    }
+
+    #[inline]
+    pub fn one(items: [T; 1]) -> Packed<T> {
+        Packed::new(Few::One(items))
+    }
+
+    #[inline]
+    pub fn two(items: [T; 2]) -> Packed<T> {
+        Packed::new(Few::Two(items))
+    }
+
+    #[inline]
+    pub fn three(items: [T; 3]) -> Packed<T> {
+        Packed::new(Few::Three(items))
+    }
+
+    pub fn of(mut items: Vec<T>) -> Packed<T> {
+        Packed::new(match items.len() {
+            1 => match items.pop() {
+                Some(a) => Few::One([a]),
+                None => Few::More(items),
+            },
+            2 => match (items.pop(), items.pop()) {
+                (Some(b), Some(a)) => Few::Two([a, b]),
+                _ => Few::More(items),
+            },
+            3 => match (items.pop(), items.pop(), items.pop()) {
+                (Some(c), Some(b), Some(a)) => Few::Three([a, b, c]),
+                _ => Few::More(items),
+            },
+            _ => Few::More(items),
+        })
+    }
+
+    #[inline]
+    pub fn same(&self, other: &Packed<T>) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+
+    #[inline]
+    pub fn hash(&self) -> &Cell<i64> {
+        &self.0.hash
+    }
+
+    // Whether their hashes tell that they aren't equal
+    #[inline]
+    pub fn differs(&self, other: &Packed<T>) -> bool {
+        let (a, b) = (self.0.hash.get(), other.0.hash.get());
+        a != b && a != -1 && b != -1
+    }
+}
+
+impl<T: Clone> Packed<T> {
+    // The items of a tuple of two, which nothing copies if nothing else has the tuple. Another tuple comes back.
+    #[inline]
+    pub fn into_two(self) -> Result<[T; 2], Packed<T>> {
+        if !matches!(&self.0.items, Few::Two(_)) {
+            return Err(self);
+        }
+        match Rc::try_unwrap(self.0) {
+            Ok(held) => match held.items {
+                Few::Two(items) => Ok(items),
+                items => Err(Packed::new(items)),
+            },
+            Err(shared) => match &shared.items {
+                Few::Two(items) => Ok(items.clone()),
+                _ => Err(Packed(shared)),
+            },
+        }
+    }
+
+    #[inline]
+    pub fn into_three(self) -> Result<[T; 3], Packed<T>> {
+        if !matches!(&self.0.items, Few::Three(_)) {
+            return Err(self);
+        }
+        match Rc::try_unwrap(self.0) {
+            Ok(held) => match held.items {
+                Few::Three(items) => Ok(items),
+                items => Err(Packed::new(items)),
+            },
+            Err(shared) => match &shared.items {
+                Few::Three(items) => Ok(items.clone()),
+                _ => Err(Packed(shared)),
+            },
+        }
+    }
+}
+
+pub struct Row<T>(pub Packed<T>);
 
 impl<T> Clone for Row<T> {
     #[inline]
@@ -15,11 +147,11 @@ impl<T> Clone for Row<T> {
 
 impl<T: Value> Row<T> {
     pub fn same(&self, other: &Row<T>) -> bool {
-        Rc::ptr_eq(&self.0, &other.0)
+        self.0.same(&other.0)
     }
 
     pub fn of(items: Vec<T>) -> Row<T> {
-        Row(items.into())
+        Row(Packed::of(items))
     }
 
     #[inline]
@@ -127,7 +259,7 @@ impl<T: Value> Row<T> {
 
 impl<T: Value> Value for Row<T> {
     fn to_v(&self) -> V {
-        V::Tuple(self.0.iter().map(|x| x.to_v()).collect::<Vec<V>>().into())
+        V::Tuple(Packed::of(self.0.iter().map(|x| x.to_v()).collect()))
     }
     fn from_v(v: &V) -> R<Row<T>> {
         match v {

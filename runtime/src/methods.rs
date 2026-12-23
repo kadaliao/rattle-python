@@ -463,7 +463,7 @@ pub fn builtin_method(id: u32, name: u32, all: &[V], kw: &[Kw]) -> R<Option<V>> 
         _ => {}
     }
     if let (k::MEMORYVIEW, V::Obj(o)) = (id, &all[0]) {
-        return o.call(name, all, kw);
+        return with_refs(all, |all| o.call(name, all, kw));
     }
     if let (k::PROPERTY, V::Inst(i)) = (id, &all[0]) {
         if let Some(out) = instance_method(i, name, &all[1..])? {
@@ -1139,12 +1139,12 @@ fn number_method(v: &V, name: u32, args: &[V], kw: &[Kw]) -> R<Option<V>> {
                 let top = Big::from_f64(m);
                 let one = Big::from_i64(1);
                 if e >= 0 {
-                    tuple(vec![top.shl(e as usize).into_v(), V::Int(1)])
+                    pair(top.shl(e as usize).into_v(), V::Int(1))
                 } else {
-                    tuple(vec![top.into_v(), one.shl((-e) as usize).into_v()])
+                    pair(top.into_v(), one.shl((-e) as usize).into_v())
                 }
             }
-            _ => tuple(vec![pos_v(v)?, V::Int(1)]),
+            _ => pair(pos_v(v)?, V::Int(1)),
         },
         n::hex if matches!(v, V::Float(_)) => {
             let x = to_float(v)?;
@@ -1406,22 +1406,33 @@ fn decimal_digit(c: char) -> bool {
 }
 
 pub fn join(sep: &Str, items: &Vec<V>) -> R<Str> {
-    let mut out = String::new();
+    let sep = sep.as_bytes();
+    let mut size = 0;
+    for x in items.iter() {
+        if let V::Str(s) = x {
+            size += s.as_bytes().len() + sep.len();
+        }
+    }
+    let mut out = Builder::sized(size.saturating_sub(sep.len()));
     let mut i = 0;
     for x in items.iter() {
         if i > 0 {
-            out.push_str(sep.as_str());
+            out.add(sep);
         }
         match x {
-            V::Str(s) => out.push_str(s.as_str()),
+            V::Str(s) => out.add(s.as_bytes()),
             _ => match plain(x) {
-                V::Str(s) => out.push_str(s.as_str()),
+                V::Str(s) => out.add(s.as_bytes()),
                 _ => return Err(type_error(&format!("sequence item {}: expected str instance, {} found", i, type_name(x)))),
             },
         }
         i += 1;
     }
-    Ok(Str::from(out))
+    Ok(out.end())
+}
+
+pub fn join_list(sep: &Str, items: &List<V>) -> R<Str> {
+    join(sep, &items.0.borrow())
 }
 
 pub fn sort_v(l: &List<V>, kw: &[Kw]) -> R<()> {
@@ -1571,7 +1582,7 @@ fn dict_method(v: &V, d: &Dict<V, V>, name: u32, args: &[V], kw: &[Kw]) -> R<Opt
                 },
             };
             let (k, v) = d.popitem(last)?;
-            tuple(vec![k, v])
+            pair(k, v)
         }
         n::clear => {
             d.clear();

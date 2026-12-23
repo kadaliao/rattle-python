@@ -26,6 +26,11 @@ pub fn plain_args(pos: Vec<Val>) -> Args {
     Args { pos, kw: Vec::new(), odd: false, items: Vec::new(), lets: String::new(), direct: false }
 }
 
+// Whether all the arguments are given by place, one by one
+fn is_plain(args: &Args) -> bool {
+    !args.odd && args.kw.is_empty()
+}
+
 const FUNCTIONS: &[&str] = &[
     "print", "len", "repr", "ascii", "isinstance", "issubclass", "min", "max", "sum", "any", "all", "sorted", "abs", "round", "pow",
     "divmod", "enumerate", "zip", "map", "filter", "reversed", "iter", "next", "getattr", "hasattr", "setattr", "delattr",
@@ -134,6 +139,21 @@ impl Gen {
         Ok((format!("&({{ {}{} }})", code, t), format!("&({{ {}{} }})", kw, k)))
     }
 
+    // Whether the value is a dynamic one in a variable, so that a reference to it saves a copy
+    fn is_shared(&self, v: &Val) -> bool {
+        v.ty == Ty::Dyn && matches!(v.how, How::Place | How::Ref)
+    }
+
+    // Whether that holds for one of the arguments
+    fn has_shared(&self, args: &Args) -> bool {
+        args.pos.iter().any(|v| self.is_shared(v))
+    }
+
+    // Whether a class of the program has a method of that name
+    fn is_method_name(&self, name: Sym) -> bool {
+        self.classes.iter().any(|c| c.members.iter().any(|(n, m)| *n == name && matches!(m, Member::Method(_))))
+    }
+
     // Calls of functions of the program
 
     // The code of the arguments for a unit's parameters, or None if they don't fit it.
@@ -156,7 +176,7 @@ impl Gen {
                     for x in rest.iter() {
                         parts.push(self.dynamic(x)?);
                     }
-                    val = Some(own(format!("tuple(vec![{}])", parts.join(", ")), Ty::Dyn));
+                    val = Some(own(tuple_with(&parts), Ty::Dyn));
                 }
                 ParamKind::VarKw => {
                     let mut parts = Vec::new();
@@ -351,8 +371,17 @@ impl Gen {
                 let mut lets = String::new();
                 let f = if args.lets.is_empty() || !is_dynamic { f } else { self.settle(f, &mut lets) };
                 let f = self.dynamic_ref(&f)?;
-                let (a, k) = self.dynamic_args(Vec::new(), args)?;
-                let out = own(self.q(&format!("call({}, {}, {})", f, a, k)), Ty::Dyn);
+                let code = if is_plain(args) && self.has_shared(args) {
+                    let mut parts = Vec::new();
+                    for x in args.pos.iter() {
+                        parts.push(self.dynamic_ref(x)?);
+                    }
+                    format!("call_refs({}, &[{}], &[])", f, parts.join(", "))
+                } else {
+                    let (a, k) = self.dynamic_args(Vec::new(), args)?;
+                    format!("call({}, {}, {})", f, a, k)
+                };
+                let out = own(self.q(&code), Ty::Dyn);
                 let out = self.wrapped(args, out);
                 Ok(Val { code: self.wrap(&lets, &out.code), ..out })
             }
@@ -752,8 +781,13 @@ impl Gen {
                         format!("({{ let sep = {}; let mut first = true; let mut {} = String::new();\n{}Str::from({}) }})", sep, out, code, out),
                         Ty::Str)));
                 }
-                let (steps, ty) = if let Ex::Comp(_, _, _, _) = &args[0].value.k {
+                let (steps, ty) = if let Ex::Comp(_, _, _, _) | Ex::Name(_) | Ex::Attr(_, _) = &args[0].value.k {
                     let x = self.expr(&args[0].value)?;
+                    if let Ty::List(s) = &x.ty {
+                        if self.slot(*s) == Ty::Dyn {
+                            return Ok(Some(own(self.q(&format!("join_list({}, {})", self.by_ref(v), self.by_ref(&x))), Ty::Str)));
+                        }
+                    }
                     self.steps_of(x)?
                 } else {
                     self.steps(&args[0].value, false)?
@@ -869,7 +903,7 @@ impl Gen {
             vals.push(self.settle(x, &mut lets));
         }
         let out = self.temp("s");
-        let mut code = format!("({{ {}let mut {} = String::new(); ", lets, out);
+        let mut code = format!("({{ {}let mut {} = Builder::new(); ", lets, out);
         let mut rest = text;
         let mut next = 0;
         while let Some(open) = rest.find('{') {
@@ -907,7 +941,7 @@ impl Gen {
                 code.push(' ');
             } else {
                 let made = self.format_val(&x, &format!("\"{}\"", spec))?;
-                code.push_str(&format!("{}.push_str({}.as_str()); ", out, made));
+                code.push_str(&format!("{}.add({}.as_bytes()); ", out, made));
             }
             rest = &rest[close + 1..];
         }
@@ -917,7 +951,7 @@ impl Gen {
         if !rest.is_empty() {
             code.push_str(&format!("{}.push_str(\"{}\"); ", out, rest));
         }
-        code.push_str(&format!("Str::from({}) }})", out));
+        code.push_str(&format!("{}.end() }})", out));
         Ok(Some(own(code, Ty::Str)))
     }
 
@@ -1047,10 +1081,20 @@ impl Gen {
             let tys: Vec<Ty> = args.pos.iter().map(|x| x.ty.clone()).collect();
             self.note_call(name, Some(tys));
         }
-        let me = self.dynamic(&v)?;
-        let (a, k) = self.dynamic_args(vec![me], args)?;
         let id = self.name_id(name);
-        let out = own(self.q(&format!("call_method({}, {}, {})", id, a, k)), Ty::Dyn);
+        let code = if is_plain(args) && (self.is_shared(&v) || self.has_shared(args)) && self.is_method_name(name) {
+            // A method of the program takes references to its arguments, which need no copies then.
+            let mut parts = vec![self.dynamic_ref(&v)?];
+            for x in args.pos.iter() {
+                parts.push(self.dynamic_ref(x)?);
+            }
+            format!("call_method_refs({}, &[{}])", id, parts.join(", "))
+        } else {
+            let me = self.dynamic(&v)?;
+            let (a, k) = self.dynamic_args(vec![me], args)?;
+            format!("call_method({}, {}, {})", id, a, k)
+        };
+        let out = own(self.q(&code), Ty::Dyn);
         Ok(self.wrapped(args, out))
     }
 
@@ -1611,6 +1655,13 @@ impl Gen {
                     }
                 }
                 self.note_named_attr(&args.pos[1]);
+                let name = crate::expr::literal_str(&args.pos[1]).map(|text| text[1..text.len() - 1].to_string());
+                if let (Ty::Dyn, Some(name), true) = (&v.ty, name, is_plain(args)) {
+                    if !name.contains('\\') {
+                        let id = self.name_id(sym(&name));
+                        return Ok(Some(own(self.q(&format!("hasattr({}, {})", self.by_ref(&v), id)), Ty::Bool)));
+                    }
+                }
                 let (a, k) = self.dynamic_args(Vec::new(), args)?;
                 Some(own(self.q(&format!("truth(&{})", self.q(&format!("b_hasattr({}, {})", a, k)))), Ty::Bool))
             }

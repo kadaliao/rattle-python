@@ -213,7 +213,7 @@ fn module_path(env: &Env, path: &str, dots: u32) -> R<String> {
 }
 
 // Calls a function: gives what it returns, or its generator or coroutine.
-fn start(code: &Rc<Code>, given: &Vec<Shared>, env: &Rc<Env>, args: &[V]) -> R<V> {
+fn start(code: &Rc<Code>, given: &Vec<Shared>, env: &Rc<Env>, args: &[&V]) -> R<V> {
     if is_deep() {
         return Err(too_deep());
     }
@@ -263,10 +263,10 @@ fn drive(frame: Frame, code: &Rc<Code>) -> Iter<V> {
 }
 
 impl Frame {
-    pub fn new(code: Rc<Code>, env: Rc<Env>, given: &Vec<Shared>, names: Option<V>, args: &[V]) -> Frame {
+    pub fn new(code: Rc<Code>, env: Rc<Env>, given: &Vec<Shared>, names: Option<V>, args: &[&V]) -> Frame {
         let mut slots: Vec<Option<V>> = Vec::with_capacity(code.slots);
         for v in args.iter() {
-            slots.push(Some(v.clone()));
+            slots.push(Some((*v).clone()));
         }
         while slots.len() < code.slots {
             slots.push(None);
@@ -617,7 +617,7 @@ impl Frame {
                 }
                 let sig = inner.sig;
                 let env = self.env.clone();
-                let body: Rc<dyn Fn(&[V]) -> R<V>> = Rc::new(move |args: &[V]| start(&inner, &given, &env, args));
+                let body: Rc<dyn Fn(&[&V]) -> R<V>> = Rc::new(move |args: &[&V]| start(&inner, &given, &env, args));
                 self.stack.push(function(sig, defaults, attrs, body));
             }
             I::Class(n) => {
@@ -643,7 +643,7 @@ impl Frame {
             I::Comp(n) => {
                 let (inner, given) = self.closure(n, code);
                 let from = self.pop();
-                self.stack.push(start(&inner, &given, &self.env, &[from])?);
+                self.stack.push(start(&inner, &given, &self.env, &[&from])?);
             }
             I::Block(l) => self.blocks.push((l, self.caught.len())),
             I::EndBlock => {

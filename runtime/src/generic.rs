@@ -6,13 +6,13 @@ use std::rc::Rc;
 pub struct Generic {
     // None for a union
     origin: Option<V>,
-    args: Rc<[V]>,
+    args: Packed<V>,
     // Whether it is `*tuple[int]`
     starred: bool,
 }
 
 fn made(origin: Option<V>, args: Vec<V>) -> V {
-    V::Obj(Rc::new(Generic { origin, args: args.into(), starred: false }))
+    V::Obj(Rc::new(Generic { origin, args: Packed::of(args), starred: false }))
 }
 
 pub fn generic_alias(origin: &V, args: &V) -> V {
@@ -226,12 +226,12 @@ impl Object for Generic {
         }
     }
 
-    fn call(&self, name: u32, all: &[V], kw: &[Kw]) -> R<Option<V>> {
+    fn call(&self, name: u32, all: &[&V], kw: &[Kw]) -> R<Option<V>> {
         let args = if all.is_empty() { all } else { &all[1..] };
         Ok(Some(match (name, args) {
             (n::__call__, _) => match &self.origin {
                 Some(origin) => {
-                    let out = call(origin, args, kw)?;
+                    let out = call_refs(origin, args, kw)?;
                     if let V::Inst(i) = &out {
                         i.set(intern("__orig_class__"), all[0].clone());
                     }
@@ -285,13 +285,13 @@ impl Object for Generic {
                 if !is_type_like(other) && !matches!(other, V::Inst(_) | V::Obj(_)) {
                     return Ok(Some(V::NotImplemented));
                 }
-                make_union(&tuple(vec![all[0].clone(), other.clone()]))?
+                make_union(&pair(all[0].clone(), (*other).clone()))?
             }
             (n::__ror__, [other]) => {
                 if !is_type_like(other) {
                     return Ok(Some(V::NotImplemented));
                 }
-                make_union(&tuple(vec![other.clone(), all[0].clone()]))?
+                make_union(&pair((*other).clone(), all[0].clone()))?
             }
             (n::__instancecheck__ | n::__subclasscheck__, [v]) => {
                 let what = if name == n::__instancecheck__ { "isinstance" } else { "issubclass" };
@@ -323,7 +323,7 @@ impl Object for Generic {
                 }
                 // A method of the class: `list[int].fromkeys(...)`
                 match &self.origin {
-                    Some(origin) if !name_text(name).as_str().starts_with("__") => call(&getattr(origin, name)?, args, kw)?,
+                    Some(origin) if !name_text(name).as_str().starts_with("__") => call_refs(&getattr(origin, name)?, args, kw)?,
                     _ => return Ok(None),
                 }
             }

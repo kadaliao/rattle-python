@@ -299,10 +299,10 @@ fn read_all(f: &Format, bytes: &[u8]) -> V {
     };
     // Items without a count, or a single one with it, need no list first.
     if f.values == f.items.len() {
-        return V::Tuple(f.items.iter().map(|item| read(item.code, item.at, item.size)).collect());
+        return tuple(f.items.iter().map(|item| read(item.code, item.at, item.size)).collect());
     }
     if let [item] = f.items.as_slice() {
-        return V::Tuple((0..item.count).map(|i| read(item.code, item.at + i * item.size, item.size)).collect());
+        return tuple((0..item.count).map(|i| read(item.code, item.at + i * item.size, item.size)).collect());
     }
     let mut out = Vec::with_capacity(f.values);
     for item in f.items.iter() {
@@ -529,10 +529,10 @@ fn write_all(f: &Format, values: &[V], who: &str) -> R<Vec<u8>> {
     Ok(out)
 }
 
-fn values_of(values: &V) -> R<Rc<[V]>> {
+fn values_of(values: &V) -> R<Packed<V>> {
     match values {
         V::Tuple(items) => Ok(items.clone()),
-        _ => Ok(Rc::from(collect(values)?)),
+        _ => Ok(Packed::of(collect(values)?)),
     }
 }
 

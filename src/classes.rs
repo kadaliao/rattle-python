@@ -1871,7 +1871,7 @@ impl Gen {
             Ok(())
         })?;
         out.push_str(&code);
-        let code = self.method_text(unit, "fn call(&self, name: u32, all: &[V], kw: &[Kw]) -> R<Option<V>>", &mut |g: &mut Gen| {
+        let code = self.method_text(unit, "fn call(&self, name: u32, all: &[&V], kw: &[Kw]) -> R<Option<V>>", &mut |g: &mut Gen| {
             if escapes { g.call_arms(f) } else {
                 g.line("Ok(None)");
                 Ok(())
@@ -2081,9 +2081,9 @@ impl Gen {
                 for i in 1..def.params.len() {
                     let ty = self.vars[self.units[u].params[i]].ty.clone();
                     if ty == Ty::Dyn || ty == Ty::Bot || is_single(&ty) {
-                        args.push(reference(format!("(&all[{}])", i), Ty::Dyn));
+                        args.push(reference(format!("all[{}]", i), Ty::Dyn));
                     } else {
-                        args.push(quiet(self.q(&format!("<{}>::from_v(&all[{}])", self.rty(&ty), i)), ty));
+                        args.push(quiet(self.q(&format!("<{}>::from_v(all[{}])", self.rty(&ty), i)), ty));
                     }
                 }
                 let out = self.call_unit(u, Some(place("me".to_string(), Ty::Inst(owner))), &plain_args(args))?;

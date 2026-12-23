@@ -556,7 +556,7 @@ fn span(a: Option<i64>, b: Option<i64>, len: usize) -> (usize, usize) {
     (a as usize, if b < a { a as usize } else { b as usize })
 }
 
-fn count_args(name: &str, args: &[V], least: usize, most: usize) -> R<()> {
+fn count_args(name: &str, args: &[&V], least: usize, most: usize) -> R<()> {
     if args.len() >= least && args.len() <= most {
         return Ok(());
     }
@@ -614,9 +614,9 @@ impl Object for Array {
         }
     }
 
-    fn call(&self, name: u32, all: &[V], kw: &[Kw]) -> R<Option<V>> {
+    fn call(&self, name: u32, all: &[&V], kw: &[Kw]) -> R<Option<V>> {
         let (me, args) = match all.split_first() {
-            Some(parts) => parts,
+            Some((me, args)) => (*me, args),
             None => return Ok(None),
         };
         let none = || Ok(Some(V::None));
@@ -773,7 +773,7 @@ impl Object for Array {
                     "__copy__" => self.like(self.items.borrow().clone()),
                     "buffer_info" => {
                         let items = self.items.borrow();
-                        tuple(vec![V::Int(address(self) as i64), V::Int(items.len() as i64)])
+                        pair(V::Int(address(self) as i64), V::Int(items.len() as i64))
                     }
                     "byteswap" => {
                         let mut bytes = self.to_bytes();
@@ -804,7 +804,7 @@ impl Object for Array {
                 };
                 if to_index(protocol)? < 3 {
                     let items = self.list();
-                    let parts = tuple(vec![V::Str(Str::from(code.to_string())), V::List(List::of(items))]);
+                    let parts = pair(V::Str(Str::from(code.to_string())), V::List(List::of(items)));
                     return Ok(Some(tuple(vec![class, parts, state])));
                 }
                 let format = match (code, self.size) {
@@ -852,7 +852,7 @@ impl Object for Array {
                 V::None
             }
             ("tofile", Some(file)) if args.len() == 1 => {
-                call_method(n::write, &[file.clone(), V::Bytes(Rc::new(self.to_bytes()))], &[])?;
+                call_method(n::write, &[(*file).clone(), V::Bytes(Rc::new(self.to_bytes()))], &[])?;
                 V::None
             }
             ("fromfile", Some(file)) if args.len() == 2 => {
@@ -860,7 +860,7 @@ impl Object for Array {
                     Some(size) if size >= 0 => size,
                     _ => return Err(value_error("negative count")),
                 };
-                let bytes = bytes_of(&call_method(n::read, &[file.clone(), V::Int(want)], &[])?)?;
+                let bytes = bytes_of(&call_method(n::read, &[(*file).clone(), V::Int(want)], &[])?)?;
                 self.add_bytes(&bytes[..bytes.len() / self.size * self.size])?;
                 if (bytes.len() as i64) < want {
                     return Err(raise(k::EOF_ERROR, "read() didn't return enough bytes"));
@@ -954,7 +954,7 @@ pub fn array_class() -> V {
         attrs.push((name, native_method(text, Rc::new(move |all: &[V], kw: &[Kw]| {
             if let Some(V::Obj(o)) = all.get(0).map(plain) {
                 if o.as_array().is_some() {
-                    if let Some(out) = o.call(name, all, kw)? {
+                    if let Some(out) = with_refs(all, |all| o.call(name, all, kw))? {
                         return Ok(out);
                     }
                 }

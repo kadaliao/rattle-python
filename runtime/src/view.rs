@@ -660,9 +660,9 @@ impl Object for View {
         Ok(false)
     }
 
-    fn call(&self, name: u32, all: &[V], kw: &[Kw]) -> R<Option<V>> {
+    fn call(&self, name: u32, all: &[&V], kw: &[Kw]) -> R<Option<V>> {
         let (me, args) = match all.split_first() {
-            Some(parts) => parts,
+            Some((me, args)) => (*me, args),
             None => return Ok(None),
         };
         Ok(Some(match (name, args) {
@@ -724,7 +724,7 @@ impl Object for View {
             (n::tobytes, _) => {
                 self.open()?;
                 let order = match args.first() {
-                    Some(order) => Some(order.clone()),
+                    Some(order) => Some((*order).clone()),
                     None => keyword(kw, "order"),
                 };
                 match order {
@@ -744,7 +744,7 @@ impl Object for View {
             }
             (n::hex, _) => {
                 self.open()?;
-                self.guard(|| call_method(n::hex, &[vec![V::Bytes(Rc::new(self.bytes()))], args.to_vec()].concat(), kw))?
+                self.guard(|| call_method(n::hex, &[vec![V::Bytes(Rc::new(self.bytes()))], args.iter().map(|v| (*v).clone()).collect()].concat(), kw))?
             }
             (n::toreadonly, []) => {
                 self.open()?;
@@ -752,11 +752,11 @@ impl Object for View {
             }
             (n::cast, _) => {
                 self.open()?;
-                let format = match args.first().cloned().or(keyword(kw, "format")) {
+                let format = match args.first().map(|v| (*v).clone()).or(keyword(kw, "format")) {
                     Some(format) => format,
                     None => return Err(type_error("cast() missing required argument 'format' (pos 1)")),
                 };
-                let shape = args.get(1).cloned().or(keyword(kw, "shape"));
+                let shape = args.get(1).map(|v| (*v).clone()).or(keyword(kw, "shape"));
                 self.cast(&format, shape.as_ref())?
             }
             (n::count, [x]) => {

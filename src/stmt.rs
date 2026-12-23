@@ -372,6 +372,7 @@ impl Gen {
         }
         let code = if is_gen { self.dynamic(&val)? } else { self.convert(&val, &ty)? };
         if self.fun.finals.is_empty() {
+            let code = if self.units[u].is_gen { code } else { self.last_reads(code) };
             self.line(&format!("return Ok({});", code));
             return Ok(());
         }
@@ -745,8 +746,31 @@ impl Gen {
             return Ok(());
         }
         let ty = if self.is_open(&val) { Ty::Bot } else { Ty::Dyn };
+        if !items.is_empty() && items.len() <= 8 {
+            let whole = match items.len() {
+                2 => "into_two",
+                3 => "into_three",
+                _ => "",
+            };
+            let code = if val.how == How::Own && val.ty == Ty::Dyn && !whole.is_empty() {
+                self.q(&format!("{}({})", whole, val.code))
+            } else {
+                let v = self.dynamic_ref(&val)?;
+                self.q(&format!("unpacked::<{}>({})", items.len(), v))
+            };
+            let names: Vec<String> = (0..items.len()).map(|i| format!("{}i{}", list, i)).collect();
+            self.line(&format!("let [{}] = {};", names.join(", "), code));
+            for (t, n) in items.iter().zip(names) {
+                let start = self.out.len();
+                self.assign(t, quiet(n.clone(), ty.clone()), comp)?;
+                if !self.out[start..].contains(n.as_str()) {
+                    self.line(&format!("drop({});", n));
+                }
+            }
+            return Ok(());
+        }
         let v = self.dynamic_ref(&val)?;
-        let code = self.q(&if items.len() > 0 && items.len() <= 8 { format!("unpacked::<{}>({})", items.len(), v) } else { format!("unpack({}, {})", v, items.len()) });
+        let code = self.q(&format!("unpack({}, {})", v, items.len()));
         self.line(&format!("let {} = {};", list, code));
         for (i, t) in items.iter().enumerate() {
             self.assign(t, quiet(format!("{}[{}].clone()", list, i), ty.clone()), comp)?;

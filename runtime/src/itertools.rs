@@ -447,7 +447,7 @@ impl Steps for GroupBy {
             g.current = Some(key.clone());
             g.count += 1;
             let group = Group { all: self.0.clone(), key: key.clone(), count: g.count };
-            return Ok(Some(tuple(vec![key, V::Iter(Iter::new(group))])));
+            return Ok(Some(pair(key, V::Iter(Iter::new(group)))));
         }
     }
 }
@@ -670,7 +670,7 @@ impl Steps for Pairwise {
         }
         match self.items.step()? {
             Some(x) => match self.last.replace(x.clone()) {
-                Some(last) => Ok(Some(tuple(vec![last, x]))),
+                Some(last) => Ok(Some(pair(last, x))),
                 None => Ok(None),
             },
             None => Ok(None),

@@ -89,6 +89,41 @@ impl Builder {
         self.long.extend_from_slice(part);
     }
 
+    // With room for that many bytes
+    pub fn sized(size: usize) -> Builder {
+        match size <= SHORT {
+            true => Builder::new(),
+            false => Builder { bytes: [0; SHORT], len: SHORT + 1, long: Vec::with_capacity(size) },
+        }
+    }
+
+    #[inline]
+    pub fn push_str(&mut self, part: &str) {
+        self.add(part.as_bytes());
+    }
+
+    // str(v)
+    pub fn show(&mut self, v: &V) -> R<()> {
+        match v {
+            V::Str(s) => self.add(s.as_bytes()),
+            V::Int(i) => self.add(int_text(*i).as_bytes()),
+            _ => {
+                let mut text = String::new();
+                show_v(v, &mut text)?;
+                self.add(text.as_bytes());
+            }
+        }
+        Ok(())
+    }
+
+    // The same for a value of a known type
+    pub fn show_typed<T: Value>(&mut self, v: &T) -> R<()> {
+        let mut text = String::new();
+        v.show(&mut text)?;
+        self.add(text.as_bytes());
+        Ok(())
+    }
+
     pub fn fill(&mut self, c: char, count: usize) {
         let mut code = [0; 4];
         let part = c.encode_utf8(&mut code).as_bytes();
@@ -1099,6 +1134,10 @@ pub fn escape_text(s: &str) -> String {
 impl Value for Str {
     fn to_v(&self) -> V {
         V::Str(self.clone())
+    }
+    #[inline]
+    fn into_v(self) -> V {
+        V::Str(self)
     }
     fn from_v(v: &V) -> R<Str> {
         match v {

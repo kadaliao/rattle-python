@@ -907,7 +907,7 @@ impl<K: Value, W: Value> Steps for Pairs<K, W> {
         let mut out = Vec::new();
         let mut own = self.clone();
         while let Some((k, v)) = own.step()? {
-            out.push(tuple(vec![k.to_v(), v.to_v()]));
+            out.push(pair(k.to_v(), v.to_v()));
         }
         Ok(Some(out))
     }

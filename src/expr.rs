@@ -666,7 +666,7 @@ impl Gen {
             for v in vals.iter() {
                 parts.push(self.dynamic(v)?);
             }
-            return Ok(Val { quiet: is_quiet, ..own(format!("tuple(vec![{}])", parts.join(", ")), Ty::Dyn) });
+            return Ok(Val { quiet: is_quiet, ..own(tuple_with(&parts), Ty::Dyn) });
         }
         let mut parts = Vec::new();
         for (v, t) in vals.iter().zip(tys.iter()) {
@@ -847,8 +847,10 @@ impl Gen {
                 code = if !is_and { this } else if is_idle(v) { code } else { format!("({{ let _ = {}; {} }})", v.code, code) };
                 continue;
             }
-            let t = self.temp("a");
-            let held = place(t.clone(), v.ty.clone());
+            // A variable needs no copy to be looked at.
+            let stays = matches!(v.how, How::Place | How::Ref) && !is_copy(&v.ty) && v.code.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+            let t = if stays { self.owned(v) } else { self.temp("a") };
+            let held = if stays { v.clone() } else { place(t.clone(), v.ty.clone()) };
             let test = self.truthy(&held)?;
             let this = match &v.ty {
                 Ty::None if !is_and => {
@@ -865,7 +867,7 @@ impl Gen {
                     self.cast(t.clone(), &from, &ty)?
                 }
             };
-            let first = format!("let {}: {} = {};", t, self.rty(&v.ty), self.owned(v));
+            let first = if stays { String::new() } else { format!("let {}: {} = {};", t, self.rty(&v.ty), self.owned(v)) };
             code = if is_and {
                 format!("({{ {} if {} {{ {} }} else {{ {} }} }})", first, test, code, this)
             } else {
@@ -1243,6 +1245,9 @@ impl Gen {
                 format!("({{ let _ = ({}, {}); false }})", self.by_ref(a), self.by_ref(b))
             }
             _ => {
+                if let (Some(v), Some(id)) = (class_of_code(&a.code), builtin_type_code(&b.code)) {
+                    return Ok(format!("is_exactly({}, {})", v, id));
+                }
                 let (a, b) = (self.dynamic_ref(a)?, self.dynamic_ref(b)?);
                 format!("same({}, {})", a, b)
             }
@@ -2120,11 +2125,28 @@ impl Gen {
         })
     }
 
+    // Adds str(v) to a Builder
+    fn build_into(&mut self, v: &Val, out: &str) -> C<String> {
+        if literal_str(v).is_some() || v.ty == Ty::None && v.quiet {
+            return self.show_into(v, out);
+        }
+        Ok(match &v.ty {
+            Ty::Str => format!("{}.add({}.as_bytes());", out, self.peek(v)),
+            Ty::Int => format!("{}.add(int_text({}).as_bytes());", out, self.owned(v)),
+            Ty::Dyn | Ty::Bot => format!("{};", self.q(&format!("{}.show({})", out, self.by_ref(v)))),
+            t if is_single(t) => {
+                let v = self.dynamic_ref(v)?;
+                format!("{};", self.q(&format!("{}.show({})", out, v)))
+            }
+            _ => format!("{};", self.q(&format!("{}.show_typed({})", out, self.by_ref(v)))),
+        })
+    }
+
     pub fn fstring(&mut self, parts: &Vec<FPart>) -> C<Val> {
         let out = self.temp("s");
-        let mut code = format!("({{ let mut {} = String::new(); ", out);
+        let mut code = format!("({{ let mut {} = Builder::new(); ", out);
         self.add_parts(parts, &out, &mut code)?;
-        code.push_str(&format!("Str::from({}) }})", out));
+        code.push_str(&format!("{}.end() }})", out));
         Ok(own(code, Ty::Str))
     }
 
@@ -2159,7 +2181,7 @@ impl Gen {
             vals = vals.into_iter().map(|v| if is_idle(&v) && !matches!(v.how, How::Held) { v } else { self.settle_all(v, &mut lets) }).collect();
         }
         let out = self.temp("s");
-        let mut code = format!("let mut {} = String::new(); ", out);
+        let mut code = format!("let mut {} = Builder::new(); ", out);
         let mut at = 0;
         for (lit, spec, kind) in parts.iter() {
             if !lit.is_empty() {
@@ -2173,25 +2195,25 @@ impl Gen {
             let v = if v.ty == Ty::Bool && !matches!(kind, 's' | 'r') { own(self.convert(&v, &Ty::Int)?, Ty::Int) } else { v };
             let shown = spec.is_empty();
             let line = match (kind, &v.ty) {
-                ('s', _) if shown => self.show_into(&v, &out)?,
+                ('s', _) if shown => self.build_into(&v, &out)?,
                 ('r', _) if shown => {
                     let v = self.text_of(&v, true)?;
-                    self.show_into(&v, &out)?
+                    self.build_into(&v, &out)?
                 }
                 ('s' | 'r', _) => {
                     let v = self.text_of(&v, *kind == 'r')?;
                     let spec = if spec.starts_with('<') || spec.starts_with('.') { spec.to_string() } else { format!(">{}", spec) };
                     let made = self.format_val(&v, &quote(&spec))?;
-                    format!("{}.push_str({}.as_str());", out, made)
+                    format!("{}.add({}.as_bytes());", out, made)
                 }
-                ('d', Ty::Int) if shown => self.show_into(&v, &out)?,
+                ('d', Ty::Int) if shown => self.build_into(&v, &out)?,
                 ('d' | 'x' | 'X' | 'o', Ty::Int) if !spec.contains('.') => {
                     let made = self.format_val(&v, &quote(&format!("{}{}", spec, kind)))?;
-                    format!("{}.push_str({}.as_str());", out, made)
+                    format!("{}.add({}.as_bytes());", out, made)
                 }
                 ('f' | 'F' | 'e' | 'E' | 'g' | 'G', Ty::Int | Ty::Float) => {
                     let made = self.format_val(&v, &quote(&format!("{}{}", spec, kind)))?;
-                    format!("{}.push_str({}.as_str());", out, made)
+                    format!("{}.add({}.as_bytes());", out, made)
                 }
                 _ => {
                     let x = self.dynamic(&v)?;
@@ -2200,13 +2222,13 @@ impl Gen {
                         None => spec.to_string(),
                     };
                     let made = self.q(&format!("percent({}, &tuple(vec![{}]))", quote(&format!("%{}{}", spec, kind)), x));
-                    format!("{}.push_str({}.as_str());", out, made)
+                    format!("{}.add({}.as_bytes());", out, made)
                 }
             };
             code.push_str(&line);
             code.push(' ');
         }
-        Ok(Some(own(format!("({{ {}{}Str::from({}) }})", lets, code, out), Ty::Str)))
+        Ok(Some(own(format!("({{ {}{}{}.end() }})", lets, code, out), Ty::Str)))
     }
 
     fn add_parts(&mut self, parts: &Vec<FPart>, out: &str, code: &mut String) -> C<()> {
@@ -2238,21 +2260,21 @@ impl Gen {
                         format!("{}.as_str()", self.fstring(spec)?.code)
                     };
                     let made = self.format_val(&v, &spec_code)?;
-                    code.push_str(&format!("{}.push_str({}.as_str()); ", out, made));
+                    code.push_str(&format!("{}.add({}.as_bytes()); ", out, made));
                 }
             }
         }
         Ok(())
     }
 
-    // Adds format(v) to a text
+    // Adds format(v) to a Builder
     pub fn plain_part(&mut self, v: Val, out: &str) -> C<String> {
         let mut v = v;
         if matches!(v.ty, Ty::Dyn | Ty::Inst(_)) && self.has_format {
             let x = self.dynamic_ref(&v)?;
             v = own(self.q(&format!("format_v({}, \"\")", x)), Ty::Str);
         }
-        self.show_into(&v, out)
+        self.build_into(&v, out)
     }
 
     // format(v, spec), where `spec` is code of type &str
@@ -2889,4 +2911,22 @@ fn literal_int(code: &str) -> Option<i64> {
         Some(digits) => digits.parse::<i64>().ok(),
         None => None,
     }
+}
+
+// The reference whose class code gives as a value
+fn class_of_code(code: &str) -> Option<&str> {
+    let v = code.strip_prefix("V::Class(class_of(")?.strip_suffix("))")?;
+    let mut depth = 0;
+    for c in v.chars() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            '"' | '\'' => return None,
+            _ => {}
+        }
+        if depth < 0 {
+            return None;
+        }
+    }
+    Some(v)
 }

@@ -75,9 +75,9 @@ impl Object for Frac {
     fn set(&self, _name: u32, _v: &V) -> R<bool> {
         Ok(false)
     }
-    fn call(&self, name: u32, all: &[V], kw: &[Kw]) -> R<Option<V>> {
+    fn call(&self, name: u32, all: &[&V], kw: &[Kw]) -> R<Option<V>> {
         match method_at(&state().names, name) {
-            Some(i) => Ok(Some(call_own(METHODS[i].1, &Call { name: METHODS[i].0, all, kw })?)),
+            Some(i) => Ok(Some(with_values(all, |all| call_own(METHODS[i].1, &Call { name: METHODS[i].0, all, kw }))?)),
             None => Ok(None),
         }
     }
@@ -480,7 +480,7 @@ fn divide_both(c: &Call, swapped: bool) -> R<V> {
     if matches!(quotient, V::NotImplemented) {
         return Ok(quotient);
     }
-    Ok(tuple(vec![quotient, operate(Op::Mod, c, swapped)?]))
+    Ok(pair(quotient, operate(Op::Mod, c, swapped)?))
 }
 
 // Comparisons
@@ -841,7 +841,7 @@ const METHODS: [(&str, Do); 42] = [
         Ok(V::Str(Str::from(text)))
     })),
     ("is_integer", Do::Own(|c| alone(c, |f| Ok(V::Bool(f.is_whole()))))),
-    ("as_integer_ratio", Do::Own(|c| alone(c, |f| Ok(tuple(vec![f.top, f.bottom]))))),
+    ("as_integer_ratio", Do::Own(|c| alone(c, |f| Ok(pair(f.top, f.bottom))))),
     ("__reduce__", Do::Own(|c| {
         let f = operand(&c.all[0])?;
         Ok(tuple(vec![V::Class(class_of(&c.all[0])), tuple(vec![f.top, f.bottom])]))

@@ -35,6 +35,14 @@ pub struct Val {
     pub name: String,
 }
 
+// The code of a dynamic tuple
+pub fn tuple_with(items: &[String]) -> String {
+    match items.len() {
+        1 | 2 | 3 => format!("V::Tuple(Packed::from([{}]))", items.join(", ")),
+        _ => format!("tuple(vec![{}])", items.join(", ")),
+    }
+}
+
 pub fn own(code: String, ty: Ty) -> Val {
     Val { code, ty, how: How::Own, quiet: false, name: String::new() }
 }
@@ -1011,10 +1019,55 @@ impl Gen {
         }
     }
 
+    // Code after which the function ends. A variable that it reads once, to copy it, gives its value away instead.
+    pub fn last_reads(&self, code: String) -> String {
+        let in_try = matches!(self.fun.errs.last(), Some(label) if !label.is_empty());
+        if in_try && !is_sure(&code) {
+            // What handles the error may read the variable.
+            return code;
+        }
+        let Some(names) = names_in(&code) else {
+            return code;
+        };
+        let mut out = String::with_capacity(code.len());
+        let mut done = 0;
+        for (at, end) in names.iter() {
+            let name = &code[*at..*end];
+            let Some(rest) = code[*end..].strip_prefix(".clone()") else {
+                continue;
+            };
+            if names.iter().filter(|(a, b)| &code[*a..*b] == name).count() == 1 && self.is_own_local(name) {
+                out.push_str(&code[done..*end]);
+                done = code.len() - rest.len();
+            }
+        }
+        out.push_str(&code[done..]);
+        out
+    }
+
+    // Whether that is what the code calls a variable of this function that holds its value itself
+    fn is_own_local(&self, name: &str) -> bool {
+        let Some((_, number)) = name.rsplit_once('_') else {
+            return false;
+        };
+        let Ok(v) = number.parse::<usize>() else {
+            return false;
+        };
+        if v >= self.vars.len() || self.var_code(v) != name {
+            return false;
+        }
+        let var = &self.vars[v];
+        !var.global && !var.flagged && var.unit == self.fun.unit && !self.in_cell(v) && !(var.param && var.sets == 1)
+    }
+
     // A reference to the value
     pub fn by_ref(&self, v: &Val) -> String {
         match v.how {
-            How::Own | How::Place => format!("&{}", v.code),
+            How::Own => match builtin_type_code(&v.code) {
+                Some(id) => format!("builtin_type({})", id),
+                None => format!("&{}", v.code),
+            },
+            How::Place => format!("&{}", v.code),
             How::Ref => v.code.clone(),
             How::Held => format!("&{}", self.owned(v)),
         }
@@ -1079,7 +1132,7 @@ impl Gen {
                 if self.slot(*k) == Ty::Dyn && self.slot(*w) == Ty::Dyn {
                     format!("V::Dict({})", code)
                 } else {
-                    format!("{}.to_v()", code)
+                    format!("{}.into_v()", code)
                 }
             }
             (Ty::List(k), Ty::Dyn) if self.slot(*k) == Ty::Dyn => format!("V::List({})", code),
@@ -1113,7 +1166,7 @@ impl Gen {
                 for (i, x) in items.iter().enumerate() {
                     parts.push(self.cast(format!("{}.{}", t, i), x, &Ty::Dyn)?);
                 }
-                format!("({{ let {} = {}; tuple(vec![{}]) }})", t, code, parts.join(", "))
+                format!("({{ let {} = {}; {} }})", t, code, tuple_with(&parts))
             }
             (Ty::Opt(x), Ty::Dyn) if self.has_dict(from) => {
                 let t = self.temp("x");
@@ -1131,7 +1184,7 @@ impl Gen {
             }
             (_, Ty::Dyn) => {
                 self.escape(from);
-                format!("{}.to_v()", code)
+                format!("{}.into_v()", code)
             }
             (Ty::None, Ty::Opt(_)) => if code == "()" { "None".to_string() } else { format!("none_of({})", code) },
             (Ty::Opt(a), Ty::Opt(b)) => {
@@ -1224,7 +1277,7 @@ impl Gen {
             t => {
                 self.look(&t.clone());
                 match v.how {
-                    How::Held => Ok(format!("&{}.to_v()", self.owned(v))),
+                    How::Held | How::Own => Ok(format!("&{}.into_v()", self.owned(v))),
                     _ => Ok(format!("&{}.to_v()", v.code)),
                 }
             }
@@ -1661,9 +1714,9 @@ impl Gen {
                 continue;
             }
             if ty == Ty::Dyn || ty == Ty::Bot {
-                args.push(format!("&a[{}]", i));
+                args.push(format!("a[{}]", i));
             } else {
-                let code = self.q(&format!("<{}>::from_v(&a[{}])", self.rty(&ty), i));
+                let code = self.q(&format!("<{}>::from_v(a[{}])", self.rty(&ty), i));
                 args.push(if is_copy(&ty) { code } else { format!("&{}", code) });
             }
         }
@@ -1711,7 +1764,7 @@ impl Gen {
             }
         }
         Ok(format!(
-            "({{ {}function(&SIG_{}, vec![{}], vec![{}], Rc::new(move |a: &[V]| -> R<V> {{ Ok({}) }})) }})",
+            "({{ {}function(&SIG_{}, vec![{}], vec![{}], Rc::new(move |a: &[&V]| -> R<V> {{ Ok({}) }})) }})",
             lets, u, defaults.join(", "), attrs.join(", "), result))
     }
 
@@ -2248,6 +2301,57 @@ impl Gen {
 // Whether code can't fail
 pub fn is_sure(code: &str) -> bool {
     !code.contains('?') && !code.contains("t!(")
+}
+
+// The number of the builtin class that code gives as a value
+pub fn builtin_type_code(code: &str) -> Option<&str> {
+    let id = code.strip_prefix("V::Class(builtin_class(")?.strip_suffix("))")?;
+    if id.chars().all(|c| c.is_ascii_digit()) { Some(id) } else { None }
+}
+
+// Where the names in code are, outside of its strings, or None if it has a loop or a closure, which may run a
+// part of it more than once
+fn names_in(code: &str) -> Option<Vec<(usize, usize)>> {
+    let bytes = code.as_bytes();
+    let mut out = Vec::new();
+    let mut before = b'(';
+    let mut i = 0;
+    while i < bytes.len() {
+        let c = bytes[i];
+        if c == b'\'' && i + 2 < bytes.len() && (bytes[i + 1] == b'\\' || bytes[i + 2] == b'\'') {
+            // A character rather than a label
+            i += if bytes[i + 1] == b'\\' { 3 } else { 2 };
+            while i < bytes.len() && bytes[i] != b'\'' {
+                i += 1;
+            }
+        } else if c == b'"' {
+            i += 1;
+            while i < bytes.len() && bytes[i] != b'"' {
+                i += if bytes[i] == b'\\' { 2 } else { 1 };
+            }
+        } else if c == b'|' {
+            if bytes.get(i + 1) != Some(&b'|') || matches!(before, b'(' | b',' | b'=' | b'{' | b';') {
+                return None;
+            }
+            i += 1;
+        } else if c.is_ascii_alphanumeric() || c == b'_' {
+            let start = i;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            if matches!(&code[start..i], "loop" | "while" | "for" | "async" | "move") {
+                return None;
+            }
+            out.push((start, i));
+            before = b'a';
+            continue;
+        }
+        if !c.is_ascii_whitespace() {
+            before = c;
+        }
+        i += 1;
+    }
+    Some(out)
 }
 
 // Whether the program can go without working out a value

@@ -229,11 +229,11 @@ static METHOD: Sig = Sig { name: "method", params: &[("self", '/', false), ("arg
 
 // A function that sees its arguments as they come, and that classes of the program take as a method.
 pub(crate) fn plain_function(name: &str, code: Rc<dyn Fn(&[V], &[Kw]) -> R<V>>) -> V {
-    function(&METHOD, Vec::new(), vec![(n::__name__, V::Str(Str::new(name)))], Rc::new(move |args: &[V]| {
+    function(&METHOD, Vec::new(), vec![(n::__name__, V::Str(Str::new(name)))], Rc::new(move |args: &[&V]| {
         let mut all = vec![args[0].clone()];
-        all.extend(collect(&args[1])?);
+        all.extend(collect(args[1])?);
         let mut kw = Vec::new();
-        if let V::Dict(d) = &args[2] {
+        if let V::Dict(d) = args[2] {
             for (name, v) in d.pairs() {
                 if let V::Str(name) = name {
                     kw.push((name, v));
@@ -811,7 +811,7 @@ fn as_ratio(d: &Dec) -> R<V> {
         return Err(raise(k::OVERFLOW_ERROR, "cannot convert Infinity to integer ratio"));
     }
     if d.exp >= 0 || d.is_zero() {
-        return Ok(tuple(vec![dec_to_int(d, R_DOWN)?, V::Int(1)]));
+        return Ok(pair(dec_to_int(d, R_DOWN)?, V::Int(1)));
     }
     // The denominator only has the prime factors 2 and 5.
     let (coef, zeros) = d.coef.strip(-d.exp);
@@ -829,7 +829,7 @@ fn as_ratio(d: &Dec) -> R<V> {
     }
     let bottom = Coef::Small(5).power(fives as u64).to_big().shl(twos as usize);
     let top = top.to_big();
-    Ok(tuple(vec![(if d.neg { top.neg() } else { top }).into_v(), bottom.into_v()]))
+    Ok(pair((if d.neg { top.neg() } else { top }).into_v(), bottom.into_v()))
 }
 
 fn divide_both(ctx: &Ctx, a: &Dec, b: &Dec) -> R<V> {
@@ -838,7 +838,7 @@ fn divide_both(ctx: &Ctx, a: &Dec, b: &Dec) -> R<V> {
     if st != 0 {
         ctx.note(st)?;
     }
-    Ok(tuple(vec![give(q), give(r)]))
+    Ok(pair(give(q), give(r)))
 }
 
 fn both(c: &Call, swapped: bool) -> R<V> {
@@ -1018,9 +1018,9 @@ impl Object for Dec {
     fn set(&self, _name: u32, _v: &V) -> R<bool> {
         Ok(false)
     }
-    fn call(&self, name: u32, all: &[V], kw: &[Kw]) -> R<Option<V>> {
+    fn call(&self, name: u32, all: &[&V], kw: &[Kw]) -> R<Option<V>> {
         match method_at(&state().decimal_names, name) {
-            Some(i) => Ok(Some(call_decimal(METHODS[i].1, &Call { name: METHODS[i].0, all, kw })?)),
+            Some(i) => Ok(Some(with_values(all, |all| call_decimal(METHODS[i].1, &Call { name: METHODS[i].0, all, kw }))?)),
             None => Ok(None),
         }
     }
@@ -1574,11 +1574,11 @@ impl Object for Ctx {
     fn set(&self, _name: u32, _v: &V) -> R<bool> {
         Ok(false)
     }
-    fn call(&self, name: u32, all: &[V], kw: &[Kw]) -> R<Option<V>> {
+    fn call(&self, name: u32, all: &[&V], kw: &[Kw]) -> R<Option<V>> {
         match method_at(&state().context_names, name) {
             Some(i) => {
                 let (name, what) = if i < SHARED { METHODS[i] } else { CONTEXT_METHODS[i - SHARED] };
-                Ok(Some(call_context(what, &Call { name, all, kw })?))
+                Ok(Some(with_values(all, |all| call_context(what, &Call { name, all, kw }))?))
             }
             None => Ok(None),
         }
@@ -1731,7 +1731,7 @@ fn reduce_context(c: &Ctx) -> R<V> {
     }
     parts.push(list_of(c.0.flags.get()));
     parts.push(list_of(c.0.traps.get()));
-    Ok(tuple(vec![V::Class(state().context.clone()), tuple(parts)]))
+    Ok(pair(V::Class(state().context.clone()), tuple(parts)))
 }
 
 // The names of signals, in the order of their bits
@@ -1777,10 +1777,10 @@ impl Object for Signals {
     fn set(&self, _name: u32, _v: &V) -> R<bool> {
         Ok(false)
     }
-    fn call(&self, name: u32, all: &[V], kw: &[Kw]) -> R<Option<V>> {
+    fn call(&self, name: u32, all: &[&V], kw: &[Kw]) -> R<Option<V>> {
         let name = name_text(name);
         match SIGNAL_METHODS.iter().find(|x| name.is(x.0)) {
-            Some((name, what)) => Ok(Some(call_own(*what, &Call { name, all, kw })?)),
+            Some((name, what)) => Ok(Some(with_values(all, |all| call_own(*what, &Call { name, all, kw }))?)),
             None => Ok(None),
         }
     }

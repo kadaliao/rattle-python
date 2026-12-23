@@ -100,7 +100,7 @@ pub fn net_look_up(host: &Str, port: i64) -> R<V> {
     let mut out = Vec::new();
     match (host.as_str(), port).to_socket_addrs() {
         Ok(found) => for address in found {
-            out.push(tuple(vec![V::Bool(address.is_ipv6()), V::Str(Str::new(&address.ip().to_string()))]));
+            out.push(pair(V::Bool(address.is_ipv6()), V::Str(Str::new(&address.ip().to_string()))));
         },
         Err(_) => {}
     }
@@ -172,7 +172,7 @@ pub fn net_accept(number: i64, seconds: f64) -> R<V> {
         None => await_connection(listener, seconds)?,
     };
     match found {
-        Some((stream, address)) => Ok(tuple(vec![V::Int(keep(Socket::Stream(stream))), address_value(&address)])),
+        Some((stream, address)) => Ok(pair(V::Int(keep(Socket::Stream(stream))), address_value(&address))),
         None => Err(raise(k::TIMEOUT_ERROR, "timed out")),
     }
 }

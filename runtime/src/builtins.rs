@@ -877,7 +877,7 @@ pub fn builtin(name: &str) -> R<V> {
             if name.ends_with("ExceptionGroup") {
                 // lib/_groups.py has these two.
                 for module in ["builtins", "_groups"] {
-                    if let Some(c) = all_classes().find(&tuple(vec![V::Str(Str::new(module)), V::Str(key.clone())]))? {
+                    if let Some(c) = all_classes().find(&pair(V::Str(Str::new(module)), V::Str(key.clone())))? {
                         return Ok(c);
                     }
                 }

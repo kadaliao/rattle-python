@@ -5,7 +5,7 @@ Python, implemented in [Rattle](https://github.com/anthropics/rattle), Anthropic
 - **It runs real Python**: classes, exceptions, generators, `async`, closures, decorators, `match`, metaclasses, big integers, `exec` and `eval`, and about 200 modules of the standard library.
 - **It passes 88% of CPython's own tests** for the language and for the modules that we have: 23,228 of the 26,388 that CPython 3.13 passes. [Below](#what-the-proof-says) is what that counts.
 - **It runs well-known packages unchanged**: Flask serves web pages, requests talks HTTP, and Jinja2, rich, Pygments, PyYAML, BeautifulSoup, click and 30 more print the same as in CPython, though not faster.
-- **It runs 35 programs of [pyperformance](https://github.com/python/pyperformance)**, Python's own benchmark suite, without changing a line. On average they're 3.8 to 4.2 times as fast as in CPython 3.10. Code whose types the compiler can work out gains the most: up to 34 times.
+- **It runs 35 programs of [pyperformance](https://github.com/python/pyperformance)**, Python's own benchmark suite, without changing a line. On average they're 4.0 to 4.4 times as fast as in CPython 3.10. Code whose types the compiler can work out gains the most: up to 37 times.
 - **The proof covers everything in the executable**, down to the memory allocator. No proof is written by hand. The compiler itself is proved too.
 
 [中文说明](README.zh-CN.md)
@@ -37,7 +37,7 @@ This is an independent project, not made or endorsed by Anthropic.
 
 ## Speed
 
-We timed v0.3.0 on two cloud machines: one with 2 cores of an Intel Haswell processor, and one with 2 cores of an AMD EPYC 7K62. Both run Linux with CPython 3.10.12.
+We timed the programs on two cloud machines: one with 2 cores of an Intel Haswell processor, and one with 2 cores of an AMD EPYC 7K62. Both run Linux with CPython 3.10.12. The times of pyperformance are those of this version, and the others those of v0.3.0.
 
 ### pyperformance
 
@@ -45,52 +45,52 @@ These are the unmodified programs, compiled with the proof. A time is that of on
 
 | Benchmark | Intel: compiled | Intel: CPython | AMD: compiled | AMD: CPython |
 |---|---|---|---|---|
-| `richards_super` | 3.88 (**34×** faster) | 131 | 3.30 (**33×** faster) | 108 |
-| `richards` | 3.66 (**30×** faster) | 109 | 3.09 (**29×** faster) | 89.7 |
-| `float` | 7.97 (**21×** faster) | 167 | 4.16 (**28×** faster) | 118 |
-| `chaos` | 6.05 (**27×** faster) | 162 | 4.92 (**26×** faster) | 128 |
-| `go` | 20.8 (**17×** faster) | 344 | 15.0 (**18×** faster) | 266 |
-| `raytrace` | 39.8 (**17×** faster) | 690 | 36.8 (**15×** faster) | 550 |
-| `nbody` | 15.5 (**13×** faster) | 202 | 11.2 (**13×** faster) | 145 |
-| `hexiom` | 1.41 (**9.6×** faster) | 13.6 | 1.000 (**11×** faster) | 10.5 |
-| `deepcopy_memo` | 0.0070 (**11×** faster) | 0.077 | 0.0061 (**9.4×** faster) | 0.057 |
-| `coroutines` | 6.34 (**7.5×** faster) | 47.6 | 4.52 (**7.9×** faster) | 35.7 |
-| `json_dumps` | 3.17 (**5.9×** faster) | 18.8 | 2.65 (**5.5×** faster) | 14.7 |
-| `scimark_fft` | 97.7 (**5.9×** faster) | 579 | 84.7 (**5.5×** faster) | 467 |
-| `scimark_monte_carlo` | 21.4 (**7.4×** faster) | 158 | 23.0 (**5.5×** faster) | 126 |
-| `deepcopy` | 0.094 (**6.8×** faster) | 0.646 | 0.088 (**5.5×** faster) | 0.483 |
-| `fannkuch` | 153 (**4.7×** faster) | 717 | 105 (**5.3×** faster) | 557 |
-| `regex_effbot` | 0.914 (**4.7×** faster) | 4.27 | 0.719 (**4.9×** faster) | 3.53 |
-| `nqueens` | 28.1 (**5.2×** faster) | 147 | 22.5 (**4.9×** faster) | 109 |
-| `generators` | 17.2 (**4.7×** faster) | 80.0 | 12.1 (**4.8×** faster) | 58.2 |
-| `comprehensions` | 0.0076 (**5.3×** faster) | 0.040 | 0.0065 (**4.7×** faster) | 0.031 |
-| `spectral_norm` | 49.1 (**4.6×** faster) | 225 | 42.6 (**4.5×** faster) | 192 |
-| `deltablue` | 2.31 (**4.8×** faster) | 11.2 | 2.06 (**4.4×** faster) | 9.13 |
-| `scimark_lu` | 45.7 (**5.1×** faster) | 234 | 48.4 (**3.9×** faster) | 187 |
-| `scimark_sor` | 67.3 (**4.3×** faster) | 289 | 65.0 (**3.7×** faster) | 242 |
-| `typing_runtime_protocols` | 0.160 (**4.6×** faster) | 0.740 | 0.160 (**3.6×** faster) | 0.577 |
-| `scimark_sparse_mat_mult` | 2.09 (**3.6×** faster) | 7.59 | 1.64 (**3.3×** faster) | 5.40 |
-| `json_loads` | 0.012 (**3.0×** faster) | 0.037 | 0.0094 (**3.1×** faster) | 0.030 |
-| `crypto_pyaes` | 56.1 (**2.9×** faster) | 165 | 44.2 (**3.1×** faster) | 135 |
-| `btree` | 1184 (**4.1×** faster) | 4813 | 1061 (**3.0×** faster) | 3221 |
-| `deepcopy_reduce` | 0.0015 (**3.7×** faster) | 0.0056 | 0.0016 (**2.7×** faster) | 0.0043 |
-| `async_generators` | 247 (**2.5×** faster) | 617 | 198 (**2.4×** faster) | 477 |
-| `mdp` | 2354 (**2.0×** faster) | 4807 | 1826 (**2.2×** faster) | 3991 |
-| `meteor_contest` | 73.7 (**2.3×** faster) | 167 | 56.9 (**2.1×** faster) | 121 |
-| `bpe_tokeniser` | 3826 (**2.1×** faster) | 8197 | 3069 (**2.0×** faster) | 6228 |
+| `richards_super` | 3.60 (**37×** faster) | 132 | 3.15 (**34×** faster) | 108 |
+| `richards` | 3.35 (**32×** faster) | 109 | 2.83 (**32×** faster) | 90.0 |
+| `chaos` | 5.56 (**28×** faster) | 157 | 4.24 (**31×** faster) | 130 |
+| `float` | 7.97 (**21×** faster) | 165 | 4.15 (**29×** faster) | 119 |
+| `go` | 19.8 (**17×** faster) | 343 | 14.2 (**18×** faster) | 261 |
+| `raytrace` | 40.6 (**17×** faster) | 702 | 37.3 (**15×** faster) | 544 |
+| `nbody` | 15.3 (**13×** faster) | 200 | 11.4 (**13×** faster) | 148 |
+| `hexiom` | 1.34 (**10×** faster) | 13.6 | 0.987 (**11×** faster) | 10.6 |
+| `deepcopy_memo` | 0.0068 (**11×** faster) | 0.076 | 0.0057 (**10×** faster) | 0.057 |
+| `coroutines` | 6.27 (**7.6×** faster) | 48.0 | 4.54 (**7.9×** faster) | 35.6 |
+| `typing_runtime_protocols` | 0.086 (**8.7×** faster) | 0.752 | 0.095 (**6.1×** faster) | 0.583 |
+| `deltablue` | 1.78 (**6.4×** faster) | 11.4 | 1.58 (**5.8×** faster) | 9.14 |
+| `scimark_monte_carlo` | 22.0 (**7.5×** faster) | 165 | 21.9 (**5.6×** faster) | 123 |
+| `json_dumps` | 3.10 (**6.1×** faster) | 18.8 | 2.66 (**5.5×** faster) | 14.6 |
+| `comprehensions` | 0.0068 (**5.6×** faster) | 0.038 | 0.0058 (**5.3×** faster) | 0.030 |
+| `deepcopy` | 0.099 (**6.8×** faster) | 0.667 | 0.094 (**5.2×** faster) | 0.489 |
+| `fannkuch` | 155 (**4.6×** faster) | 713 | 108 (**5.2×** faster) | 556 |
+| `scimark_fft` | 101 (**5.8×** faster) | 587 | 90.1 (**5.2×** faster) | 464 |
+| `regex_effbot` | 0.918 (**4.6×** faster) | 4.20 | 0.685 (**5.1×** faster) | 3.53 |
+| `spectral_norm` | 46.3 (**4.9×** faster) | 227 | 37.6 (**4.8×** faster) | 182 |
+| `generators` | 17.6 (**4.5×** faster) | 79.3 | 12.5 (**4.7×** faster) | 58.5 |
+| `nqueens` | 28.6 (**5.4×** faster) | 154 | 26.4 (**4.5×** faster) | 119 |
+| `scimark_sor` | 57.4 (**5.1×** faster) | 291 | 55.5 (**4.2×** faster) | 234 |
+| `btree` | 1129 (**4.2×** faster) | 4741 | 1024 (**3.6×** faster) | 3701 |
+| `scimark_lu` | 52.3 (**4.6×** faster) | 240 | 51.6 (**3.6×** faster) | 187 |
+| `mdp` | 1584 (**3.0×** faster) | 4806 | 1274 (**3.1×** faster) | 3998 |
+| `scimark_sparse_mat_mult` | 2.18 (**3.6×** faster) | 7.84 | 1.75 (**3.1×** faster) | 5.50 |
+| `json_loads` | 0.013 (**2.9×** faster) | 0.037 | 0.0096 (**3.1×** faster) | 0.030 |
+| `deepcopy_reduce` | 0.0013 (**4.2×** faster) | 0.0054 | 0.0014 (**3.1×** faster) | 0.0043 |
+| `crypto_pyaes` | 58.2 (**3.0×** faster) | 172 | 49.0 (**2.8×** faster) | 135 |
+| `async_generators` | 228 (**2.7×** faster) | 620 | 173 (**2.8×** faster) | 478 |
+| `meteor_contest` | 73.9 (**2.3×** faster) | 168 | 55.5 (**2.2×** faster) | 124 |
+| `bpe_tokeniser` | 3483 (**2.3×** faster) | 8103 | 2893 (**2.1×** faster) | 6080 |
 | `logging_silent` | 0.0001 (**3.0×** faster) | 0.0003 | 0.0001 (**2.0×** faster) | 0.0002 |
-| `decimal_pi` | 215 (**1.9×** faster) | 417 | 173 (**1.8×** faster) | 317 |
-| `pyflate` | 514 (**2.0×** faster) | 1041 | 451 (**1.7×** faster) | 781 |
-| `tomli_loads` | 2114 (**2.1×** faster) | 4373 | 2029 (**1.6×** faster) | 3283 |
-| `logging_simple` | 0.0098 (**1.4×** faster) | 0.013 | 0.0076 (**1.2×** faster) | 0.0091 |
-| `logging_format` | 0.011 (**1.3×** faster) | 0.015 | 0.0087 (**1.1×** faster) | 0.010 |
-| `pprint_safe_repr` | 1064 (**1.4×** faster) | 1477 | 1089 (**1.1×** faster) | 1149 |
-| `pprint_pformat` | 2193 (**1.4×** faster) | 3085 | 2267 (same) | 2363 |
-| `pidigits` | 331 (0.8×, slower) | 262 | 207 (same) | 206 |
-| `telco` | 8.98 (**1.1×** faster) | 9.95 | 8.90 (same) | 8.70 |
-| `genshi_text` | 60.2 (0.7×, slower) | 43.5 | 53.2 (0.6×, slower) | 33.4 |
-| `genshi_xml` | 169 (0.6×, slower) | 97.1 | 147 (0.5×, slower) | 73.1 |
-| **Geometric mean** | **4.2×** faster | | **3.8×** faster | |
+| `pyflate` | 522 (**1.9×** faster) | 1009 | 459 (**1.7×** faster) | 779 |
+| `tomli_loads` | 2083 (**2.1×** faster) | 4360 | 1985 (**1.7×** faster) | 3320 |
+| `decimal_pi` | 222 (**2.2×** faster) | 488 | 195 (**1.6×** faster) | 317 |
+| `pprint_safe_repr` | 840 (**1.8×** faster) | 1490 | 871 (**1.3×** faster) | 1135 |
+| `logging_format` | 0.011 (**1.5×** faster) | 0.016 | 0.0082 (**1.3×** faster) | 0.011 |
+| `logging_simple` | 0.0092 (**1.5×** faster) | 0.013 | 0.0073 (**1.3×** faster) | 0.0093 |
+| `pprint_pformat` | 1773 (**1.7×** faster) | 3024 | 1859 (**1.2×** faster) | 2323 |
+| `pidigits` | 332 (0.8×, slower) | 263 | 213 (same) | 209 |
+| `telco` | 9.28 (**1.1×** faster) | 10.00 | 9.35 (0.9×, slower) | 8.74 |
+| `genshi_text` | 55.1 (0.8×, slower) | 43.2 | 51.5 (0.6×, slower) | 32.3 |
+| `genshi_xml` | 167 (0.6×, slower) | 93.8 | 126 (0.6×, slower) | 72.2 |
+| **Geometric mean** | **4.4×** faster | | **4.0×** faster | |
 
 The table leaves out the programs of pyperformance that need big packages, such as Django and SQLAlchemy, or modules that we don't have. One more that we tried, `sqlglot_v2`, stops with an error in CPython 3.13 itself.
 
@@ -130,7 +130,7 @@ The programs in [`bench/small/`](bench/small) are all loops, numbers and lists, 
 ### What to expect
 
 - **Newer versions of CPython are faster.** CPython 3.11 was 25% faster than 3.10 on pyperformance, by its own release notes, and later versions gained more. So against a current CPython the gains are smaller than in the tables.
-- **Some programs are slower.** Genshi's templates run at 0.5 to 0.7 times the speed of CPython, and `pidigits` and `telco`, which are all long integers and decimals, at 0.8 to 1.1 times its speed.
+- **Some programs are slower.** Genshi's templates run at 0.6 to 0.8 times the speed of CPython, and `pidigits` and `telco`, which are all long integers and decimals, at 0.8 to 1.1 times its speed.
 - **Packages gain little yet.** Only qrcode, which is mostly bits and lists, is faster. Their code is written for values of any type, so the compiler can work out few types, and the runtime then does what CPython does in C, but more slowly.
 - **Types decide.** The compiler works out a type for each variable and attribute from how the program uses it. Where it can, an object is a struct and a number is a machine number. Where it can't, the value is looked at while the program runs, as in CPython, and little is gained. `--why` says what keeps the types from being known.
 - **What CPython has in C gains little**: long numbers, text, dicts, regular expressions and sorting.
@@ -169,7 +169,7 @@ The whole executable is verified, Rattle's standard library included, under the 
 That's all the proof says. It doesn't say that the compiler translates Python correctly. Tests check that:
 
 - CPython's own tests: we run 289 files of its test suite, about the language and the modules in `lib/`, with [`tests/cpython/run.py`](tests/cpython/run.py). Of the 26,388 tests that CPython 3.13 passes there, we pass 23,228, which is 88%, and 88 files pass whole. Files about CPython's C API, bytecode, garbage collector, import system, processes, threads and sockets, and those of `asyncio`, are [left out](tests/cpython/names.txt), and so are single tests that need a subprocess, a network or a lot of memory. We compiled them with rustc, which is quicker, and ran them on Linux. CPython's own result is from macOS, so the few tests that only exist there count as failures of ours. Of the 3,160 that we don't pass, 581 are ones that we skip or that can't start. Whole areas are missing too: a dozen East Asian encodings, `dbm`'s other formats, the source of a function at run time, and threads that take turns. The rest are spread over many files, and are often about details, such as the words of an error message.
-- 272 test programs of our own print the same as CPython, or stop with the right message where they can't.
+- 273 test programs of our own print the same as CPython, or stop with the right message where they can't.
 - The 35 programs of pyperformance give the same results as CPython.
 - [`tests/fuzz.py`](tests/fuzz.py) makes up random programs, with expressions, loops, classes, exceptions and values of mixed types. Of the last 600, 599 printed the same as CPython. In the other one, an exception had another one as its `__context__`, where CPython has `None`.
 
@@ -203,7 +203,7 @@ scripts/compile.sh /path/to/rattle/rattle out PROGRAM.py
 
 `prove.sh` checks Rattle's logic, proves the standard library, the runtime and the compiler, and leaves the verified compiler in `out/python`. That took about 11 minutes in an arm64 Linux machine with 9 cores of an M1 Max, under Rosetta. `compile.sh` reuses the proofs of the standard library and the runtime.
 
-We used a compiler that we bootstrapped in that machine, although Rattle doesn't support doing that. Its SHA-256 is `23e6913c2e428dbf0972dba09fabd78a4fa6da16f51076cfa222488fc8d781de`, and that of the executable of this version is `5cb9b439065d06961bfdfa81c9a0937392caf09c257e3165211f9945705964a2`. We haven't built the compiler on another machine, so we don't know if yours will give the same bytes.
+We used a compiler that we bootstrapped in that machine, although Rattle doesn't support doing that. Its SHA-256 is `23e6913c2e428dbf0972dba09fabd78a4fa6da16f51076cfa222488fc8d781de`, and that of the executable of this version is `2dc6fdc074b364c3d81e7e744be3f2f2214149aa16d29f300c7d3e62638835e2`. We haven't built the compiler on another machine, so we don't know if yours will give the same bytes.
 
 `BUILD.bazel` is meant for `bazel run //examples/python -- --lib LIB PROGRAM.py` in a Rattle checkout, but we haven't tried it.
 

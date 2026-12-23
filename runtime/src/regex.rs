@@ -1225,7 +1225,7 @@ pub fn regex_pieces(which: i64, text: &V, most: i64) -> R<V> {
         units.len()
     });
     around.push(cutter.cut(last, size));
-    Ok(tuple(vec![V::List(List::of(found)), V::List(List::of(around))]))
+    Ok(pair(V::List(List::of(found)), V::List(List::of(around))))
 }
 
 fn template(pattern: &Pattern, source: &V) -> R<Rc<Template>> {
@@ -1289,10 +1289,10 @@ pub fn regex_sub(which: i64, new: &V, text: &V, most: i64) -> R<V> {
         units.len()
     });
     if count == 0 && !matches!(text, V::ByteArray(_)) {
-        return Ok(tuple(vec![text.clone(), V::Int(0)]));
+        return Ok(pair(text.clone(), V::Int(0)));
     }
     out.extend_from_slice(cutter.part(last, size));
-    Ok(tuple(vec![cutter.finish(out), V::Int(count)]))
+    Ok(pair(cutter.finish(out), V::Int(count)))
 }
 
 impl Found {
@@ -1411,9 +1411,9 @@ impl Object for Found {
     fn set(&self, _name: u32, _v: &V) -> R<bool> {
         Ok(false)
     }
-    fn call(&self, name: u32, all: &[V], _kw: &[Kw]) -> R<Option<V>> {
+    fn call(&self, name: u32, all: &[&V], _kw: &[Kw]) -> R<Option<V>> {
         let arg = match all.first() {
-            Some(arg) => arg,
+            Some(arg) => *arg,
             None => return Ok(None),
         };
         Ok(Some(match name {
@@ -1423,7 +1423,7 @@ impl Object for Found {
             ASK_END => self.places(arg)?.1,
             ASK_SPAN => {
                 let (from, to) = self.places(arg)?;
-                tuple(vec![from, to])
+                pair(from, to)
             }
             ASK_EXPAND => self.expand(arg)?,
             ASK_PART => self.part(arg)?,
@@ -1440,7 +1440,7 @@ impl Object for Found {
 #[inline]
 fn ask(found: &V, what: u32, arg: &V) -> R<V> {
     if let V::Obj(o) = found {
-        if let Some(out) = o.call(what, &[arg.clone()], &[])? {
+        if let Some(out) = o.call(what, &[arg], &[])? {
             return Ok(out);
         }
     }

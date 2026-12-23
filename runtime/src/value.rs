@@ -19,7 +19,7 @@ pub enum V {
     Complex(Rc<(f64, f64)>),
     Bytes(Rc<Vec<u8>>),
     ByteArray(Rc<RefCell<Vec<u8>>>),
-    Tuple(Rc<[V]>),
+    Tuple(Packed<V>),
     List(List<V>),
     Dict(Dict<V, V>),
     Set(Set<V>),
@@ -187,7 +187,7 @@ pub trait Object: 'static {
     // Whether the class has such a field
     fn set(&self, name: u32, v: &V) -> R<bool>;
     // `all` starts with the object itself.
-    fn call(&self, name: u32, all: &[V], kw: &[Kw]) -> R<Option<V>>;
+    fn call(&self, name: u32, all: &[&V], kw: &[Kw]) -> R<Option<V>>;
     // Leaves the object where Typed::cast finds it.
     fn give(&self);
     // The names of its fields, for dir() and the like
@@ -241,6 +241,11 @@ pub fn address<T>(p: &T) -> usize {
 
 pub trait Value: Clone + 'static {
     fn to_v(&self) -> V;
+    // The same for a value that nothing else needs, whose parts need no copies then
+    #[inline]
+    fn into_v(self) -> V {
+        self.to_v()
+    }
     fn from_v(v: &V) -> R<Self>;
     fn repr(&self, out: &mut String) -> R<()>;
     fn show(&self, out: &mut String) -> R<()> {
@@ -339,6 +344,10 @@ impl Value for V {
         self.clone()
     }
     #[inline]
+    fn into_v(self) -> V {
+        self
+    }
+    #[inline]
     fn from_v(v: &V) -> R<V> {
         Ok(v.clone())
     }
@@ -366,7 +375,7 @@ impl Value for V {
     #[inline]
     fn runs(&self) -> bool {
         match self {
-            V::Inst(i) => !i.class().is_plainly_equal(),
+            V::Inst(i) => !i.is_plainly_equal(),
             V::Obj(_) | V::Class(_) => true,
             V::Tuple(items) => items.iter().any(|x| x.runs()),
             V::Frozen(items) => items.items().iter().any(|x| x.runs()),
@@ -382,7 +391,9 @@ impl Value for V {
             (V::Int(x), V::Int(y)) => Some(*x == *y),
             (V::Str(x), V::Str(y)) => Some(x.same(y)),
             (V::None, V::None) => Some(true),
-            (V::Tuple(x), V::Tuple(y)) => if Rc::ptr_eq(x, y) { Some(true) } else { equal_items_at_once(x, y) },
+            (V::Float(x), V::Float(y)) => Some(*x == *y),
+            (V::Inst(x), V::Inst(y)) => x.equal_at_once(y),
+            (V::Tuple(x), V::Tuple(y)) => if x.same(y) { Some(true) } else if x.differs(y) { Some(false) } else { equal_items_at_once(x, y) },
             _ => if self.runs() || other.runs() { None } else { eq(self, other).ok() },
         }
     }
@@ -617,6 +628,13 @@ impl<T: Value> Value for Option<T> {
             None => V::None,
         }
     }
+    #[inline]
+    fn into_v(self) -> V {
+        match self {
+            Some(v) => v.into_v(),
+            None => V::None,
+        }
+    }
     fn from_v(v: &V) -> R<Option<T>> {
         match v {
             V::None => Ok(None),
@@ -689,6 +707,10 @@ impl<T: Typed> Value for Rc<T> {
     fn to_v(&self) -> V {
         V::Obj(self.clone())
     }
+    #[inline]
+    fn into_v(self) -> V {
+        V::Obj(self)
+    }
     fn from_v(v: &V) -> R<Rc<T>> {
         if let V::Obj(o) = v {
             if let Some(found) = T::cast(o) {
@@ -747,7 +769,11 @@ macro_rules! tuple {
     ($count:expr, $($name:ident $i:tt),*) => {
         impl<$($name: Value),*> Value for ($($name,)*) {
             fn to_v(&self) -> V {
-                V::Tuple(vec![$(self.$i.to_v()),*].into())
+                V::Tuple(Packed::from([$(self.$i.to_v()),*]))
+            }
+            #[inline]
+            fn into_v(self) -> V {
+                V::Tuple(Packed::from([$(self.$i.into_v()),*]))
             }
             fn from_v(v: &V) -> R<($($name,)*)> {
                 match v {
@@ -821,8 +847,49 @@ tuple!(6, A 0, B 1, C 2, D 3, E 4, F 5);
 tuple!(7, A 0, B 1, C 2, D 3, E 4, F 5, G 6);
 tuple!(8, A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7);
 
+macro_rules! packed {
+    ($($count:expr),*) => {
+        $(
+            impl<T> From<[T; $count]> for Packed<T> {
+                #[inline]
+                fn from(items: [T; $count]) -> Packed<T> {
+                    Packed::of(Vec::from(items))
+                }
+            }
+        )*
+    };
+}
+
+packed!(4, 5, 6, 7, 8);
+
+impl<T> From<[T; 1]> for Packed<T> {
+    #[inline]
+    fn from(items: [T; 1]) -> Packed<T> {
+        Packed::one(items)
+    }
+}
+
+impl<T> From<[T; 2]> for Packed<T> {
+    #[inline]
+    fn from(items: [T; 2]) -> Packed<T> {
+        Packed::two(items)
+    }
+}
+
+impl<T> From<[T; 3]> for Packed<T> {
+    #[inline]
+    fn from(items: [T; 3]) -> Packed<T> {
+        Packed::three(items)
+    }
+}
+
+#[inline]
+pub fn pair(a: V, b: V) -> V {
+    V::Tuple(Packed::two([a, b]))
+}
+
 pub fn tuple(items: Vec<V>) -> V {
-    if items.is_empty() { empty_tuple() } else { V::Tuple(items.into()) }
+    if items.is_empty() { empty_tuple() } else { V::Tuple(Packed::of(items)) }
 }
 
 thread_local! {
@@ -834,7 +901,7 @@ pub fn empty_tuple() -> V {
     EMPTY.with(|e| match e.get() {
         Some(v) => v.clone(),
         None => {
-            let v: &'static V = Box::leak(Box::new(V::Tuple(Vec::new().into())));
+            let v: &'static V = Box::leak(Box::new(V::Tuple(Packed::of(Vec::new()))));
             e.set(Some(v));
             v.clone()
         }

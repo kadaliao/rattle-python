@@ -278,7 +278,7 @@ pub fn frozen(items: Vec<V>) -> R<V> {
 pub fn call_key(f: &V, x: &V) -> R<V> {
     match f {
         V::None => Ok(x.clone()),
-        _ => call(f, &[x.clone()], &[]),
+        _ => call(f, std::slice::from_ref(x), &[]),
     }
 }
 
