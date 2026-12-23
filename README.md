@@ -205,7 +205,7 @@ scripts/compile.sh /path/to/rattle/rattle out PROGRAM.py
 
 If `prove.sh` stops, run it again and it goes on from there. If the sources, Rattle or the settings changed since, it refuses to reuse the old results.
 
-We used a compiler that we bootstrapped in that machine, although Rattle doesn't support doing that. Its SHA-256 is `23e6913c2e428dbf0972dba09fabd78a4fa6da16f51076cfa222488fc8d781de`, and that of the executable of this version is `2dc6fdc074b364c3d81e7e744be3f2f2214149aa16d29f300c7d3e62638835e2`. We haven't built the compiler on another machine, so we don't know if yours will give the same bytes.
+We used a compiler that we bootstrapped in that machine, although Rattle doesn't support doing that. Its SHA-256 is `23e6913c2e428dbf0972dba09fabd78a4fa6da16f51076cfa222488fc8d781de`, and that of the executable of this version is `0e5b200651929250b163da15e400a0b0e914297c27b3e8252255e1dd47e67f54`. We haven't built the compiler on another machine, so we don't know if yours will give the same bytes.
 
 `BUILD.bazel` is meant for `bazel run //examples/python -- --lib LIB PROGRAM.py` in a Rattle checkout, but we haven't tried it.
 
@@ -276,9 +276,9 @@ Rattle refuses to build it, and points at the line:
 
 ```text
 error: no rule proves this statement: this makes or follows a raw pointer
-   --> examples/python-bug/src/main.rs:129:27
+   --> examples/python-bug/src/main.rs:133:27
     |
-129 |     let after = unsafe { *src.as_bytes().as_ptr().add(src.len()) };
+133 |     let after = unsafe { *src.as_bytes().as_ptr().add(src.len()) };
     |                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
     prove it by hand: give `run-read-add {𝓁} : run-read-add-given {𝓁, _}` in proofs/Invariants.antt
 ```

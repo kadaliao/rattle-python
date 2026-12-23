@@ -205,7 +205,7 @@ scripts/compile.sh /path/to/rattle/rattle out PROGRAM.py
 
 `prove.sh` 中途停了，再运行一次就会从那里接着做。如果这期间源码、Rattle 或设置变了，它会拒绝复用旧结果。
 
-我们用的 Rattle 编译器是在那台虚拟机里自举出来的，Rattle 官方并不支持这么做。它的 SHA-256 是 `23e6913c2e428dbf0972dba09fabd78a4fa6da16f51076cfa222488fc8d781de`，这个版本的可执行文件的 SHA-256 是 `2dc6fdc074b364c3d81e7e744be3f2f2214149aa16d29f300c7d3e62638835e2`。我们没在别的机器上构建过 Rattle 编译器，所以不知道你构建出来的是否逐字节相同。
+我们用的 Rattle 编译器是在那台虚拟机里自举出来的，Rattle 官方并不支持这么做。它的 SHA-256 是 `23e6913c2e428dbf0972dba09fabd78a4fa6da16f51076cfa222488fc8d781de`，这个版本的可执行文件的 SHA-256 是 `0e5b200651929250b163da15e400a0b0e914297c27b3e8252255e1dd47e67f54`。我们没在别的机器上构建过 Rattle 编译器，所以不知道你构建出来的是否逐字节相同。
 
 `BUILD.bazel` 是给 Rattle 代码里的 `bazel run //examples/python -- --lib LIB PROGRAM.py` 用的，但我们没试过。
 
@@ -276,9 +276,9 @@ Rattle 拒绝构建它，并指出是哪一行：
 
 ```text
 error: no rule proves this statement: this makes or follows a raw pointer
-   --> examples/python-bug/src/main.rs:129:27
+   --> examples/python-bug/src/main.rs:133:27
     |
-129 |     let after = unsafe { *src.as_bytes().as_ptr().add(src.len()) };
+133 |     let after = unsafe { *src.as_bytes().as_ptr().add(src.len()) };
     |                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
     prove it by hand: give `run-read-add {𝓁} : run-read-add-given {𝓁, _}` in proofs/Invariants.antt
 ```
