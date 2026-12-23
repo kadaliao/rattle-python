@@ -1,8 +1,9 @@
 # rattle-python
 
-Python, implemented in [Rattle](https://github.com/anthropics/rattle), Anthropic's Rust-like language with machine-checked proofs. CPython is Python in C, PyPy is Python in RPython, and RustPython is Python in Rust. This is Python in Rattle: it compiles a Python program into a Linux executable that comes with a proof that it's memory safe.
+Python, implemented in [Rattle](https://github.com/anthropics/rattle), Anthropic's Rust-like language with machine-checked proofs. CPython is Python in C, PyPy is Python in RPython, and RustPython is Python in Rust. This is Python in Rattle: it compiles a Python program into a Linux executable, and Rattle proves, as it compiles it, that the executable is memory safe.
 
 - **It runs real Python**: classes, exceptions, generators, `async`, closures, decorators, `match`, metaclasses, big integers, `exec` and `eval`, and about 200 modules of the standard library.
+- **It passes 88% of CPython's own tests** for the language and for the modules that we have: 23,228 of the 26,388 that CPython 3.13 passes. [Below](#what-the-proof-says) is what that counts.
 - **It runs well-known packages unchanged**: Flask serves web pages, requests talks HTTP, and Jinja2, rich, Pygments, PyYAML, BeautifulSoup, click and 30 more print the same as in CPython, though not faster.
 - **It runs 35 programs of [pyperformance](https://github.com/python/pyperformance)**, Python's own benchmark suite, without changing a line. On average they're 3.8 to 4.2 times as fast as in CPython 3.10. Code whose types the compiler can work out gains the most: up to 34 times.
 - **The proof covers everything in the executable**, down to the memory allocator. No proof is written by hand. The compiler itself is proved too.
@@ -36,7 +37,7 @@ This is an independent project, not made or endorsed by Anthropic.
 
 ## Speed
 
-We timed on two cloud machines: one with 2 cores of an Intel Haswell processor, and one with 2 cores of an AMD EPYC 7K62. Both run Linux with CPython 3.10.12.
+We timed v0.3.0 on two cloud machines: one with 2 cores of an Intel Haswell processor, and one with 2 cores of an AMD EPYC 7K62. Both run Linux with CPython 3.10.12.
 
 ### pyperformance
 
@@ -133,7 +134,7 @@ The programs in [`bench/small/`](bench/small) are all loops, numbers and lists, 
 - **Packages gain little yet.** Only qrcode, which is mostly bits and lists, is faster. Their code is written for values of any type, so the compiler can work out few types, and the runtime then does what CPython does in C, but more slowly.
 - **Types decide.** The compiler works out a type for each variable and attribute from how the program uses it. Where it can, an object is a struct and a number is a machine number. Where it can't, the value is looked at while the program runs, as in CPython, and little is gained. `--why` says what keeps the types from being known.
 - **What CPython has in C gains little**: long numbers, text, dicts, regular expressions and sorting.
-- **Compiling is slow.** The proof takes from half a minute for a small program to several minutes for one that uses a lot of the standard library. So it pays off for a program that runs long or often.
+- **Compiling is slow.** The proof takes half a minute for a small program, 2 minutes for one that uses `logging`, and up to 20 minutes for one as big as Jinja2, on an M1 Max. So it pays off for a program that runs long or often.
 
 ## What it supports
 
@@ -149,7 +150,7 @@ The programs in [`bench/small/`](bench/small) are all loops, numbers and lists, 
 - `sum()` adds floats like CPython 3.12 and later, which rounds better than 3.10. The last digit of functions such as `math.erf` can differ.
 - In `x.f(y)`, `y` is worked out before `f` is looked up, which only shows if both fail.
 
-**The standard library** has `argparse`, `asyncio`, `collections`, `contextlib`, `csv`, `dataclasses`, `datetime`, `decimal`, `enum`, `fractions`, `functools`, `heapq`, `inspect`, `io`, `itertools`, `json`, `logging`, `math`, `os`, `pathlib`, `pickle`, `random`, `re`, `statistics`, `string`, `struct`, `sys`, `tempfile`, `textwrap`, `threading`, `time`, `tomllib`, `typing`, `unittest`, `urllib.parse`, `uuid`, `weakref` and more. [`lib/`](lib) has them all. `socket`, `http.server`, `http.client` and `urllib.request` work over TCP. Some modules have only their common parts: `asyncio` has no network, for example, and `zlib` only decompresses. There is no `ssl`, `sqlite3` or `ctypes`, and `subprocess` and `multiprocessing` can't start processes.
+**The standard library** has `argparse`, `asyncio`, `collections`, `contextlib`, `csv`, `dataclasses`, `datetime`, `decimal`, `enum`, `fractions`, `functools`, `heapq`, `inspect`, `io`, `itertools`, `json`, `logging`, `math`, `os`, `pathlib`, `pickle`, `random`, `re`, `statistics`, `string`, `struct`, `sys`, `tempfile`, `textwrap`, `threading`, `time`, `tomllib`, `typing`, `unittest`, `urllib.parse`, `uuid`, `weakref` and more. [`lib/`](lib) has them all. `socket`, `http.server`, `http.client` and `urllib.request` work over TCP. Some modules have only their common parts: `asyncio` has no network, for example, and `locale` only knows the "C" locale. There is no `ssl`, `sqlite3`, `bz2` or `ctypes`, and `subprocess` and `multiprocessing` can't start processes.
 
 **Packages** that are all Python work if they stay within that. `--path` names the folder where they are. These print the same as in CPython 3.13 in our tests, unchanged:
 
@@ -167,7 +168,8 @@ The whole executable is verified, Rattle's standard library included, under the 
 
 That's all the proof says. It doesn't say that the compiler translates Python correctly. Tests check that:
 
-- 188 test programs print the same as CPython, or stop with the right message where they can't.
+- CPython's own tests: we run 289 files of its test suite, about the language and the modules in `lib/`, with [`tests/cpython/run.py`](tests/cpython/run.py). Of the 26,388 tests that CPython 3.13 passes there, we pass 23,228, which is 88%, and 88 files pass whole. Files about CPython's C API, bytecode, garbage collector, import system, processes, threads and sockets, and those of `asyncio`, are [left out](tests/cpython/names.txt), and so are single tests that need a subprocess, a network or a lot of memory. We compiled them with rustc, which is quicker, and ran them on Linux. CPython's own result is from macOS, so the few tests that only exist there count as failures of ours. Of the 3,160 that we don't pass, 581 are ones that we skip or that can't start. Whole areas are missing too: a dozen East Asian encodings, `dbm`'s other formats, the source of a function at run time, and threads that take turns. The rest are spread over many files, and are often about details, such as the words of an error message.
+- 272 test programs of our own print the same as CPython, or stop with the right message where they can't.
 - The 35 programs of pyperformance give the same results as CPython.
 - [`tests/fuzz.py`](tests/fuzz.py) makes up random programs, with expressions, loops, classes, exceptions and values of mixed types. Of the last 600, 599 printed the same as CPython. In the other one, an exception had another one as its `__context__`, where CPython has `None`.
 
@@ -201,7 +203,7 @@ scripts/compile.sh /path/to/rattle/rattle out PROGRAM.py
 
 `prove.sh` checks Rattle's logic, proves the standard library, the runtime and the compiler, and leaves the verified compiler in `out/python`. That took about 11 minutes in an arm64 Linux machine with 9 cores of an M1 Max, under Rosetta. `compile.sh` reuses the proofs of the standard library and the runtime.
 
-We used a compiler that we bootstrapped in that machine, although Rattle doesn't support doing that. Its SHA-256 is `23e6913c2e428dbf0972dba09fabd78a4fa6da16f51076cfa222488fc8d781de`, and that of the executable of this version is `3b73424c9630d93342c5ed8f8e31eeb59dac1d3ec80dc12544f48fd4689ef680`. We haven't built the compiler on another machine, so we don't know if yours will give the same bytes.
+We used a compiler that we bootstrapped in that machine, although Rattle doesn't support doing that. Its SHA-256 is `23e6913c2e428dbf0972dba09fabd78a4fa6da16f51076cfa222488fc8d781de`, and that of the executable of this version is `5cb9b439065d06961bfdfa81c9a0937392caf09c257e3165211f9945705964a2`. We haven't built the compiler on another machine, so we don't know if yours will give the same bytes.
 
 `BUILD.bazel` is meant for `bazel run //examples/python -- --lib LIB PROGRAM.py` in a Rattle checkout, but we haven't tried it.
 
@@ -210,6 +212,7 @@ To run the tests, which need rustc and CPython 3.15 as `python3`:
 ```sh
 tests/run.sh ./rattle-python
 tests/fuzz.py ./rattle-python 50    # 50 random programs
+tests/cpython/run.py ./rattle-python json.test_dump textwrap    # CPython's tests, which need CPython 3.13 as python3.13
 ```
 
 [`bench/pyperformance.sh`](bench/pyperformance.sh) and [`bench/small.sh`](bench/small.sh) repeat the measurements above.
@@ -247,14 +250,15 @@ A class whose attributes can be worked out becomes a struct. One that the progra
 | `src/scope.rs`, `src/modules.rs` | Names, imports, and which classes can be structs |
 | `src/types.rs`, `src/compiler.rs` | The types, and the loop that works them out |
 | `src/expr.rs`, `src/calls.rs`, `src/classes.rs`, `src/stmt.rs`, `src/typed.rs` | Write the program as Rattle code |
+| `src/check.rs`, `src/private.rs`, `src/written.rs` | Errors of syntax that need the whole text, private names, and annotations as text |
 | `src/split.rs` | Splits a big program into crates that are proved one at a time, with `--parts` |
 | `runtime/` | What compiled programs call |
 | `script/` | The interpreter for `exec`, `eval` and `compile`, which only programs that use them get |
 | `lib/` | The standard library, in Python. `lib/cpython/` comes from CPython 3.13 |
-| `tests/` | Test programs, and random ones |
+| `tests/` | Test programs, random ones, and what runs CPython's own tests |
 | `bench/` | The benchmarks |
 | `demo/` | The bug that Rattle catches |
-| `scripts/` | `prove.sh` proves this project, `compile.sh` compiles a program with its proof, and `quick.sh` compiles one with rustc |
+| `scripts/` | `prove.sh` proves this project, `compile.sh` compiles a program and proves it, and `quick.sh` compiles one with rustc |
 
 ## Watch Rattle catch a bug
 

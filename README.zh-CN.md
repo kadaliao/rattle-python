@@ -1,8 +1,9 @@
 # rattle-python
 
-用 [Rattle](https://github.com/anthropics/rattle) 实现的 Python。Rattle 是 Anthropic 推出的类 Rust 语言，程序要经过机器检查的证明才能编译。CPython 是用 C 实现的 Python，PyPy 用的是 RPython，RustPython 用的是 Rust，这个项目用的是 Rattle。它把 Python 程序编译成 Linux 可执行文件，每个文件都附带一份内存安全的证明。
+用 [Rattle](https://github.com/anthropics/rattle) 实现的 Python。Rattle 是 Anthropic 推出的类 Rust 语言，程序要经过机器检查的证明才能编译。CPython 是用 C 实现的 Python，PyPy 用的是 RPython，RustPython 用的是 Rust，这个项目用的是 Rattle。它把 Python 程序编译成 Linux 可执行文件，编译时由 Rattle 证明这个文件是内存安全的。
 
 - **能跑真正的 Python**：类、异常、生成器、`async`、闭包、装饰器、`match`、元类、大整数、`exec` 和 `eval`，以及标准库里大约 200 个模块。
+- **能通过 CPython 自己的测试的 88%**：在语言和我们已有的模块范围内，CPython 3.13 能过 26,388 个，我们过了 23,228 个。[下文](#证明说明了什么)写明了怎么算的。
 - **能直接跑知名的第三方包**：Flask 能提供网页，requests 能收发 HTTP，Jinja2、rich、Pygments、PyYAML、BeautifulSoup、click 等 38 个包的输出和 CPython 相同，只是没有变快。
 - **能跑 Python 官方基准测试集 [pyperformance](https://github.com/python/pyperformance) 里的 35 个程序**，一行都不用改。平均速度是 CPython 3.10 的 3.8 到 4.2 倍。编译器能推断出类型的代码提升最大，最多快 34 倍。
 - **证明覆盖可执行文件里的一切**，一直到内存分配器。没有一行证明是手写的，编译器自身也证明过。
@@ -36,7 +37,7 @@ real	0m0.090s
 
 ## 速度
 
-测速用了两台云主机：一台有 2 个 Intel Haswell 处理器核，另一台有 2 个 AMD EPYC 7K62 的核，都是 Linux，CPython 都是 3.10.12。
+v0.3.0 的测速用了两台云主机：一台有 2 个 Intel Haswell 处理器核，另一台有 2 个 AMD EPYC 7K62 的核，都是 Linux，CPython 都是 3.10.12。
 
 ### pyperformance
 
@@ -133,7 +134,7 @@ real	0m0.090s
 - **第三方包目前基本没有提速。**只有 qrcode 更快，它主要是位运算和列表。包里的代码是为任意类型的值写的，编译器推断不出多少类型，运行时库再去做 CPython 用 C 做的事，反而更慢。
 - **类型决定速度。**编译器根据用法给每个变量和属性推断一个类型。推断得出来，对象就是结构体，数字就是机器数；推断不出来，就像 CPython 一样在运行时查看值的类型，提升就很小。`--why` 会说明是什么让类型推断不出来。
 - **CPython 本来用 C 写的部分提升很小**：长整数、文本、字典、正则表达式和排序。
-- **编译很慢。**证明从小程序的半分钟，到用了大量标准库的程序的好几分钟不等。所以它适合运行时间长，或者要反复运行的程序。
+- **编译很慢。**在 M1 Max 上，小程序的证明要半分钟，用到 `logging` 的要 2 分钟，Jinja2 这么大的最多要 20 分钟。所以它适合运行时间长，或者要反复运行的程序。
 
 ## 支持什么
 
@@ -149,7 +150,7 @@ real	0m0.090s
 - `sum()` 加浮点数的方式和 CPython 3.12 及以后相同，比 3.10 舍入得更准。`math.erf` 之类函数的最后一位可能不同。
 - 在 `x.f(y)` 里，先算 `y` 再查找 `f`，只有两者都出错时才看得出区别。
 
-**标准库**有 `argparse`、`asyncio`、`collections`、`contextlib`、`csv`、`dataclasses`、`datetime`、`decimal`、`enum`、`fractions`、`functools`、`heapq`、`inspect`、`io`、`itertools`、`json`、`logging`、`math`、`os`、`pathlib`、`pickle`、`random`、`re`、`statistics`、`string`、`struct`、`sys`、`tempfile`、`textwrap`、`threading`、`time`、`tomllib`、`typing`、`unittest`、`urllib.parse`、`uuid`、`weakref` 等，全部在 [`lib/`](lib) 里。`socket`、`http.server`、`http.client` 和 `urllib.request` 能走 TCP。有些模块只有常用的部分，比如 `asyncio` 没有网络功能，`zlib` 只能解压。没有 `ssl`、`sqlite3` 和 `ctypes`，`subprocess` 和 `multiprocessing` 不能启动进程。
+**标准库**有 `argparse`、`asyncio`、`collections`、`contextlib`、`csv`、`dataclasses`、`datetime`、`decimal`、`enum`、`fractions`、`functools`、`heapq`、`inspect`、`io`、`itertools`、`json`、`logging`、`math`、`os`、`pathlib`、`pickle`、`random`、`re`、`statistics`、`string`、`struct`、`sys`、`tempfile`、`textwrap`、`threading`、`time`、`tomllib`、`typing`、`unittest`、`urllib.parse`、`uuid`、`weakref` 等，全部在 [`lib/`](lib) 里。`socket`、`http.server`、`http.client` 和 `urllib.request` 能走 TCP。有些模块只有常用的部分，比如 `asyncio` 没有网络功能，`locale` 只有 “C” 这一种区域设置。没有 `ssl`、`sqlite3`、`bz2` 和 `ctypes`，`subprocess` 和 `multiprocessing` 不能启动进程。
 
 **第三方包**只要是纯 Python、没超出上面的范围，就能用。`--path` 指定包所在的文件夹。在我们的测试里，下面这些包原样使用，输出和 CPython 3.13 相同：
 
@@ -167,7 +168,8 @@ attrs, beautifulsoup4, cachetools, click, decorator, Flask, h11, hpack, idna, Ji
 
 证明只说明这一点，它不说明编译器的翻译是对的。这一点靠测试检查：
 
-- 188 个测试程序的输出和 CPython 相同，或者在做不到的地方以正确的报错停下。
+- CPython 自己的测试：我们用 [`tests/cpython/run.py`](tests/cpython/run.py) 跑它测试集里的 289 个文件，都是关于语言本身和 `lib/` 里已有模块的。CPython 3.13 在这些文件里能过 26,388 个测试，我们过了 23,228 个，占 88%，其中 88 个文件全部通过。关于 CPython 的 C 接口、字节码、垃圾回收、导入系统、进程、线程和套接字的文件，以及 `asyncio` 的文件，[没有纳入](tests/cpython/names.txt)；需要子进程、网络或大量内存的单个测试也不算。这些测试是用更快的 rustc 编译、在 Linux 上跑的；CPython 自己的成绩是在 macOS 上跑出来的，所以少数只在那里存在的测试算我们没过。没过的 3,160 个里，有 581 个是被我们跳过或没能开始的。也有整块缺失的功能：十来种东亚编码、`dbm` 的其他格式、运行时取函数的源码，以及线程交替运行。其余的分散在很多文件里，常常是细节，比如报错的措辞。
+- 我们自己写的 272 个测试程序的输出和 CPython 相同，或者在做不到的地方以正确的报错停下。
 - pyperformance 的 35 个程序，结果和 CPython 相同。
 - [`tests/fuzz.py`](tests/fuzz.py) 随机生成程序，里面有表达式、循环、类、异常和混合类型的值。最近的 600 个里，有 599 个输出和 CPython 相同。不同的那一个里，有个异常的 `__context__` 是另一个异常，而 CPython 里是 `None`。
 
@@ -201,7 +203,7 @@ scripts/compile.sh /path/to/rattle/rattle out PROGRAM.py
 
 `prove.sh` 检查 Rattle 的逻辑，证明标准库、运行时库和编译器，把验证过的编译器放在 `out/python`。在一台 M1 Max 上、分了 9 个核的 arm64 Linux 虚拟机里经 Rosetta 运行，大约用了 11 分钟。`compile.sh` 会复用标准库和运行时库的证明。
 
-我们用的 Rattle 编译器是在那台虚拟机里自举出来的，Rattle 官方并不支持这么做。它的 SHA-256 是 `23e6913c2e428dbf0972dba09fabd78a4fa6da16f51076cfa222488fc8d781de`，这个版本的可执行文件的 SHA-256 是 `3b73424c9630d93342c5ed8f8e31eeb59dac1d3ec80dc12544f48fd4689ef680`。我们没在别的机器上构建过 Rattle 编译器，所以不知道你构建出来的是否逐字节相同。
+我们用的 Rattle 编译器是在那台虚拟机里自举出来的，Rattle 官方并不支持这么做。它的 SHA-256 是 `23e6913c2e428dbf0972dba09fabd78a4fa6da16f51076cfa222488fc8d781de`，这个版本的可执行文件的 SHA-256 是 `5cb9b439065d06961bfdfa81c9a0937392caf09c257e3165211f9945705964a2`。我们没在别的机器上构建过 Rattle 编译器，所以不知道你构建出来的是否逐字节相同。
 
 `BUILD.bazel` 是给 Rattle 代码里的 `bazel run //examples/python -- --lib LIB PROGRAM.py` 用的，但我们没试过。
 
@@ -210,6 +212,7 @@ scripts/compile.sh /path/to/rattle/rattle out PROGRAM.py
 ```sh
 tests/run.sh ./rattle-python
 tests/fuzz.py ./rattle-python 50    # 50 个随机程序
+tests/cpython/run.py ./rattle-python json.test_dump textwrap    # CPython 的测试，需要作为 python3.13 的 CPython 3.13
 ```
 
 [`bench/pyperformance.sh`](bench/pyperformance.sh) 和 [`bench/small.sh`](bench/small.sh) 可以重复上面的测速。
@@ -247,14 +250,15 @@ fn f_fib_1(n_2: i64) -> R<i64> {
 | `src/scope.rs`、`src/modules.rs` | 名字、导入，以及哪些类能做成结构体 |
 | `src/types.rs`、`src/compiler.rs` | 类型，以及推断类型的循环 |
 | `src/expr.rs`、`src/calls.rs`、`src/classes.rs`、`src/stmt.rs`、`src/typed.rs` | 把程序写成 Rattle 代码 |
+| `src/check.rs`、`src/private.rs`、`src/written.rs` | 要看完整段程序才能发现的语法错误、私有名字，以及写成文字的注解 |
 | `src/split.rs` | 用 `--parts` 把大程序拆成几个 crate，逐个证明 |
 | `runtime/` | 编译后的程序调用的运行时库 |
 | `script/` | 运行 `exec`、`eval` 和 `compile` 的解释器，只有用到它们的程序才会带上 |
 | `lib/` | 用 Python 写的标准库，`lib/cpython/` 来自 CPython 3.13 |
-| `tests/` | 测试程序，以及随机生成的程序 |
+| `tests/` | 测试程序、随机生成的程序，以及运行 CPython 自己的测试的脚本 |
 | `bench/` | 基准程序 |
 | `demo/` | 演示 Rattle 抓出的 bug |
-| `scripts/` | `prove.sh` 证明本项目，`compile.sh` 编译一个程序并附带证明，`quick.sh` 用 rustc 编译 |
+| `scripts/` | `prove.sh` 证明本项目，`compile.sh` 编译一个程序并证明它，`quick.sh` 用 rustc 编译 |
 
 ## 看 Rattle 抓 bug
 
