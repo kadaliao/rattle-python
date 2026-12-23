@@ -291,6 +291,9 @@ impl Deque {
                 V::Int(n)
             }
             n::index => {
+                if args.is_empty() {
+                    return Err(type_error("index expected at least 1 argument, got 0"));
+                }
                 let from = match args.get(1) {
                     Some(v) => to_index(v)?,
                     None => 0,
@@ -310,6 +313,9 @@ impl Deque {
                 }
             }
             n::insert => {
+                if args.len() < 2 {
+                    return Err(type_error(&format!("insert expected 2 arguments, got {}", args.len())));
+                }
                 let n = me.len();
                 if let Some(most) = me.most {
                     if n as usize >= most {
@@ -331,7 +337,11 @@ impl Deque {
                     me.delete(i as i64)?;
                     V::None
                 }
-                None => return Err(value_error("deque.remove(x): x not in deque")),
+                None => {
+                    let mut text = String::new();
+                    first()?.repr(&mut text)?;
+                    return Err(value_error(&format!("{} is not in deque", text)));
+                }
             },
             n::reverse => {
                 let mut items = me.list();
@@ -352,6 +362,7 @@ impl Deque {
     }
 }
 
+#[derive(Clone)]
 pub struct DequeSteps {
     of: Rc<Deque>,
     at: usize,
@@ -374,5 +385,11 @@ impl Steps for DequeSteps {
         let i = if self.back { self.left } else { self.at };
         self.at += 1;
         Ok(self.of.items.borrow().get(i).cloned())
+    }
+    fn rest(&self) -> R<Option<Vec<V>>> {
+        rest_of(self.clone())
+    }
+    fn left(&self) -> R<Option<i64>> {
+        Ok(Some(if self.of.version.get() == self.version { self.left as i64 } else { 0 }))
     }
 }

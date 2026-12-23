@@ -317,9 +317,26 @@ pub mod n {
     pub const seekable: u32 = 312;
     pub const readinto: u32 = 313;
     pub const detach: u32 = 314;
+    pub const __getnewargs__: u32 = 315;
+    pub const __getnewargs_ex__: u32 = 316;
+    pub const __classcell__: u32 = 317;
+    pub const __base__: u32 = 318;
+    pub const __buffer__: u32 = 319;
+    pub const nbytes: u32 = 320;
+    pub const resize: u32 = 321;
+    pub const indices: u32 = 322;
+    pub const peek: u32 = 323;
+    pub const read1: u32 = 324;
+    pub const readall: u32 = 325;
+    pub const readinto1: u32 = 326;
+    pub const getbuffer: u32 = 327;
+    pub const reconfigure: u32 = 328;
+    pub const __parameters__: u32 = 329;
+    pub const __mro_entries__: u32 = 330;
+    pub const obj: u32 = 331;
 }
 
-pub const NAME_COUNT: usize = 315;
+pub const NAME_COUNT: usize = 332;
 
 pub const NAME_TEXTS: [&str; NAME_COUNT] = [
     "capitalize", "casefold", "center", "count", "encode", "endswith", "expandtabs", "find", "format", "format_map",
@@ -358,5 +375,7 @@ pub const NAME_TEXTS: [&str; NAME_COUNT] = [
     "__firstlineno__", "__next_in_mro__", "asend", "athrow", "aclose", "object", "reason", "end", "co_name",
     "co_qualname", "co_varnames", "co_argcount", "co_posonlyargcount", "co_kwonlyargcount", "co_flags", "co_filename",
     "co_firstlineno", "co_consts", "co_names", "co_freevars", "co_nlocals", "__callback__", "tobytes", "tolist",
-    "release", "toreadonly", "cast", "readable", "writable", "seekable", "readinto", "detach",
+    "release", "toreadonly", "cast", "readable", "writable", "seekable", "readinto", "detach", "__getnewargs__",
+    "__getnewargs_ex__", "__classcell__", "__base__", "__buffer__", "nbytes", "resize", "indices", "peek", "read1",
+    "readall", "readinto1", "getbuffer", "reconfigure", "__parameters__", "__mro_entries__", "obj",
 ];

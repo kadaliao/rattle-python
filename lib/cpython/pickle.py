@@ -332,16 +332,21 @@ def _getattribute(obj, name):
 
 _functions = {}
 
-def _find(module, name):
+def _find(module, name, dotted=True):
     found = _functions.get((module, name))
     if found is None:
         found = find_class(module, name)
+    if found is None and dotted and '.' in name:
+        first, rest = name.split('.', 1)
+        found = find_class(module, first)
+        if found is not None:
+            return _getattribute(found, rest)[0]
     if found is None:
         raise AttributeError(f"Can't get attribute {name!r} on module {module!r}")
     return found
 
 def _is_plain(cls):
-    if cls.__module__ in ('builtins', 'collections'):
+    if cls.__module__ in ('builtins', 'collections') or issubclass(cls, (BaseException, set, frozenset, bytearray)):
         return False
     for c in cls.__mro__:
         if '__reduce_ex__' in c.__dict__ or '__reduce__' in c.__dict__:
@@ -353,6 +358,8 @@ def whichmodule(obj, name):
     module_name = getattr(obj, '__module__', None)
     if module_name is not None:
         return module_name
+    if obj is ... or obj is NotImplemented:
+        return 'builtins'
     # Protect the iteration by using a list copy of sys.modules against dynamic
     # modules that trigger imports of other modules upon calls to getattr.
     for module_name, module in sys.modules.copy().items():
@@ -1192,6 +1199,10 @@ class _Pickler:
 
 # Unpickling machinery
 
+def _check_class(cls, op):
+    if not isinstance(cls, type):
+        raise UnpicklingError(f'{op} class argument must be a type, not {type(cls).__name__}')
+
 class _Unpickler:
 
     def __init__(self, file, *, fix_imports=True,
@@ -1569,6 +1580,7 @@ class _Unpickler:
     def load_newobj(self):
         args = self.stack.pop()
         cls = self.stack.pop()
+        _check_class(cls, 'NEWOBJ')
         obj = cls.__new__(cls, *args)
         self.append(obj)
     dispatch[NEWOBJ[0]] = load_newobj
@@ -1577,6 +1589,7 @@ class _Unpickler:
         kwargs = self.stack.pop()
         args = self.stack.pop()
         cls = self.stack.pop()
+        _check_class(cls, 'NEWOBJ_EX')
         obj = cls.__new__(cls, *args, **kwargs)
         self.append(obj)
     dispatch[NEWOBJ_EX[0]] = load_newobj_ex
@@ -1584,6 +1597,8 @@ class _Unpickler:
     def load_global(self):
         module = self.readline()[:-1].decode("utf-8")
         name = self.readline()[:-1].decode("utf-8")
+        if not module or not name:
+            raise UnpicklingError('pickle data was truncated')
         klass = self.find_class(module, name)
         self.append(klass)
     dispatch[GLOBAL[0]] = load_global
@@ -1593,6 +1608,8 @@ class _Unpickler:
         module = self.stack.pop()
         if type(name) is not str or type(module) is not str:
             raise UnpicklingError("STACK_GLOBAL requires str")
+        if not module:
+            raise ValueError('Empty module name')
         self.append(self.find_class(module, name))
     dispatch[STACK_GLOBAL[0]] = load_stack_global
 
@@ -1637,7 +1654,7 @@ class _Unpickler:
         if self.proto >= 4:
             return _find(module, name)
         else:
-            return _find(module, name)
+            return _find(module, name, False)
 
     def load_reduce(self):
         stack = self.stack
@@ -1828,22 +1845,8 @@ def _loads(s, /, *, fix_imports=True, encoding="ASCII", errors="strict",
     return _Unpickler(file, fix_imports=fix_imports, buffers=buffers,
                       encoding=encoding, errors=errors).load()
 
-# Use the faster _pickle if possible
-try:
-    from _pickle import (
-        PickleError,
-        PicklingError,
-        UnpicklingError,
-        Pickler,
-        Unpickler,
-        dump,
-        dumps,
-        load,
-        loads
-    )
-except ImportError:
-    Pickler, Unpickler = _Pickler, _Unpickler
-    dump, dumps, load, loads = _dump, _dumps, _load, _loads
+Pickler, Unpickler = _Pickler, _Unpickler
+dump, dumps, load, loads = _dump, _dumps, _load, _loads
 
 # Doctest
 def _test():

@@ -6,8 +6,20 @@ use std::fs;
 thread_local! {
     // The file with the names of characters, which only a \N{..} needs
     static CHARACTERS: Cell<Option<&'static String>> = const { Cell::new(None) };
+    // Where the last error is in the source, if that is known
+    static PLACE: Cell<Option<usize>> = const { Cell::new(None) };
 }
 
+pub fn set_place(at: Option<usize>) {
+    PLACE.with(|p| p.set(at));
+}
+
+#[allow(dead_code)]
+pub fn place() -> Option<usize> {
+    PLACE.with(|p| p.get())
+}
+
+#[allow(dead_code)]
 pub fn set_characters(file: String) {
     CHARACTERS.with(|c| c.set(Some(Box::leak(Box::new(file)))));
 }
@@ -52,6 +64,8 @@ pub enum FTok {
 pub struct Token {
     pub tok: Tok,
     pub line: usize,
+    // The character that it starts at
+    pub at: usize,
 }
 
 const OPS: [&str; 48] = [
@@ -65,7 +79,7 @@ fn is_ident_start(c: char) -> bool {
 }
 
 fn is_ident_char(c: char) -> bool {
-    c == '_' || c.is_alphanumeric()
+    crate::marks::in_name(c)
 }
 
 fn is_str_prefix(s: &str) -> bool {
@@ -78,6 +92,10 @@ struct Lexer {
     chars: Vec<char>,
     pos: usize,
     line: usize,
+    // The line that a string starts on
+    start: usize,
+    // Where comments are in the braces of f-strings
+    comments: Vec<(usize, usize)>,
 }
 
 impl Lexer {
@@ -90,6 +108,7 @@ impl Lexer {
     }
 
     fn err<T>(&self, msg: &str) -> L<T> {
+        set_place(Some(self.pos));
         Err(format!("line {}: {}", self.line, msg))
     }
 
@@ -199,7 +218,15 @@ impl Lexer {
         Ok(())
     }
 
+    fn unterminated<T>(&self, what: &str, triple: bool) -> L<T> {
+        // The last line may end in nothing.
+        let last = if self.done() && self.chars.last() == Some(&'\n') { self.line - 1 } else { self.line };
+        set_place(Some(if triple { self.chars.len() } else { 0 }));
+        Err(format!("line {}: unterminated {}{} (detected at line {})", self.start, if triple { "triple-quoted " } else { "" }, what, last))
+    }
+
     fn string(&mut self, raw: bool, bytes: bool) -> L<String> {
+        self.start = self.line;
         let (q, triple) = self.quote();
         let mut out = String::new();
         loop {
@@ -207,7 +234,7 @@ impl Lexer {
                 return Ok(out);
             }
             if self.done() || (self.at(0) == '\n' && !triple) {
-                return self.err("unterminated string literal");
+                return self.unterminated("string literal", triple);
             }
             let c = self.next();
             if c == '\\' && raw {
@@ -222,6 +249,7 @@ impl Lexer {
     }
 
     fn fstring(&mut self, raw: bool) -> L<Vec<FTok>> {
+        self.start = self.line;
         let (q, triple) = self.quote();
         let out = self.fparts(raw, q, triple, false)?;
         Ok(out)
@@ -239,7 +267,7 @@ impl Lexer {
                 break;
             }
             if self.done() || (self.at(0) == '\n' && !triple) {
-                return self.err("unterminated f-string literal");
+                return self.unterminated("f-string literal", triple);
             }
             let c = self.next();
             if c == '{' && self.at(0) == '{' && !format {
@@ -254,7 +282,7 @@ impl Lexer {
                 let line = self.line;
                 let from = self.pos;
                 let end = self.fexpr()?;
-                let mut source: String = self.chars[from..end].iter().collect();
+                let mut source: String = (from..end).filter(|i| !self.comments.iter().any(|(a, b)| a <= i && i < b)).map(|i| self.chars[i]).collect();
                 // `{x = }` stands for its own text and the value.
                 let trimmed = source.trim_end().to_string();
                 let mut debug = false;
@@ -324,6 +352,14 @@ impl Lexer {
             } else if (c == ')' || c == ']' || c == '}') && depth > 0 {
                 depth -= 1;
             }
+            if c == '#' {
+                let from = self.pos;
+                while !self.done() && self.at(0) != '\n' {
+                    self.pos += 1;
+                }
+                self.comments.push((from, self.pos));
+                continue;
+            }
             if c == '"' || c == '\'' {
                 self.string(false, true)?;
                 continue;
@@ -347,38 +383,74 @@ impl Lexer {
         }
     }
 
-    fn digits(&mut self, out: &mut String) {
-        while self.at(0).is_ascii_digit() || (self.at(0) == '_' && self.at(1).is_ascii_digit()) {
-            let c = self.next();
-            if c != '_' {
-                out.push(c);
+    // Digits, with `_` between them. `kind` is what an error calls the number.
+    fn digits(&mut self, out: &mut String, radix: u32, kind: &str) -> L<()> {
+        loop {
+            while self.at(0).is_digit(radix) {
+                out.push(self.next());
+            }
+            if self.at(0) != '_' {
+                break;
+            }
+            self.pos += 1;
+            if !self.at(0).is_digit(radix) {
+                return self.bad_digit(radix, kind);
             }
         }
+        if radix < 10 && self.at(0).is_ascii_digit() {
+            return self.bad_digit(radix, kind);
+        }
+        Ok(())
+    }
+
+    fn bad_digit<T>(&self, radix: u32, kind: &str) -> L<T> {
+        if radix < 10 && self.at(0).is_ascii_digit() {
+            return self.err(&format!("invalid digit '{}' in {} literal", self.at(0), kind));
+        }
+        self.err(&format!("invalid {} literal", kind))
+    }
+
+    // A name can't follow a number, but a word such as `if` may.
+    fn number_end(&self, kind: &str) -> L<()> {
+        let mut word = String::new();
+        while is_ident_char(self.at(word.chars().count())) {
+            word.push(self.at(word.chars().count()));
+        }
+        if word.is_empty() || ["and", "else", "for", "if", "in", "is", "not", "or"].iter().any(|w| word.starts_with(w)) {
+            return Ok(());
+        }
+        if !word.is_ascii() && !is_ident_start(self.at(0)) {
+            return Ok(());
+        }
+        self.err(&format!("invalid {} literal", kind))
     }
 
     fn number(&mut self) -> L<Tok> {
-        let radix = match (self.at(0), self.at(1)) {
-            ('0', 'x' | 'X') => 16,
-            ('0', 'b' | 'B') => 2,
-            ('0', 'o' | 'O') => 8,
-            _ => 10,
+        let (radix, kind) = match (self.at(0), self.at(1)) {
+            ('0', 'x' | 'X') => (16, "hexadecimal"),
+            ('0', 'b' | 'B') => (2, "binary"),
+            ('0', 'o' | 'O') => (8, "octal"),
+            _ => (10, "decimal"),
         };
         let mut s = String::new();
         if radix != 10 {
             self.pos += 2;
-            while self.at(0).is_digit(radix) || self.at(0) == '_' {
-                let c = self.next();
-                if c != '_' {
-                    s.push(c);
-                }
+            if self.at(0) == '_' {
+                self.pos += 1;
             }
-            return match i64::from_str_radix(&s, radix) {
-                Ok(v) => Ok(Tok::Int(v)),
-                Err(_) => if s.is_empty() { self.err("invalid number") } else { Ok(Tok::Big(s, radix)) },
-            };
+            if !self.at(0).is_digit(radix) {
+                return self.bad_digit(radix, kind);
+            }
+            self.digits(&mut s, radix, kind)?;
+            self.number_end(kind)?;
+            return Ok(match i64::from_str_radix(&s, radix) {
+                Ok(v) => Tok::Int(v),
+                Err(_) => Tok::Big(s, radix),
+            });
         }
         let mut is_float = false;
-        self.digits(&mut s);
+        self.digits(&mut s, 10, kind)?;
+        let is_octal = s.len() > 1 && s.starts_with('0') && s.trim_start_matches('0') != "";
         if self.at(0) == '.' {
             is_float = true;
             self.pos += 1;
@@ -386,7 +458,9 @@ impl Lexer {
                 s.push('0');
             }
             s.push('.');
-            self.digits(&mut s);
+            if self.at(0).is_ascii_digit() {
+                self.digits(&mut s, 10, kind)?;
+            }
             if s.ends_with(".") {
                 s.push('0');
             }
@@ -400,21 +474,28 @@ impl Lexer {
                 if signed {
                     s.push(self.next());
                 }
-                self.digits(&mut s);
+                self.digits(&mut s, 10, kind)?;
+            } else if signed {
+                return self.err("invalid decimal literal");
             }
         }
         if self.at(0) == 'j' || self.at(0) == 'J' {
             self.pos += 1;
+            self.number_end("imaginary")?;
             return match s.parse::<f64>() {
                 Ok(v) => Ok(Tok::Imag(v)),
-                Err(_) => self.err("invalid number"),
+                Err(_) => self.err("invalid imaginary literal"),
             };
         }
+        self.number_end(kind)?;
         if is_float {
             return match s.parse::<f64>() {
                 Ok(v) => Ok(Tok::Float(v)),
-                Err(_) => self.err("invalid number"),
+                Err(_) => self.err("invalid decimal literal"),
             };
+        }
+        if is_octal {
+            return self.err("leading zeros in decimal integer literals are not permitted; use an 0o prefix for octal integers");
         }
         match s.parse::<i64>() {
             Ok(v) => Ok(Tok::Int(v)),
@@ -425,12 +506,14 @@ impl Lexer {
 
 // The code of an f-string's expression, which stands in brackets, may go on over many lines.
 pub fn tokenize(src: &str, from_line: usize, in_brackets: bool) -> L<Vec<Token>> {
-    let mut lx = Lexer { chars: src.chars().collect(), pos: 0, line: from_line };
+    let mut lx = Lexer { chars: src.chars().collect(), pos: 0, line: from_line, start: from_line, comments: Vec::new() };
     if lx.at(0) == '\u{feff}' {
         lx.pos = 1;
     }
     let mut out: Vec<Token> = Vec::new();
     let mut indents: Vec<usize> = vec![0];
+    // The brackets that are open, and their lines
+    let mut open: Vec<(&'static str, usize, usize)> = Vec::new();
     let mut depth = if in_brackets { 1 } else { 0 };
     let mut at_start = true;
     while !lx.done() {
@@ -465,14 +548,14 @@ pub fn tokenize(src: &str, from_line: usize, in_brackets: bool) -> L<Vec<Token>>
                 }
                 continue;
             }
-            let line = lx.line;
+            let (line, at) = (lx.line, lx.pos);
             if col > indents[indents.len() - 1] {
                 indents.push(col);
-                out.push(Token { tok: Tok::Indent, line });
+                out.push(Token { tok: Tok::Indent, line, at });
             } else {
                 while indents[indents.len() - 1] > col {
                     indents.pop();
-                    out.push(Token { tok: Tok::Dedent, line });
+                    out.push(Token { tok: Tok::Dedent, line, at });
                 }
                 if indents[indents.len() - 1] != col {
                     return lx.err("unindent does not match any outer indentation level");
@@ -481,13 +564,13 @@ pub fn tokenize(src: &str, from_line: usize, in_brackets: bool) -> L<Vec<Token>>
             at_start = false;
         }
         let c = lx.at(0);
-        let line = lx.line;
+        let (line, at) = (lx.line, lx.pos);
         if c == ' ' || c == '\t' || c == '\r' || c == '\u{c}' {
             lx.pos += 1;
         } else if c == '\n' {
             lx.next();
             if depth == 0 {
-                out.push(Token { tok: Tok::Newline, line });
+                out.push(Token { tok: Tok::Newline, line, at });
                 at_start = true;
             }
         } else if c == '#' {
@@ -498,34 +581,33 @@ pub fn tokenize(src: &str, from_line: usize, in_brackets: bool) -> L<Vec<Token>>
             while lx.next() != '\n' {}
         } else if c.is_ascii_digit() || (c == '.' && lx.at(1).is_ascii_digit()) {
             let tok = lx.number()?;
-            out.push(Token { tok, line });
+            out.push(Token { tok, line, at });
         } else if is_ident_start(c) {
             let mut s = String::new();
             while is_ident_char(lx.at(0)) {
                 s.push(lx.next());
             }
-            let mut tok = Tok::Name(String::new());
-            if (lx.at(0) == '"' || lx.at(0) == '\'') && is_str_prefix(&s) {
+            let tok = if (lx.at(0) == '"' || lx.at(0) == '\'') && is_str_prefix(&s) {
                 let lower = s.to_lowercase();
                 let raw = lower.contains("r");
                 if lower.contains("f") {
-                    tok = Tok::FStr(lx.fstring(raw)?);
+                    Tok::FStr(lx.fstring(raw)?)
                 } else if lower.contains("b") {
                     let text = lx.string(raw, true)?;
                     if text.chars().any(|c| c as u32 > 255) {
                         return lx.err("bytes can only contain ASCII literal characters");
                     }
-                    tok = Tok::Bytes(text.chars().map(|c| c as u32 as u8).collect());
+                    Tok::Bytes(text.chars().map(|c| c as u32 as u8).collect())
                 } else {
-                    tok = Tok::Str(lx.string(raw, false)?);
+                    Tok::Str(lx.string(raw, false)?)
                 }
             } else {
-                tok = Tok::Name(s);
-            }
-            out.push(Token { tok, line });
+                Tok::Name(s)
+            };
+            out.push(Token { tok, line, at });
         } else if c == '"' || c == '\'' {
             let text = lx.string(false, false)?;
-            out.push(Token { tok: Tok::Str(text), line });
+            out.push(Token { tok: Tok::Str(text), line, at });
         } else {
             let mut found = "";
             for op in OPS.iter() {
@@ -535,25 +617,49 @@ pub fn tokenize(src: &str, from_line: usize, in_brackets: bool) -> L<Vec<Token>>
                 }
             }
             if found.is_empty() {
-                return lx.err(&format!("invalid character '{}'", c));
+                if c == '$' || c == '?' || c == '!' || c == '`' {
+                    return lx.err("invalid syntax");
+                }
+                if c == '\\' {
+                    return lx.err(if lx.at(1) == '\0' { "unexpected EOF while parsing" } else { "unexpected character after line continuation character" });
+                }
+                return lx.err(&if c < ' ' || c == '\u{a0}' || c == '\u{feff}' || ('\u{2000}'..'\u{2010}').contains(&c) {
+                    format!("invalid non-printable character U+{:04X}", c as u32)
+                } else {
+                    format!("invalid character '{}' (U+{:04X})", c, c as u32)
+                });
             }
             if found == "(" || found == "[" || found == "{" {
                 depth += 1;
-            } else if (found == ")" || found == "]" || found == "}") && depth > 0 {
+                open.push((found, line, at));
+            } else if found == ")" || found == "]" || found == "}" {
+                match open.pop() {
+                    Some((with, first, _)) => {
+                        if !matches!((with, found), ("(", ")") | ("[", "]") | ("{", "}")) {
+                            let place = if first == line { String::new() } else { format!(" on line {}", first) };
+                            return lx.err(&format!("closing parenthesis '{}' does not match opening parenthesis '{}'{}", found, with, place));
+                        }
+                    }
+                    None => return lx.err(&format!("unmatched '{}'", found)),
+                }
                 depth -= 1;
             }
             lx.pos += found.len();
-            out.push(Token { tok: Tok::Op(found), line });
+            out.push(Token { tok: Tok::Op(found), line, at });
         }
     }
-    let line = lx.line;
+    if let Some((with, line, at)) = open.last() {
+        set_place(Some(*at));
+        return Err(format!("line {}: '{}' was never closed", line, with));
+    }
+    let (line, at) = (lx.line, lx.pos);
     if !at_start && !in_brackets {
-        out.push(Token { tok: Tok::Newline, line });
+        out.push(Token { tok: Tok::Newline, line, at });
     }
     while indents.len() > 1 {
         indents.pop();
-        out.push(Token { tok: Tok::Dedent, line });
+        out.push(Token { tok: Tok::Dedent, line, at });
     }
-    out.push(Token { tok: Tok::Eof, line });
+    out.push(Token { tok: Tok::Eof, line, at });
     Ok(out)
 }

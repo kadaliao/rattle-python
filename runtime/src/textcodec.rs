@@ -1,6 +1,7 @@
 // Text from bytes, and back
 
 use crate::*;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 // The characters of the bytes from 128 on, U+FFFD for a byte that means nothing
@@ -36,6 +37,66 @@ static TABLES: &[(&str, &str)] = &[
     ("mac-roman", "ÄÅÇÉÑÖÜáàâäãåçéèêëíìîïñóòôöõúùûü†°¢£§•¶ß®©™´¨≠ÆØ∞±≤≥¥µ∂∑∏π∫ªºΩæø¿¡¬√ƒ≈∆«»…\u{a0}ÀÃÕŒœ–—“”‘’÷◊ÿŸ⁄€‹›ﬁﬂ‡·‚„‰ÂÊÁËÈÍÎÏÌÓÔ\u{f8ff}ÒÚÛÙıˆ˜¯˘˙˚¸˝˛ˇ"),
 ];
 
+thread_local! {
+    // The error handlers that the program gave to codecs.register_error()
+    static HANDLERS: Cell<Option<&'static RefCell<Vec<(Str, V)>>>> = const { Cell::new(None) };
+    // What finds the codecs that the program gave to codecs.register()
+    static OTHERS: Cell<Option<&'static V>> = const { Cell::new(None) };
+}
+
+fn handlers() -> &'static RefCell<Vec<(Str, V)>> {
+    HANDLERS.with(|slot| match slot.get() {
+        Some(all) => all,
+        None => {
+            let all: &'static RefCell<Vec<(Str, V)>> = Box::leak(Box::new(RefCell::new(Vec::new())));
+            slot.set(Some(all));
+            all
+        }
+    })
+}
+
+pub fn codec_handler(name: &Str, f: &V) {
+    handlers().borrow_mut().insert(0, (name.clone(), f.clone()));
+}
+
+pub fn codec_others(f: &V) {
+    let kept: &'static V = Box::leak(Box::new(f.clone()));
+    OTHERS.with(|slot| slot.set(Some(kept)));
+}
+
+fn handler(name: &str) -> Option<V> {
+    handlers().borrow().iter().find(|(own, _)| own.as_str() == name).map(|(_, f)| f.clone())
+}
+
+// What a handler gives in the place of what it was told of, and where to go on
+fn given_instead(f: &V, given: Exc, size: usize, usage: &str) -> R<(V, usize)> {
+    new_text(call(f, &[given.value()], &[])?, size, usage)
+}
+
+fn new_text(given: V, size: usize, usage: &str) -> R<(V, usize)> {
+    match given {
+        V::Tuple(parts) if parts.len() == 2 && (matches!(parts[0], V::Str(_)) || usage.starts_with("encoding") && matches!(parts[0], V::Bytes(_))) => {
+            let mut at = to_index(&parts[1])?;
+            if at < 0 {
+                at += size as i64;
+            }
+            if at < 0 || at > size as i64 {
+                return Err(raise(k::INDEX_ERROR, &format!("position {} from error handler out of bounds", at)));
+            }
+            Ok((parts[0].clone(), at as usize))
+        }
+        _ => Err(type_error(usage)),
+    }
+}
+
+// Encodes or decodes with a codec that this module doesn't know.
+fn other_codec(way: &str, object: V, encoding: &str, errors: &str, unknown: Exc) -> R<V> {
+    match OTHERS.with(|slot| slot.get()).cloned() {
+        Some(f) => call(&f, &[V::Str(Str::new(way)), object, V::Str(Str::new(encoding)), V::Str(Str::new(errors))], &[]),
+        None => Err(unknown),
+    }
+}
+
 // The name of an encoding as this module knows it
 fn known(encoding: &str) -> R<&'static str> {
     let mut key = String::new();
@@ -52,6 +113,7 @@ fn known(encoding: &str) -> R<&'static str> {
         "utf-8-sig" | "utf8-sig" => "utf-8-sig",
         "ascii" | "us-ascii" | "646" | "ansi-x3.4-1968" => "ascii",
         "latin-1" | "latin1" | "latin" | "iso-8859-1" | "iso8859-1" | "8859" | "cp819" | "l1" => "latin-1",
+        "utf-7" | "utf7" | "u7" | "unicode-1-1-utf-7" => "utf-7",
         "utf-16" | "utf16" | "u16" => "utf-16",
         "utf-16-le" | "utf-16le" | "utf16-le" => "utf-16-le",
         "utf-16-be" | "utf-16be" | "utf16-be" => "utf-16-be",
@@ -70,7 +132,10 @@ fn known(encoding: &str) -> R<&'static str> {
                     return Ok(name);
                 }
             }
-            return Err(raise(k::LOOKUP_ERROR, &format!("unknown encoding: {}", encoding)));
+            match wide_name(short.as_str()) {
+                Some(name) => name,
+                None => return Err(raise(k::LOOKUP_ERROR, &format!("unknown encoding: {}", encoding))),
+            }
         }
     })
 }
@@ -92,7 +157,9 @@ fn failure(class: u32, name: &str, object: V, start: usize, end: usize, why: &st
 
 // What str() shows of such an error, or None when its parts are missing
 pub fn unicode_error_text(i: &Rc<Instance>, decoding: bool) -> R<Option<String>> {
-    let (name, object, start, end, why) = match (i.get(n::encoding), i.get(n::object), i.get(n::start), i.get(n::end), i.get(n::reason)) {
+    let translating = i.class().is_builtin(k::UNICODE_TRANSLATE_ERROR);
+    let named = if translating { Some(V::Str(Str::new(""))) } else { i.get(n::encoding) };
+    let (name, object, start, end, why) = match (named, i.get(n::object), i.get(n::start), i.get(n::end), i.get(n::reason)) {
         (Some(a), Some(b), Some(c), Some(d), Some(e)) => (text(&a)?, b, to_index(&c)?, to_index(&d)?, text(&e)?),
         _ => return Ok(None),
     };
@@ -111,14 +178,18 @@ pub fn unicode_error_text(i: &Rc<Instance>, decoding: bool) -> R<Option<String>>
         (if decoding { "bytes" } else { "characters" }).to_string()
     };
     let place = if end == start + 1 { format!("position {}", start) } else { format!("position {}-{}", start, end - 1) };
+    if translating {
+        return Ok(Some(format!("can't translate {} in {}: {}", shown, place, why.as_str())));
+    }
     Ok(Some(format!(
         "'{}' codec can't {} {} in {}: {}", name.as_str(), if decoding { "decode" } else { "encode" }, shown, place, why.as_str())))
 }
 
 // Decoding
 
-// Deals with bytes that mean nothing.
-fn bad(out: &mut String, name: &str, bytes: &[u8], start: usize, end: usize, why: &str, errors: &str) -> R<()> {
+// Deals with bytes that mean nothing, and says where to go on.
+pub fn bad(out: &mut String, name: &str, bytes: &[u8], start: usize, end: usize, why: &str, errors: &str) -> R<usize> {
+    let wrong = || failure(k::UNICODE_DECODE_ERROR, name, V::Bytes(Rc::new(bytes.to_vec())), start, end, why);
     match errors {
         "ignore" => {}
         "replace" => out.push('\u{fffd}'),
@@ -129,31 +200,81 @@ fn bad(out: &mut String, name: &str, bytes: &[u8], start: usize, end: usize, why
                 i += 1;
             }
         }
-        "surrogateescape" if bytes[start..end].iter().all(|b| *b >= 128) => {
-            for b in bytes[start..end].iter() {
-                out.push(char_of(0xdc00 + *b as u32));
+        "surrogateescape" => {
+            let mut i = start;
+            while i < end && i < start + 4 && i < bytes.len() && bytes[i] >= 128 {
+                out.push(char_of(0xdc00 + bytes[i] as u32));
+                i += 1;
             }
+            return if i == start { Err(wrong()) } else { Ok(i) };
         }
-        "strict" | "surrogateescape" | "surrogatepass" => {
-            return Err(failure(k::UNICODE_DECODE_ERROR, name, V::Bytes(Rc::new(bytes.to_vec())), start, end, why));
+        "surrogatepass" => {
+            let size = if name.starts_with("utf-16") { 2 } else if name.starts_with("utf-32") { 4 } else { 0 };
+            if size > 0 && start + size <= bytes.len() {
+                let mut code: u32 = 0;
+                for i in 0..size {
+                    code = code << 8 | bytes[start + if name.ends_with("be") { i } else { size - 1 - i }] as u32;
+                }
+                if code >= 0xd800 && code < 0xe000 {
+                    out.push(char_of(code));
+                    return Ok(start + size);
+                }
+            }
+            return Err(wrong());
         }
-        _ => return Err(raise(k::LOOKUP_ERROR, &format!("unknown error handler name '{}'", errors))),
+        "strict" => return Err(wrong()),
+        _ => match handler(errors) {
+            Some(f) => {
+                let given = wrong();
+                let shown = given.value();
+                let usage = "decoding error handler must return (str, int) tuple";
+                // It may put other bytes in the place of these. The rest then comes from those.
+                let new = call(&f, &[shown.clone()], &[])?;
+                let other = match &getattr(&shown, n::object)? {
+                    V::Bytes(b) if b.len() == bytes.len() && b[..] == *bytes => None,
+                    V::Bytes(b) => Some(b.clone()),
+                    _ => return Err(type_error("UnicodeError 'object' attribute must be a bytes")),
+                };
+                let (new, at) = new_text(new, match &other {
+                    Some(b) => b.len(),
+                    None => bytes.len(),
+                }, usage)?;
+                if let V::Str(s) = new {
+                    out.push_str(s.as_str());
+                }
+                if let Some(b) = other {
+                    out.push_str(decode(&b[at..], name, errors)?.as_str());
+                    return Ok(bytes.len());
+                }
+                return Ok(at);
+            }
+            None => return Err(raise(k::LOOKUP_ERROR, &format!("unknown error handler name '{}'", errors))),
+        },
     }
-    Ok(())
+    Ok(end)
 }
 
 pub fn decode(bytes: &[u8], encoding: &str, errors: &str) -> R<Str> {
     if encoding == "utf-8" {
         return decode_utf8(bytes, errors);
     }
-    let name = known(encoding)?;
+    let name = match known(encoding) {
+        Ok(name) => name,
+        Err(e) => return match other_codec("decode", V::Bytes(Rc::new(bytes.to_vec())), encoding, errors, e)? {
+            V::Str(s) => Ok(s),
+            other => Err(type_error(&format!("'{}' decoder returned '{}' instead of 'str'; use codecs.decode() to decode to \
+arbitrary types", encoding, type_name(&other)))),
+        },
+    };
     let mut out = String::new();
     match name {
         "utf-8" => return decode_utf8(bytes, errors),
         "utf-8-sig" => return decode_utf8(if bytes.starts_with(&[0xef, 0xbb, 0xbf]) { &bytes[3..] } else { bytes }, errors),
         "punycode" => match decode_punycode(bytes) {
             Ok(text) => out = text,
-            Err((at, why)) => bad(&mut out, "punycode", bytes, at, at + 1, why, errors)?,
+            Err((at, why)) => {
+                bad(&mut out, "punycode", bytes, at, at + 1, why, errors)?;
+            }
         },
         "idna" if bytes.is_ascii() && bytes.windows(4).any(|w| w.eq_ignore_ascii_case(b"xn--")) => {
             let mut first = true;
@@ -165,7 +286,9 @@ pub fn decode(bytes: &[u8], encoding: &str, errors: &str) -> R<Str> {
                 if label.len() > 4 && label[..4].eq_ignore_ascii_case(b"xn--") {
                     match decode_punycode(&label[4..]) {
                         Ok(text) => out.push_str(&text),
-                        Err((at, why)) => bad(&mut out, "idna", bytes, at, at + 1, why, errors)?,
+                        Err((at, why)) => {
+                            bad(&mut out, "idna", bytes, at, at + 1, why, errors)?;
+                        }
                     }
                 } else {
                     out.extend(label.iter().map(|b| (*b as char).to_ascii_lowercase()));
@@ -174,33 +297,39 @@ pub fn decode(bytes: &[u8], encoding: &str, errors: &str) -> R<Str> {
         }
         "ascii" | "idna" => {
             let mut i = 0;
-            for b in bytes.iter() {
-                if *b < 128 {
-                    out.push(*b as char);
+            while i < bytes.len() {
+                if bytes[i] < 128 {
+                    out.push(bytes[i] as char);
+                    i += 1;
                 } else {
-                    bad(&mut out, "ascii", bytes, i, i + 1, "ordinal not in range(128)", errors)?;
+                    i = bad(&mut out, "ascii", bytes, i, i + 1, "ordinal not in range(128)", errors)?;
                 }
-                i += 1;
             }
         }
         "latin-1" => out = bytes.iter().map(|b| *b as char).collect(),
+        "utf-7" => decode_utf7(bytes, errors, &mut out)?,
         "utf-16" | "utf-16-le" | "utf-16-be" => decode_utf16(bytes, name, errors, &mut out)?,
         "utf-32" | "utf-32-le" | "utf-32-be" => decode_utf32(bytes, name, errors, &mut out)?,
         "unicodeescape" => decode_escapes(bytes, false, errors, &mut out)?,
         "rawunicodeescape" => decode_escapes(bytes, true, errors, &mut out)?,
         _ => {
+            if let Some(name) = wide_name(&name.replace('_', "-")) {
+                decode_wide(bytes, name, errors, &mut out)?;
+                return Ok(Str::from(out));
+            }
             let table = table(name);
             let mut i = 0;
-            for b in bytes.iter() {
-                if *b < 128 {
-                    out.push(*b as char);
+            while i < bytes.len() {
+                let b = bytes[i];
+                if b < 128 {
+                    out.push(b as char);
                 } else {
-                    let c = table[*b as usize - 128];
+                    let c = table[b as usize - 128];
                     if c == '\u{fffd}' {
-                        bad(&mut out, "charmap", bytes, i, i + 1, "character maps to <undefined>", errors)?;
-                    } else {
-                        out.push(c);
+                        i = bad(&mut out, "charmap", bytes, i, i + 1, "character maps to <undefined>", errors)?;
+                        continue;
                     }
+                    out.push(c);
                 }
                 i += 1;
             }
@@ -232,8 +361,7 @@ fn decode_utf8(bytes: &[u8], errors: &str) -> R<Str> {
             0xf1..=0xf3 => (3, 0x80, 0xbf),
             0xf4 => (3, 0x80, 0x8f),
             _ => {
-                bad(&mut out, "utf-8", bytes, i, i + 1, "invalid start byte", errors)?;
-                i += 1;
+                i = bad(&mut out, "utf-8", bytes, i, i + 1, "invalid start byte", errors)?;
                 continue;
             }
         };
@@ -257,13 +385,142 @@ fn decode_utf8(bytes: &[u8], errors: &str) -> R<Str> {
             if let Ok(s) = std::str::from_utf8(&bytes[i..end]) {
                 out.push_str(s);
             }
+            i = end;
         } else {
             let why = if end >= bytes.len() { "unexpected end of data" } else { "invalid continuation byte" };
-            bad(&mut out, "utf-8", bytes, i, end, why, errors)?;
+            i = bad(&mut out, "utf-8", bytes, i, end, why, errors)?;
         }
-        i = end;
     }
     Ok(Str::from(out))
+}
+
+const BASE64: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+fn decode_utf7(bytes: &[u8], errors: &str, out: &mut String) -> R<()> {
+    let mut i = 0;
+    // Where the "+" of the characters in base64 is, while these last
+    let mut shift: Option<usize> = None;
+    let (mut bits, mut buffer, mut half) = (0u32, 0u32, 0u32);
+    loop {
+        if i >= bytes.len() {
+            let start = match shift.take() {
+                Some(start) if half != 0 || bits >= 6 || bits > 0 && buffer != 0 => start,
+                _ => return Ok(()),
+            };
+            i = bad(out, "utf7", bytes, start, bytes.len(), "unterminated shift sequence", errors)?;
+            continue;
+        }
+        let b = bytes[i];
+        if let Some(start) = shift {
+            if let Some(digit) = BASE64.iter().position(|x| *x == b) {
+                buffer = buffer << 6 | digit as u32;
+                bits += 6;
+                i += 1;
+                if bits >= 16 {
+                    bits -= 16;
+                    let unit = (buffer >> bits) & 0xffff;
+                    buffer &= (1 << bits) - 1;
+                    if half != 0 {
+                        if unit >= 0xdc00 && unit < 0xe000 {
+                            out.push(char_of(0x10000 + ((half - 0xd800) << 10) + (unit - 0xdc00)));
+                            half = 0;
+                            continue;
+                        }
+                        out.push(char_of(half));
+                        half = 0;
+                    }
+                    if unit >= 0xd800 && unit < 0xdc00 {
+                        half = unit;
+                    } else {
+                        out.push(char_of(unit));
+                    }
+                }
+                continue;
+            }
+            shift = None;
+            if bits >= 6 || bits > 0 && buffer != 0 {
+                let why = if bits >= 6 { "partial character in base-64 sequence" } else { "non-zero padding bits in base-64 sequence" };
+                i = bad(out, "utf7", bytes, start, i + 1, why, errors)?;
+                continue;
+            }
+            if half != 0 && b < 128 && b != b'+' {
+                out.push(char_of(half));
+            }
+            half = 0;
+            if b == b'-' {
+                i += 1;
+            }
+        } else if b == b'+' {
+            if i + 1 < bytes.len() && bytes[i + 1] == b'-' {
+                out.push('+');
+                i += 2;
+            } else if i + 1 < bytes.len() && !BASE64.contains(&bytes[i + 1]) {
+                i = bad(out, "utf7", bytes, i, i + 2, "ill-formed sequence", errors)?;
+            } else {
+                shift = Some(i);
+                bits = 0;
+                buffer = 0;
+                half = 0;
+                i += 1;
+            }
+        } else if b < 128 {
+            out.push(b as char);
+            i += 1;
+        } else {
+            i = bad(out, "utf7", bytes, i, i + 1, "unexpected special character", errors)?;
+        }
+    }
+}
+
+fn encode_utf7(text: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut shifted = false;
+    let (mut bits, mut buffer) = (0u32, 0u32);
+    for c in text.chars() {
+        let code = code_of(c);
+        let direct = matches!(c, '\t' | '\n' | '\r' | ' '..='}') && c != '+' && c != '\\';
+        if direct || c == '+' && !shifted {
+            if shifted {
+                if bits > 0 {
+                    out.push(BASE64[(buffer << (6 - bits)) as usize & 63]);
+                    bits = 0;
+                    buffer = 0;
+                }
+                shifted = false;
+                if c == '-' || BASE64.contains(&(code as u8)) {
+                    out.push(b'-');
+                }
+            }
+            out.push(code as u8);
+            if c == '+' {
+                out.push(b'-');
+            }
+            continue;
+        }
+        if !shifted {
+            out.push(b'+');
+            shifted = true;
+        }
+        let units = if code >= 0x10000 { [0xd800 + ((code - 0x10000) >> 10), 0xdc00 + ((code - 0x10000) & 0x3ff)] } else { [code, 0x10000] };
+        for unit in units {
+            if unit < 0x10000 {
+                buffer = buffer << 16 | unit;
+                bits += 16;
+                while bits >= 6 {
+                    bits -= 6;
+                    out.push(BASE64[(buffer >> bits) as usize & 63]);
+                }
+                buffer &= (1 << bits) - 1;
+            }
+        }
+    }
+    if bits > 0 {
+        out.push(BASE64[(buffer << (6 - bits)) as usize & 63]);
+    }
+    if shifted {
+        out.push(b'-');
+    }
+    out
 }
 
 fn decode_utf16(bytes: &[u8], name: &str, errors: &str, out: &mut String) -> R<()> {
@@ -281,13 +538,15 @@ fn decode_utf16(bytes: &[u8], name: &str, errors: &str, out: &mut String) -> R<(
     let unit = |at: usize| if big { (bytes[at] as u32) << 8 | bytes[at + 1] as u32 } else { (bytes[at + 1] as u32) << 8 | bytes[at] as u32 };
     while i < bytes.len() {
         if i + 1 >= bytes.len() {
-            return bad(out, shown, bytes, i, i + 1, "truncated data", errors);
+            i = bad(out, shown, bytes, i, i + 1, "truncated data", errors)?;
+            continue;
         }
         let mut code = unit(i);
         let mut len = 2;
         if code >= 0xd800 && code < 0xdc00 {
             if i + 3 >= bytes.len() {
-                return bad(out, shown, bytes, i, bytes.len(), "unexpected end of data", errors);
+                i = bad(out, shown, bytes, i, bytes.len(), "unexpected end of data", errors)?;
+                continue;
             }
             let low = unit(i + 2);
             if low >= 0xdc00 && low < 0xe000 {
@@ -297,7 +556,10 @@ fn decode_utf16(bytes: &[u8], name: &str, errors: &str, out: &mut String) -> R<(
         }
         match char::from_u32(code) {
             Some(c) => out.push(c),
-            None => bad(out, shown, bytes, i, i + 2, if code < 0xdc00 { "illegal UTF-16 surrogate" } else { "illegal encoding" }, errors)?,
+            None => {
+                i = bad(out, shown, bytes, i, i + 2, if code < 0xdc00 { "illegal UTF-16 surrogate" } else { "illegal encoding" }, errors)?;
+                continue;
+            }
         }
         i += len;
     }
@@ -318,7 +580,8 @@ fn decode_utf32(bytes: &[u8], name: &str, errors: &str, out: &mut String) -> R<(
     let shown = if big { "utf-32-be" } else { "utf-32-le" };
     while i < bytes.len() {
         if i + 3 >= bytes.len() {
-            return bad(out, shown, bytes, i, bytes.len(), "truncated data", errors);
+            i = bad(out, shown, bytes, i, bytes.len(), "truncated data", errors)?;
+            continue;
         }
         let mut code: u32 = 0;
         for j in 0..4 {
@@ -326,11 +589,14 @@ fn decode_utf32(bytes: &[u8], name: &str, errors: &str, out: &mut String) -> R<(
         }
         match char::from_u32(code) {
             Some(c) => out.push(c),
-            None => bad(out, shown, bytes, i, i + 4, if code < 0x110000 {
-                "code point in surrogate code point range(0xd800, 0xe000)"
-            } else {
-                "code point not in range(0x110000)"
-            }, errors)?,
+            None => {
+                i = bad(out, shown, bytes, i, i + 4, if code < 0x110000 {
+                    "code point in surrogate code point range(0xd800, 0xe000)"
+                } else {
+                    "code point not in range(0x110000)"
+                }, errors)?;
+                continue;
+            }
         }
         i += 4;
     }
@@ -353,7 +619,8 @@ fn decode_escapes(bytes: &[u8], raw: bool, errors: &str, out: &mut String) -> R<
                 out.push('\\');
                 return Ok(());
             }
-            return bad(out, shown, bytes, start, i, "\\ at end of string", errors);
+            i = bad(out, shown, bytes, start, i, "\\ at end of string", errors)?;
+            continue;
         }
         let c = bytes[i];
         i += 1;
@@ -385,12 +652,13 @@ fn decode_escapes(bytes: &[u8], raw: bool, errors: &str, out: &mut String) -> R<
                     b'u' => "truncated \\uXXXX escape",
                     _ => "truncated \\UXXXXXXXX escape",
                 };
-                bad(out, shown, bytes, start, i, why, errors)?;
+                i = bad(out, shown, bytes, start, i, why, errors)?;
                 continue;
             }
-            match char::from_u32(code) {
-                Some(c) => out.push(c),
-                None => bad(out, shown, bytes, start, i, "illegal Unicode character", errors)?,
+            if code < 0x110000 {
+                out.push(char_of(code));
+            } else {
+                i = bad(out, shown, bytes, start, i, if raw { "\\Uxxxxxxxx out of range" } else { "illegal Unicode character" }, errors)?;
             }
             continue;
         }
@@ -421,8 +689,7 @@ fn decode_escapes(bytes: &[u8], raw: bool, errors: &str, out: &mut String) -> R<
                 while end < bytes.len() && bytes[end] != b'}' {
                     end += 1;
                 }
-                bad(out, shown, bytes, start, end, "unknown Unicode character name", errors)?;
-                i = if end < bytes.len() { end + 1 } else { end };
+                i = bad(out, shown, bytes, start, if end < bytes.len() { end + 1 } else { end }, "unknown Unicode character name", errors)?;
             }
             _ => {
                 out.push('\\');
@@ -440,42 +707,126 @@ fn encode_utf8(text: &Str, errors: &str) -> R<Vec<u8>> {
         return Ok(text.as_bytes().to_vec());
     }
     let mut out = Vec::new();
+    let chars: Vec<char> = text.as_str().chars().collect();
     let mut i = 0;
-    for c in text.as_str().chars() {
-        if !is_half(c) {
-            out.extend_from_slice(c.to_string().as_bytes());
-        } else if errors == "surrogatepass" {
-            let code = code_of(c);
-            out.extend_from_slice(&[0xed, 0x80 | ((code >> 6) & 0x3f) as u8, 0x80 | (code & 0x3f) as u8]);
-        } else {
-            replace_char(&mut out, text, c, ("utf-8", "surrogates not allowed"), i, errors)?;
+    while i < chars.len() {
+        let mut end = i;
+        while end < chars.len() && is_half(chars[end]) {
+            end += 1;
         }
-        i += 1;
+        if end == i {
+            out.extend_from_slice(chars[i].to_string().as_bytes());
+            i += 1;
+        } else {
+            i = replaced(&mut out, text, &chars, i, end, ("utf-8", "surrogates not allowed"), errors)?;
+        }
     }
     Ok(out)
 }
 
-// Deals with a character that has no bytes, given with the codec and the reason.
-fn replace_char(out: &mut Vec<u8>, text: &Str, c: char, about: (&str, &str), at: usize, errors: &str) -> R<()> {
-    match errors {
-        "replace" => out.push(b'?'),
-        "ignore" => {}
-        "xmlcharrefreplace" => out.extend_from_slice(format!("&#{};", code_of(c)).as_bytes()),
-        "backslashreplace" | "namereplace" => out.extend_from_slice(escaped(c).as_bytes()),
-        "surrogateescape" if matches!(code_of(c), 0xdc80..=0xdcff) => out.push((code_of(c) - 0xdc00) as u8),
-        "strict" | "surrogateescape" | "surrogatepass" => {
-            return Err(failure(k::UNICODE_ENCODE_ERROR, about.0, V::Str(text.clone()), at, at + 1, about.1));
+// Text that a handler gives, in the encoding `name`; whether it has the characters
+fn put_text(out: &mut Vec<u8>, text: &str, name: &str) -> bool {
+    match name {
+        "ascii" | "latin-1" | "idna" | "utf-8" => {
+            if name == "utf-8" && !has_halves(text) || text.is_ascii() {
+                out.extend_from_slice(text.as_bytes());
+                return true;
+            }
+            if name != "latin-1" || !text.chars().all(|c| (c as u32) < 256) {
+                return false;
+            }
+            out.extend(text.chars().map(|c| c as u8));
+            true
         }
-        _ => return Err(raise(k::LOOKUP_ERROR, &format!("unknown error handler name '{}'", errors))),
+        // A replacement has no mark of the order of its bytes.
+        _ => match encode(&Str::new(text), match name {
+            "utf-16" => "utf-16-le",
+            "utf-32" => "utf-32-le",
+            _ => name,
+        }, "strict") {
+            Ok(bytes) => {
+                out.extend_from_slice(&bytes);
+                true
+            }
+            Err(_) => false,
+        },
     }
-    Ok(())
+}
+
+// Deals with characters that have no bytes, given with the codec and the reason, and says where to go on.
+pub fn replaced(out: &mut Vec<u8>, text: &Str, chars: &[char], start: usize, end: usize, about: (&str, &str), errors: &str) -> R<usize> {
+    replaced_as(out, text, chars, (start, end), about, about.0, errors)
+}
+
+// `name` is that of the codec, where the error tells another one.
+fn replaced_as(out: &mut Vec<u8>, text: &Str, chars: &[char], span: (usize, usize), about: (&str, &str), name: &str, errors: &str) -> R<usize> {
+    let (start, end) = span;
+    let wrong = |start: usize| failure(k::UNICODE_ENCODE_ERROR, about.0, V::Str(text.clone()), start, end, about.1);
+    let run = &chars[start..end];
+    let new = match errors {
+        "ignore" => String::new(),
+        "replace" => "?".repeat(end - start),
+        "xmlcharrefreplace" => run.iter().map(|c| format!("&#{};", code_of(*c))).collect(),
+        "backslashreplace" | "namereplace" => run.iter().map(|c| escaped(*c)).collect(),
+        "surrogateescape" => {
+            let fits = run.iter().take_while(|c| matches!(code_of(**c), 0xdc80..=0xdcff)).count();
+            if fits < run.len() {
+                // These codecs go over the ones that fit first.
+                return Err(wrong(if matches!(about.0, "ascii" | "latin-1" | "utf-8") { start + fits } else { start }));
+            }
+            if name.starts_with("utf-16") && fits % 2 != 0 || name.starts_with("utf-32") && fits % 4 != 0 {
+                return Err(wrong(start));
+            }
+            out.extend(run.iter().map(|c| (code_of(*c) - 0xdc00) as u8));
+            return Ok(end);
+        }
+        "surrogatepass" if name.starts_with("utf-") && run.iter().all(|c| is_half(*c)) => {
+            for c in run.iter() {
+                let code = code_of(*c);
+                let (high, low) = ((code >> 8) as u8, code as u8);
+                match name {
+                    "utf-8" => out.extend_from_slice(&[0xed, 0x80 | ((code >> 6) & 0x3f) as u8, 0x80 | (code & 0x3f) as u8]),
+                    "utf-16-be" => out.extend_from_slice(&[high, low]),
+                    "utf-32-be" => out.extend_from_slice(&[0, 0, high, low]),
+                    "utf-16" | "utf-16-le" => out.extend_from_slice(&[low, high]),
+                    _ => out.extend_from_slice(&[low, high, 0, 0]),
+                }
+            }
+            return Ok(end);
+        }
+        "strict" | "surrogatepass" => return Err(wrong(start)),
+        _ => match handler(errors) {
+            Some(f) => {
+                return match given_instead(&f, wrong(start), chars.len(), "encoding error handler must return (str/bytes, int) tuple")? {
+                    (V::Bytes(b), _) if name.starts_with("utf-16") && b.len() % 2 != 0 || name.starts_with("utf-32") && b.len() % 4 != 0 => {
+                        Err(wrong(start))
+                    }
+                    (V::Bytes(b), at) => {
+                        out.extend_from_slice(&b);
+                        Ok(at)
+                    }
+                    (V::Str(s), at) if put_text(out, s.as_str(), name) => Ok(at),
+                    _ => Err(wrong(start)),
+                };
+            }
+            None => return Err(raise(k::LOOKUP_ERROR, &format!("unknown error handler name '{}'", errors))),
+        },
+    };
+    if put_text(out, &new, name) { Ok(end) } else { Err(wrong(start)) }
 }
 
 pub fn encode(text: &Str, encoding: &str, errors: &str) -> R<Vec<u8>> {
     if encoding == "utf-8" {
         return encode_utf8(text, errors);
     }
-    let name = known(encoding)?;
+    let name = match known(encoding) {
+        Ok(name) => name,
+        Err(e) => return match other_codec("encode", V::Str(text.clone()), encoding, errors, e)? {
+            V::Bytes(b) => Ok(b.to_vec()),
+            other => Err(type_error(&format!("'{}' encoder returned '{}' instead of 'bytes'; use codecs.encode() to encode to \
+arbitrary types", encoding, type_name(&other)))),
+        },
+    };
     let mut out: Vec<u8> = Vec::new();
     let most = match name {
         "utf-8" => return encode_utf8(text, errors),
@@ -486,22 +837,29 @@ pub fn encode(text: &Str, encoding: &str, errors: &str) -> R<Vec<u8>> {
         }
         "utf-16" | "utf-16-le" | "utf-16-be" => {
             let big = name == "utf-16-be";
-            let mut push = |u: u32| if big {
+            let push = |out: &mut Vec<u8>, u: u32| if big {
                 out.extend_from_slice(&[(u >> 8) as u8, u as u8]);
             } else {
                 out.extend_from_slice(&[u as u8, (u >> 8) as u8]);
             };
             if name == "utf-16" {
-                push(0xfeff);
+                push(&mut out, 0xfeff);
             }
-            for c in text.as_str().chars() {
-                let code = c as u32;
-                if code >= 0x10000 {
-                    push(0xd800 + ((code - 0x10000) >> 10));
-                    push(0xdc00 + ((code - 0x10000) & 0x3ff));
-                } else {
-                    push(code);
+            let chars: Vec<char> = text.as_str().chars().collect();
+            let mut i = 0;
+            while i < chars.len() {
+                let code = chars[i] as u32;
+                if is_half(chars[i]) {
+                    i = replaced(&mut out, text, &chars, i, i + 1, (name, "surrogates not allowed"), errors)?;
+                    continue;
                 }
+                if code >= 0x10000 {
+                    push(&mut out, 0xd800 + ((code - 0x10000) >> 10));
+                    push(&mut out, 0xdc00 + ((code - 0x10000) & 0x3ff));
+                } else {
+                    push(&mut out, code);
+                }
+                i += 1;
             }
             return Ok(out);
         }
@@ -509,15 +867,23 @@ pub fn encode(text: &Str, encoding: &str, errors: &str) -> R<Vec<u8>> {
             if name == "utf-32" {
                 out.extend_from_slice(&[0xff, 0xfe, 0, 0]);
             }
-            for c in text.as_str().chars() {
-                let code = c as u32;
+            let chars: Vec<char> = text.as_str().chars().collect();
+            let mut i = 0;
+            while i < chars.len() {
+                if is_half(chars[i]) {
+                    i = replaced(&mut out, text, &chars, i, i + 1, (name, "surrogates not allowed"), errors)?;
+                    continue;
+                }
+                let code = chars[i] as u32;
                 let parts = [code as u8, (code >> 8) as u8, (code >> 16) as u8, (code >> 24) as u8];
                 for j in 0..4 {
                     out.push(parts[if name == "utf-32-be" { 3 - j } else { j }]);
                 }
+                i += 1;
             }
             return Ok(out);
         }
+        "utf-7" => return Ok(encode_utf7(text.as_str())),
         "punycode" => return Ok(encode_punycode(text.as_str())),
         // A label that isn't ASCII becomes punycode after "xn--", in lower case as nameprep would mostly have it.
         "idna" if !text.as_str().is_ascii() => {
@@ -562,6 +928,9 @@ pub fn encode(text: &Str, encoding: &str, errors: &str) -> R<Vec<u8>> {
         "latin-1" => 256,
         _ => 128,
     };
+    if let Some(name) = wide_name(&name.replace('_', "-")) {
+        return encode_wide(text, name, errors);
+    }
     let shown = if matches!(name, "ascii" | "latin-1") { name } else if name == "idna" { "idna" } else { "charmap" };
     let table = if shown == "charmap" { table(name) } else { Vec::new() };
     let find = |c: char| -> Option<u8> {
@@ -586,14 +955,7 @@ pub fn encode(text: &Str, encoding: &str, errors: &str) -> R<Vec<u8>> {
             end += 1;
         }
         let why = if shown == "charmap" { "character maps to <undefined>".to_string() } else { format!("ordinal not in range({})", most) };
-        // The error is about all of them, but for a table, which looks at one character at a time.
-        if errors == "strict" && shown != "charmap" {
-            return Err(failure(k::UNICODE_ENCODE_ERROR, shown, V::Str(text.clone()), i, end, &why));
-        }
-        for c in chars[i..end].iter() {
-            replace_char(&mut out, text, *c, (shown, &why), i, errors)?;
-        }
-        i = end;
+        i = replaced_as(&mut out, text, &chars, (i, end), (shown, &why), name, errors)?;
     }
     Ok(out)
 }

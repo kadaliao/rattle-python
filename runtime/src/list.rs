@@ -331,8 +331,11 @@ impl<T: Value> List<T> {
     pub fn remove(&self, v: &T) -> R<()> {
         match self.find(v, 0)? {
             Some(i) => {
-                let gone = self.0.borrow_mut().remove(i);
-                drop(gone);
+                // Comparing may have made the list shorter.
+                if i < self.len() as usize {
+                    let gone = self.0.borrow_mut().remove(i);
+                    drop(gone);
+                }
                 Ok(())
             }
             None => Err(value_error("list.remove(x): x not in list")),
@@ -348,6 +351,15 @@ impl<T: Value> List<T> {
         drop(gone);
     }
 
+    // The list is empty while its items are sorted. What a comparison put there is lost.
+    fn sorted_to(&self, items: Vec<T>) -> R<()> {
+        let during = self.0.replace(items);
+        if during.capacity() > 0 {
+            return Err(value_error("list modified during sort"));
+        }
+        Ok(())
+    }
+
     pub fn sort(&self, reverse: bool) -> R<()> {
         let items = self.0.replace(Vec::new());
         if T::is_plain() {
@@ -356,10 +368,7 @@ impl<T: Value> List<T> {
         }
         let keep = items.clone();
         match T::sort(items, reverse) {
-            Ok(out) => {
-                self.0.replace(out);
-                Ok(())
-            }
+            Ok(out) => self.sorted_to(out),
             Err(e) => {
                 self.0.replace(keep);
                 Err(e)
@@ -370,10 +379,7 @@ impl<T: Value> List<T> {
     pub fn sort_by<K: Value, F: Fn(&T) -> R<K>>(&self, key: F, reverse: bool) -> R<()> {
         let items = self.0.replace(Vec::new());
         match sort_keyed(items.clone(), key, reverse) {
-            Ok(out) => {
-                self.0.replace(out);
-                Ok(())
-            }
+            Ok(out) => self.sorted_to(out),
             Err(e) => {
                 self.0.replace(items);
                 Err(e)
@@ -611,6 +617,22 @@ pub fn equal_items<T: Value>(a: &[T], b: &[T]) -> R<bool> {
     Ok(true)
 }
 
+// The same without running code of the program: None if that needs some
+pub fn equal_items_at_once<T: Value>(a: &[T], b: &[T]) -> Option<bool> {
+    if a.len() != b.len() {
+        return Some(false);
+    }
+    let mut i = 0;
+    while i < a.len() {
+        let found = a[i].equal_at_once(&b[i]);
+        if found != Some(true) {
+            return found;
+        }
+        i += 1;
+    }
+    Some(true)
+}
+
 pub fn less_items<T: Value>(a: &[T], b: &[T]) -> R<bool> {
     let mut i = 0;
     while i < a.len() && i < b.len() {
@@ -623,6 +645,7 @@ pub fn less_items<T: Value>(a: &[T], b: &[T]) -> R<bool> {
 }
 
 // A list may change while a loop goes over it, as in Python.
+#[derive(Clone)]
 pub struct Items<T> {
     list: List<T>,
     at: usize,
@@ -638,11 +661,31 @@ impl<T: Value> Steps for Items<T> {
                 self.at += 1;
                 Ok(Some(v.clone()))
             }
-            None => Ok(None),
+            None => {
+                // Items that come later don't start it again.
+                self.at = usize::MAX;
+                Ok(None)
+            }
         }
+    }
+    fn rest(&self) -> R<Option<Vec<V>>> {
+        rest_of(self.clone())
+    }
+    fn jump(&mut self, state: i64) -> R<()> {
+        if self.at != usize::MAX {
+            self.at = std::cmp::max(state, 0) as usize;
+        }
+        Ok(())
+    }
+    fn remake(&self) -> R<Option<V>> {
+        if self.at == usize::MAX {
+            return Ok(Some(tuple(vec![builtin("iter")?, tuple(vec![V::List(List::new())])])));
+        }
+        Ok(Some(tuple(vec![builtin("iter")?, tuple(vec![self.list.to_v()]), V::Int(self.at as i64)])))
     }
 }
 
+#[derive(Clone)]
 pub struct Back<T> {
     list: List<T>,
     left: usize,
@@ -662,5 +705,20 @@ impl<T: Value> Steps for Back<T> {
                 Ok(None)
             }
         }
+    }
+    fn rest(&self) -> R<Option<Vec<V>>> {
+        rest_of(self.clone())
+    }
+    fn jump(&mut self, state: i64) -> R<()> {
+        let len = self.list.len();
+        self.left = if state < -1 { 0 } else if state >= len { len as usize } else { (state + 1) as usize };
+        Ok(())
+    }
+    fn remake(&self) -> R<Option<V>> {
+        if self.left == 0 {
+            return Ok(Some(tuple(vec![builtin("iter")?, tuple(vec![V::List(List::new())])])));
+        }
+        let class = V::Class(builtin_class(k::REVERSED));
+        Ok(Some(tuple(vec![class, tuple(vec![self.list.to_v()]), V::Int(self.left as i64 - 1)])))
     }
 }

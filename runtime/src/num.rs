@@ -394,11 +394,23 @@ pub fn round_to(x: f64, digits: i64) -> R<f64> {
             Err(_) => x,
         });
     }
-    if digits < -308 {
-        return Ok(if x < 0.0 { -0.0 } else { 0.0 });
+    // The digits of the whole part, where those that go decide how the rest is rounded
+    let whole = format!("{:.0}", x.abs().trunc());
+    let gone = digits.unsigned_abs() as usize;
+    let mut out = 0.0;
+    if digits >= -308 && gone <= whole.len() {
+        let (kept, rest) = whole.split_at(whole.len() - gone);
+        let first = rest.bytes().next().unwrap_or(b'0');
+        let more = rest.bytes().skip(1).any(|c| c != b'0') || x.fract() != 0.0;
+        let odd = kept.bytes().last().is_some_and(|c| c % 2 == 1);
+        let up = first > b'5' || first == b'5' && (more || odd);
+        let kept = Big::parse(kept, 10).unwrap_or(Big::from_i64(0)).add(&Big::from_i64(up as i64));
+        out = format!("{}e{}", kept.text(10), gone).parse::<f64>().unwrap_or(0.0);
+        if out.is_infinite() {
+            return Err(raise(k::OVERFLOW_ERROR, "rounded value too large to represent"));
+        }
     }
-    let unit = 10f64.powi((-digits) as i32);
-    Ok(half_even(x / unit) * unit)
+    Ok(if x.is_sign_negative() { -out } else { out })
 }
 
 // round() of an int to tens, hundreds and so on

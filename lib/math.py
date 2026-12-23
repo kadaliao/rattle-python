@@ -20,21 +20,27 @@ def floor(x):
         return floor_float(x)
     if isinstance(x, int):
         return x
-    return x.__floor__()
+    if hasattr(type(x), "__floor__"):
+        return x.__floor__()
+    return floor_float(x)
 
 def ceil(x):
     if isinstance(x, float):
         return ceil_float(x)
     if isinstance(x, int):
         return x
-    return x.__ceil__()
+    if hasattr(type(x), "__ceil__"):
+        return x.__ceil__()
+    return ceil_float(x)
 
 def trunc(x):
     if isinstance(x, float):
         return trunc_float(x)
     if isinstance(x, int):
         return x
-    return x.__trunc__()
+    if hasattr(type(x), "__trunc__"):
+        return x.__trunc__()
+    raise TypeError(f"type {type(x).__name__} doesn't define __trunc__ method")
 
 def isnan(x):
     return x != x
@@ -120,6 +126,29 @@ def prod(xs, *, start=1):
 
 def sumprod(p, q):
     return sum(a * b for a, b in zip(p, q, strict=True))
+
+def fma(x, y, z, /):
+    x, y, z = float(x), float(y), float(z)
+    if isinf(x) or isinf(y) or isnan(x) or isnan(y) or isnan(z):
+        r = x * y + z
+        if isnan(r) and not (isnan(x) or isnan(y) or isnan(z)):
+            raise ValueError("invalid operation in fma")
+        return r
+    if isinf(z):
+        return z
+    if x == 0.0 or y == 0.0:
+        return x * y + z
+    a, b = x.as_integer_ratio()
+    c, d = y.as_integer_ratio()
+    e, f = z.as_integer_ratio()
+    top = a * c * f + e * b * d
+    if top == 0:
+        return 0.0
+    try:
+        r = top / (b * d * f)
+    except OverflowError:
+        raise OverflowError("overflow in fma")
+    return r if r != 0.0 else copysign(0.0, 1.0 if top > 0 else -1.0)
 
 def ulp(x, /):
     x = fabs(x)

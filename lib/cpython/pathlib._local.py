@@ -1,4 +1,3 @@
-# Taken from CPython 3.13 with changes: see scripts/library.py.
 import io
 import ntpath
 import operator
@@ -625,7 +624,7 @@ class Path(PathBase, PurePath):
         sys.audit("pathlib.Path.walk", self, on_error, follow_symlinks)
         root_dir = str(self)
         if not follow_symlinks:
-            follow_symlinks = False
+            follow_symlinks = os._walk_symlinks_as_files
         results = os.walk(root_dir, top_down, on_error, follow_symlinks)
         for path_str, dirnames, filenames in results:
             if root_dir == '.':

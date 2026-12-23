@@ -1,6 +1,6 @@
 // Written by scripts/names.py: the attribute names that the runtime knows.
 
-const NAME_COUNT: usize = 315;
+const NAME_COUNT: usize = 332;
 
 pub const NAME_TEXTS: [&str; NAME_COUNT] = [
     "capitalize", "casefold", "center", "count", "encode", "endswith", "expandtabs", "find", "format", "format_map",
@@ -39,5 +39,7 @@ pub const NAME_TEXTS: [&str; NAME_COUNT] = [
     "__firstlineno__", "__next_in_mro__", "asend", "athrow", "aclose", "object", "reason", "end", "co_name",
     "co_qualname", "co_varnames", "co_argcount", "co_posonlyargcount", "co_kwonlyargcount", "co_flags", "co_filename",
     "co_firstlineno", "co_consts", "co_names", "co_freevars", "co_nlocals", "__callback__", "tobytes", "tolist",
-    "release", "toreadonly", "cast", "readable", "writable", "seekable", "readinto", "detach",
+    "release", "toreadonly", "cast", "readable", "writable", "seekable", "readinto", "detach", "__getnewargs__",
+    "__getnewargs_ex__", "__classcell__", "__base__", "__buffer__", "nbytes", "resize", "indices", "peek", "read1",
+    "readall", "readinto1", "getbuffer", "reconfigure", "__parameters__", "__mro_entries__", "obj",
 ];

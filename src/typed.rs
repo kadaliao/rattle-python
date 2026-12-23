@@ -161,7 +161,7 @@ impl Gen {
         if !self.typed_names.iter().any(|k| k.0.as_str() == name) {
             return Ok(());
         }
-        let (again, next) = crate::parser::parse(src, self.next_id)?;
+        let (again, next) = crate::private::parse(src, self.next_id)?;
         self.next_id = next;
         let (mut from, mut to) = (Vec::new(), Vec::new());
         defs_in(body, &mut from);

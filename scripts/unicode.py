@@ -4,14 +4,28 @@
 Writes the module unicodedata, with the tables that CPython 3.13 has: run it with that version. Writes
 lib/characters.txt as well, the names that the compiler looks up for \\N{..}.
 """
+import inspect
+import itertools
 import pathlib
 import sys
 import unicodedata as u
+
+from test import test_ucn
 
 ALIASES = {"NULL": 0, "ALERT": 7, "BACKSPACE": 8, "CHARACTER TABULATION": 9, "TAB": 9, "HORIZONTAL TABULATION": 9, "LINE FEED": 10,
     "NEW LINE": 10, "LF": 10, "LINE TABULATION": 11, "FORM FEED": 12, "CARRIAGE RETURN": 13, "CR": 13, "ESCAPE": 27, "ESC": 27, "DELETE": 127,
     "NEXT LINE": 133, "NBSP": 160, "ZWSP": 0x200b, "ZWJ": 0x200d, "ZWNJ": 0x200c, "LRM": 0x200e, "RLM": 0x200f, "BOM": 0xfeff,
     "BYTE ORDER MARK": 0xfeff}
+# The other names of characters have no list in the module, but it finds them.
+LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+others = ["".join(p) for size in (2, 3, 4) for p in itertools.product(LETTERS, repeat=size)] + ["NNBSP", "ZWNBSP"]
+others += [f"{kind}{i}" for kind in ("VS", "FVS", "DC", "SS", "PU") for i in range(300)]
+others += [line.split("'")[1] for line in inspect.getsource(test_ucn.UnicodeNamesTest.test_aliases).splitlines() if "', 0x" in line]
+for name in others:
+    try:
+        ALIASES.setdefault(name, ord(u.lookup(name)))
+    except (KeyError, TypeError):
+        pass
 names = [(code, name) for name, code in ALIASES.items() if u.lookup(name) == chr(code)]
 names += [(c, u.name(chr(c))) for c in range(0x110000) if u.name(chr(c), "")[:8] not in ("", "CJK UNIF", "HANGUL S")]
 (pathlib.Path(__file__).parent.parent / "lib/characters.txt").write_text("".join(f"{c:x} {n}\n" for c, n in names))
@@ -89,6 +103,18 @@ runs("_MIRRORED", lambda c: str(u.mirrored(chr(c))))
 table("_DECOMPOSITION", " ".join(decompositions))
 table("_EXCLUDED", " ".join(exclusions))
 table("_NUMBERS", " ".join(numbers))
+
+# How the characters of Unicode 3.2 differ, which the names of the internet need
+old = u.ucd_3_2_0
+for name, of in (("CATEGORY", "category"), ("BIDIRECTIONAL", "bidirectional"), ("COMBINING", "combining"), ("WIDTH", "east_asian_width"),
+        ("MIRRORED", "mirrored")):
+    then, now = getattr(old, of), getattr(u, of)
+    runs("_OLD_" + name, lambda c: "=" if then(chr(c)) == now(chr(c)) else str(then(chr(c))))
+table("_OLD_PARTS", " ".join(f"{number(c)}:{','.join(number(ord(x)) for x in old.normalize('NFD', chr(c)))}" for c in range(sys.maxunicode + 1)
+    if old.normalize("NFD", chr(c)) != u.normalize("NFD", chr(c)) and old.category(chr(c)) != "Cn"))
+table("_OLD_NUMBERS", " ".join(f"{number(c)}:{'' if old.numeric(chr(c), None) is None else int(old.numeric(chr(c)))}" for c in range(sys.maxunicode + 1)
+    if old.numeric(chr(c), None) != u.numeric(chr(c), None) and old.category(chr(c)) != "Cn"))
+print(f"_OLD_DECIMALS = {''.join(chr(c) for c in range(sys.maxunicode + 1) if old.decimal(chr(c), None) is not None and u.decimal(chr(c), None) is None)!a}")
 print('''
 class _Runs:
     def __init__(self, parts):
@@ -189,6 +215,10 @@ def _load():
             _joined[parts] = chr(at)
 
 def decomposition(chr, /):
+    if "\uac00" <= chr <= "\ud7a3":
+        out = []
+        _take_apart(chr, False, out, _parts)
+        return " ".join([f"{ord(x):04X}" for x in out])
     if not _parts:
         _load()
     if chr not in _parts:
@@ -197,7 +227,7 @@ def decomposition(chr, /):
     codes = " ".join([f"{ord(x):04X}" for x in parts])
     return f"<{tag}> {codes}" if tag else codes
 
-def _take_apart(c, compatible, out):
+def _take_apart(c, compatible, out, table):
     n = ord(c)
     if 0xAC00 <= n < 0xD7A4:
         n -= 0xAC00
@@ -206,21 +236,21 @@ def _take_apart(c, compatible, out):
         if n % 28:
             out.append(chr(0x11A7 + n % 28))
         return
-    if c in _parts:
-        tag, parts = _parts[c]
+    if c in table:
+        tag, parts = table[c]
         if compatible or not tag:
             for x in parts:
-                _take_apart(x, compatible, out)
+                _take_apart(x, compatible, out, table)
             return
     out.append(c)
 
-def _decomposed(text, compatible):
+def _decomposed(text, compatible, table):
     out = []
     for c in text:
         if c < "\\x80":
             out.append(c)
         else:
-            _take_apart(c, compatible, out)
+            _take_apart(c, compatible, out, table)
     # Marks that follow a character go in the order of their classes.
     i = 0
     while i < len(out):
@@ -235,22 +265,22 @@ def _decomposed(text, compatible):
         i = end
     return out
 
-def _pair(a, b):
+def _pair(a, b, joined):
     x, y = ord(a), ord(b)
     if 0x1100 <= x < 0x1113 and 0x1161 <= y < 0x1176:
         return chr(0xAC00 + ((x - 0x1100) * 21 + (y - 0x1161)) * 28)
     if 0xAC00 <= x < 0xD7A4 and (x - 0xAC00) % 28 == 0 and 0x11A7 < y < 0x11C3:
         return chr(x + y - 0x11A7)
-    return _joined.get(a + b)
+    return joined.get(a + b)
 
-def _composed(chars):
+def _composed(chars, joined):
     out = []
     start = -1
     last = 0
     for c in chars:
         kind = 0 if c < "\\u0300" else combining(c)
         if start >= 0 and (last < kind or last == 0 and start == len(out) - 1):
-            both = _pair(out[start], c)
+            both = _pair(out[start], c, joined)
             if both is not None:
                 out[start] = both
                 continue
@@ -267,8 +297,8 @@ def normalize(form, unistr, /):
         return unistr
     if not _parts:
         _load()
-    chars = _decomposed(unistr, "K" in form)
-    return "".join(chars) if form[-1] == "D" else _composed(chars)
+    chars = _decomposed(unistr, "K" in form, _parts)
+    return "".join(chars) if form[-1] == "D" else _composed(chars, _joined)
 
 def is_normalized(form, unistr, /):
     return normalize(form, unistr) == unistr
@@ -283,4 +313,113 @@ def name(chr, default=_NONE, /):
     return default
 
 def lookup(name, /):
-    raise KeyError(f"undefined character name '{name}'")''')
+    raise KeyError(f"undefined character name '{name}'")
+
+class UCD:
+    """The characters as they were in Unicode 3.2"""
+    unidata_version = "3.2.0"
+
+    def __init__(self, made=False):
+        if not made:
+            raise TypeError("cannot create 'unicodedata.UCD' instances")
+        self._category = _Runs(_OLD_CATEGORY)
+        self._bidirectional = _Runs(_OLD_BIDIRECTIONAL)
+        self._combining = _Runs(_OLD_COMBINING)
+        self._width = _Runs(_OLD_WIDTH)
+        self._mirrored = _Runs(_OLD_MIRRORED)
+        self._parts = None
+        self._joined = None
+        self._numbers = None
+
+    def category(self, chr, /):
+        old = self._category.find(chr)
+        return category(chr) if old == "=" else old
+
+    def bidirectional(self, chr, /):
+        old = self._bidirectional.find(chr)
+        return bidirectional(chr) if old == "=" else old
+
+    def combining(self, chr, /):
+        old = self._combining.find(chr)
+        return combining(chr) if old == "=" else int(old)
+
+    def east_asian_width(self, chr, /):
+        old = self._width.find(chr)
+        return east_asian_width(chr) if old == "=" else old
+
+    def mirrored(self, chr, /):
+        old = self._mirrored.find(chr)
+        return mirrored(chr) if old == "=" else int(old)
+
+    def _load(self):
+        if not _parts:
+            _load()
+        changed = {}
+        for piece in "".join(_OLD_PARTS).split(" "):
+            c, _, codes = piece.partition(":")
+            changed[chr(int(c, 36))] = "".join([chr(int(x, 36)) for x in codes.split(",")])
+        parts = {}
+        for c, (tag, text) in _parts.items():
+            if self.category(c) != "Cn":
+                parts[c] = (tag, changed.get(c, text))
+        self._joined = {text: c for text, c in _joined.items() if self.category(c) != "Cn"}
+        self._parts = parts
+
+    def decomposition(self, chr, /):
+        return "" if self.category(chr) == "Cn" else decomposition(chr)
+
+    def normalize(self, form, unistr, /):
+        if form not in ("NFC", "NFD", "NFKC", "NFKD"):
+            raise ValueError("invalid normalization form")
+        if unistr.isascii():
+            return unistr
+        if self._parts is None:
+            self._load()
+        chars = _decomposed(unistr, "K" in form, self._parts)
+        return "".join(chars) if form[-1] == "D" else _composed(chars, self._joined)
+
+    def is_normalized(self, form, unistr, /):
+        return self.normalize(form, unistr) == unistr
+
+    def _known(self, chr):
+        if self._numbers is None:
+            self._numbers = {}
+            for piece in "".join(_OLD_NUMBERS).split(" "):
+                c, _, value = piece.partition(":")
+                self._numbers[int(c, 36)] = value
+        return self._numbers.get(ord(chr))
+
+    def numeric(self, chr, default=_NONE, /):
+        old = self._known(chr)
+        if old:
+            return float(old)
+        if old is None and self.category(chr) != "Cn":
+            return numeric(chr, default)
+        if default is _NONE:
+            raise ValueError("not a numeric character")
+        return default
+
+    def decimal(self, chr, default=_NONE, /):
+        if chr in _OLD_DECIMALS:
+            return digit(chr)
+        if self._known(chr) is None and self.category(chr) != "Cn":
+            return decimal(chr, default)
+        if default is _NONE:
+            raise ValueError("not a decimal")
+        return default
+
+    def digit(self, chr, default=_NONE, /):
+        # CPython takes this one from the new characters.
+        return digit(chr, default)
+
+    def name(self, chr, default=_NONE, /):
+        if self.category(chr) != "Cn":
+            return name(chr, default)
+        if default is _NONE:
+            raise ValueError("no such name")
+        return default
+
+    def lookup(self, name, /):
+        return lookup(name)
+
+ucd_3_2_0 = UCD(True)''')

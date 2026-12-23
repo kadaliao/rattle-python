@@ -4,9 +4,8 @@
 // grows any more, and then the code of the last walk is right.
 
 use crate::ast::*;
-use crate::modules::NATIVES;
 use crate::names::NAME_TEXTS;
-use crate::scope::{any_expr, stmt_blocks, stmt_exprs, Scan};
+use crate::scope::{any_expr, Scan};
 use crate::types::*;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -68,7 +67,6 @@ pub struct Final {
     pub id: usize,
     // Whether a return, break or continue passes through it
     pub used: [bool; 3],
-    pub errs: usize,
 }
 
 // The function whose code is being written
@@ -82,10 +80,16 @@ pub struct Fun {
     pub handled: Vec<String>,
     // The globals that it reads once at its start
     pub once: Vec<usize>,
+    // Whether the function runs a module
+    pub starts: bool,
+    // Names in the target of a comprehension that have no value yet
+    pub later: Vec<Sym>,
     pub keeps_ret: bool,
     pub uses_g: bool,
     // The names of the class body that is open
     pub body: Vec<(usize, String)>,
+    // Whether the block that was just written always leaves: what follows it never runs
+    pub over: bool,
 }
 
 pub struct Gen {
@@ -119,6 +123,12 @@ pub struct Gen {
     pub typed_names: Vec<crate::typed::DefKey>,
     pub typed_rounds: usize,
     // The classes that arguments without an annotation are likely to be of, by function and place
+    // Where key functions are that need a function of their own, though sort() mostly takes them apart: module and line
+    pub whole_keys: Vec<(String, usize)>,
+    // Classes of the library that the program turned out to use, and those that didn't count for a type because
+    // nothing had read them so far
+    pub live_classes: Vec<ClassKey>,
+    pub thought_dead: std::cell::RefCell<Vec<usize>>,
     pub guesses: Vec<(crate::typed::DefKey, usize, ClassKey)>,
     // The functions that are values, but have calls that know more about their arguments
     pub known_calls: Vec<usize>,
@@ -130,8 +140,8 @@ pub struct Gen {
     pub typed_of: HashMap<usize, usize>,
     // The classes whose objects may have a field, by its name
     pub owners: HashMap<Sym, Vec<usize>>,
-    // The methods of classes that aren't structs, with their module
-    pub dyn_defs: Vec<(usize, Sym)>,
+    // The methods of classes that aren't structs, with their module and class
+    pub dyn_defs: Vec<(usize, Option<usize>, Sym)>,
     // The call that something waits for, and whether its code does that itself
     pub direct: Option<usize>,
     pub awaited: bool,
@@ -178,6 +188,8 @@ pub struct Gen {
     pub any_class: bool,
     // Whether the program may have slices as values: it says `slice`, or has a class with items
     pub has_slices: bool,
+    // The module that a name is read from, for the error if it has no value
+    pub asked_from: Option<String>,
     // The classes whose __getitem__ is given slices
     pub sliced: HashSet<usize>,
     // Whether the class that is asked for now is only compared
@@ -214,6 +226,10 @@ pub struct Gen {
     // Whether the program runs Python that it only has as text, and the modules that its texts import
     pub runs_text: bool,
     pub text_names: Vec<String>,
+    // The names that its texts read attributes of, which may be those of modules
+    pub text_reads: std::collections::HashSet<Sym>,
+    // The names in annotations that are texts, and whether they stand after a dot
+    pub hint_names: HashMap<Sym, bool>,
     pub late_starts: Vec<String>,
     // Strings that look like names of modules, with the module that has each
     pub late_names: Vec<(String, usize)>,
@@ -221,6 +237,10 @@ pub struct Gen {
     pub late_importers: Vec<usize>,
     pub late_seen: std::collections::HashSet<(String, usize)>,
     pub late_modules: Vec<usize>,
+    // Whether anything asks which module is running
+    pub asks_module: bool,
+    // `ast`, for a program that also runs text: compile() of a syntax tree asks it for the text
+    pub tree_module: Option<usize>,
 }
 
 pub fn fresh_fun(unit: usize) -> Fun {
@@ -228,20 +248,16 @@ pub fn fresh_fun(unit: usize) -> Fun {
         unit,
         errs: Vec::new(),
         loops: Vec::new(),
+        over: false,
         finals: Vec::new(),
         handled: Vec::new(),
         once: Vec::new(),
+        starts: false,
+        later: Vec::new(),
         keeps_ret: false,
         uses_g: false,
         body: Vec::new(),
     }
-}
-
-fn is_reserved(name: &str) -> bool {
-    let words = "as break const continue crate dyn else enum extern false fn for if impl in let loop match mod move mut pub \
-        ref return self Self static struct super trait true type unsafe use where while async await abstract become box do \
-        final macro override priv typeof unsized virtual yield try gen";
-    words.split_whitespace().any(|w| w == name)
 }
 
 // A Python name as a part of a Rust one
@@ -261,7 +277,7 @@ pub fn mangle(name: &str) -> String {
 
 // About how many fields a struct of globals has in a program that needs several, and from how many variables on it does
 const FIELDS: usize = 250;
-const MANY: usize = 2000;
+const MANY: usize = 1500;
 
 // Writes the struct Globals, with a struct for each part that a field's name begins with. Returns the first values.
 fn write_fields(fields: &[(String, String, String)], out: &mut String) -> String {
@@ -382,6 +398,9 @@ impl Gen {
             unions: Vec::new(),
             typed_names: Vec::new(),
             typed_rounds: 0,
+            whole_keys: Vec::new(),
+            live_classes: Vec::new(),
+            thought_dead: std::cell::RefCell::new(Vec::new()),
             guesses: Vec::new(),
             known_calls: Vec::new(),
             again: false, starts_again: false, many_vars: false,
@@ -421,6 +440,7 @@ impl Gen {
             module_sets: Vec::new(),
             any_class: false,
             has_slices: false,
+            asked_from: None,
             sliced: HashSet::new(),
             only_compared: false,
             sure_sets: HashMap::new(),
@@ -445,7 +465,11 @@ impl Gen {
             late_seen: std::collections::HashSet::new(),
             runs_text: false,
             text_names: Vec::new(),
+            text_reads: std::collections::HashSet::new(),
+            hint_names: HashMap::new(),
             late_modules: Vec::new(),
+            asks_module: false,
+            tree_module: None,
         }
     }
 
@@ -823,7 +847,7 @@ impl Gen {
             self.units[u].reached = true;
             self.order.push(u);
             let module = &self.modules[self.units[u].module];
-            if module.library && module.name.as_str() == "dataclasses" && matches!(self.units[u].name.text().as_str(),
+            if module.library && module.name.as_str() == "dataclasses" && matches!(crate::private::shown(self.units[u].name).as_str(),
                 "fields" | "is_dataclass" | "_is_dataclass_instance" | "asdict" | "astuple" | "replace") {
                 self.dataclass_tools = true;
             }
@@ -881,7 +905,7 @@ impl Gen {
 
     pub fn class_name(&self, c: usize) -> String {
         let f = self.classes[c].family;
-        format!("C{}_{}", f, mangle(&self.classes[f].name.text()))
+        format!("C{}_{}", f, mangle(&crate::private::shown(self.classes[f].name)))
     }
 
     // The Rust type for a Python type
@@ -927,7 +951,7 @@ impl Gen {
             Ty::Dict(_, _) => "dict".to_string(),
             Ty::Iter(_) => "generator".to_string(),
             Ty::Tuple(_) => "tuple".to_string(),
-            Ty::Inst(c) => self.classes[*c].name.text().to_string(),
+            Ty::Inst(c) => crate::private::shown(self.classes[*c].name).to_string(),
             Ty::Func(_) | Ty::Native(_) => "function".to_string(),
             Ty::Class(_) => "type".to_string(),
             Ty::Module(_) => "module".to_string(),
@@ -1406,7 +1430,9 @@ impl Gen {
             }
             let var = &self.vars[v];
             let is_module = self.units[self.fun.unit].kind == UnitKind::Module;
-            if !is_module && var.sure && !var.flagged && var.sets == 1 && !var.looped {
+            // A module that the function itself runs has no values yet where the function begins.
+            let late = self.fun.starts && self.units[var.unit].module != self.units[self.fun.unit].module;
+            if !is_module && var.sure && !var.flagged && var.sets == 1 && !var.looped && (!late || self.fun.once.contains(&v)) {
                 if !self.fun.once.contains(&v) {
                     self.fun.once.push(v);
                 }
@@ -1453,6 +1479,9 @@ impl Gen {
 
     fn shown_name(&self, v: usize) -> String {
         let name = self.vars[v].name.text();
+        if let Some(from) = &self.asked_from {
+            return format!("{}{}", from, name);
+        }
         match name.split('%').next() {
             Some(n) => n.to_string(),
             None => name.to_string(),
@@ -1561,7 +1590,7 @@ impl Gen {
     }
 
     pub fn unit_name(&self, u: usize) -> String {
-        format!("{}_{}", mangle(&self.units[u].name.text()).trim_start_matches('_'), u).replace("lambda_", "f")
+        format!("{}_{}", mangle(&crate::private::shown(self.units[u].name)).trim_start_matches('_'), u).replace("lambda_", "f")
     }
 
     // Calls a unit. `args` has the code of each parameter that isn't single.
@@ -1655,7 +1684,16 @@ impl Gen {
         if let Some(text) = doc_of(&def.body) {
             attrs.push(format!("(n::__doc__, V::Str(Str::new({})))", quote(&text)));
         }
-        if self.modules[self.units[u].module].hints {
+        if !def.types.is_empty() {
+            let mut types = Vec::new();
+            for x in def.types.iter() {
+                let v = self.expr(x)?;
+                types.push(self.dynamic(&v)?);
+            }
+            attrs.push(format!("(n::__type_params__, tuple(vec![{}]))", types.join(", ")));
+        }
+        let owner = &self.modules[self.units[u].module];
+        if owner.hints || owner.hint_texts {
             let mut hints = Vec::new();
             for p in def.params.iter() {
                 if let Some(typ) = &p.typ {
@@ -1726,7 +1764,7 @@ impl Gen {
             self.write_genexp(u)?;
         } else {
             self.block(&def.body)?;
-            ends = def.body.iter().any(|s| ends_block(s));
+            ends = self.fun.over;
         }
         let body = std::mem::replace(&mut self.out, String::new());
 
@@ -1934,6 +1972,12 @@ impl Gen {
             if self.units[u].recursive {
                 continue;
             }
+            // str() and repr() call these without a note in `calls`.
+            if self.units[u].def.name.is("__repr__") || self.units[u].def.name.is("__str__") {
+                self.units[u].recursive = true;
+                self.change("a method that shows an object");
+                continue;
+            }
             let mut seen = vec![false; self.units.len()];
             let mut open = self.units[u].calls.clone();
             while let Some(v) = open.pop() {
@@ -1965,6 +2009,12 @@ impl Gen {
         let mut rounds = 0;
         let functions = loop {
             self.changed = false;
+            if let Some(m) = self.tree_module.filter(|m| self.modules[*m].used && !self.late_modules.contains(m)) {
+                self.late_modules.push(m);
+                self.late_modules.sort();
+                self.modules[m].as_value = true;
+                self.change("syntax trees");
+            }
             let functions = self.walk()?;
             let classes = self.write_classes()?;
             if self.dataclass_tools && !self.dynamic_names.contains(&all_dataclasses()) {
@@ -1974,6 +2024,7 @@ impl Gen {
             if self.united {
                 return Err(crate::classes::RESTART.to_string());
             }
+            self.check_dead()?;
             self.settle_needs(rounds > 60);
             rounds += 1;
             if !self.changed {
@@ -1990,6 +2041,18 @@ impl Gen {
         };
         let (functions, classes) = functions;
         self.write_program(unit, functions, classes)
+    }
+
+    // Starts again if a class counts after all: the types that were found without it may be wrong.
+    fn check_dead(&mut self) -> C<()> {
+        for c in self.thought_dead.borrow().clone() {
+            if self.is_live(Some(c)) {
+                let keys = self.class_keys(c);
+                self.live_classes.extend(keys);
+                self.again = true;
+            }
+        }
+        if self.again { Err(crate::classes::RESTART.to_string()) } else { Ok(()) }
     }
 
     // Once `keep` is set, a function goes on to get a variable that it needed before, so that this ends.
@@ -2082,7 +2145,7 @@ impl Gen {
             let file = self.modules[self.units[u].module].file.clone();
             out.push_str(&format!(
                 "static SIG_{}: Sig = Sig {{ name: {}, params: &[{}], plain: {}, flags: {}, file: {}, line: {} }};\n",
-                u, quote(&self.units[u].name.text()), params.join(", "), count, flags, quote(&file), def.line));
+                u, quote(&crate::private::shown(self.units[u].name)), params.join(", "), count, flags, quote(&file), def.line));
         }
         // Globals
         // Each as its name, its type and its first value
@@ -2162,7 +2225,7 @@ impl Gen {
             for m in self.late_modules.clone() {
                 let mut starts = String::new();
                 for p in crate::modules::prefixes(&self.modules[m].name.clone()) {
-                    if let Some(m) = self.module_named(&p) {
+                    if let Some(m) = self.module_named(&p).filter(|m| *m != 0) {
                         starts.push_str(&format!("if !g.{}.get() {{ start_{}(g)?; }} ", self.program_code("started", m), m));
                     }
                 }
@@ -2299,8 +2362,4 @@ fn indent(code: &str) -> String {
         out.pop();
     }
     out
-}
-
-pub fn native_name(i: usize) -> &'static str {
-    NATIVES[i].0
 }

@@ -167,6 +167,16 @@ pub struct Property {
     pub set: V,
     pub del: V,
     pub doc: RefCell<Option<V>>,
+    // The name that it has in its class
+    pub name: RefCell<Option<V>>,
+    // What it is, for a name of `__slots__`
+    pub slot: Option<Slot>,
+}
+
+// The place for an attribute in the objects of a class
+pub struct Slot {
+    pub name: u32,
+    pub class: Str,
 }
 
 // The objects of the program's own structs
@@ -194,6 +204,9 @@ pub trait Object: 'static {
         None
     }
     fn as_array(&self) -> Option<&Array> {
+        None
+    }
+    fn as_view(&self) -> Option<&View> {
         None
     }
     // What an object of the module `decimal` is: a number, a context, or the flags or traps of one
@@ -247,6 +260,20 @@ pub trait Value: Clone + 'static {
     // Whether comparing and hashing never runs code of the program
     fn is_plain() -> bool {
         false
+    }
+    // Whether comparing this value may run code of the program
+    #[inline]
+    fn runs(&self) -> bool {
+        !Self::is_plain()
+    }
+    // Whether both are the same object, as `is` says
+    fn is(&self, other: &Self) -> bool {
+        matches!(self.equal(other), Ok(true))
+    }
+    // Whether both are equal, or None if finding that out may run code of the program
+    #[inline]
+    fn equal_at_once(&self, other: &Self) -> Option<bool> {
+        if self.runs() || other.runs() { None } else { self.equal(other).ok() }
     }
     fn sort(items: Vec<Self>, reverse: bool) -> R<Vec<Self>> {
         merge_sort(items, reverse)
@@ -335,6 +362,29 @@ impl Value for V {
     }
     fn truth(&self) -> R<bool> {
         truth(self)
+    }
+    #[inline]
+    fn runs(&self) -> bool {
+        match self {
+            V::Inst(i) => !i.class().is_plainly_equal(),
+            V::Obj(_) | V::Class(_) => true,
+            V::Tuple(items) => items.iter().any(|x| x.runs()),
+            V::Frozen(items) => items.items().iter().any(|x| x.runs()),
+            _ => false,
+        }
+    }
+    fn is(&self, other: &V) -> bool {
+        same(self, other)
+    }
+    #[inline]
+    fn equal_at_once(&self, other: &V) -> Option<bool> {
+        match (self, other) {
+            (V::Int(x), V::Int(y)) => Some(*x == *y),
+            (V::Str(x), V::Str(y)) => Some(x.same(y)),
+            (V::None, V::None) => Some(true),
+            (V::Tuple(x), V::Tuple(y)) => if Rc::ptr_eq(x, y) { Some(true) } else { equal_items_at_once(x, y) },
+            _ => if self.runs() || other.runs() { None } else { eq(self, other).ok() },
+        }
     }
     #[inline]
     fn slot_hash(&self) -> R<u64> {
@@ -613,6 +663,26 @@ impl<T: Value> Value for Option<T> {
     fn is_plain() -> bool {
         T::is_plain()
     }
+    fn runs(&self) -> bool {
+        match self {
+            Some(v) => v.runs(),
+            None => false,
+        }
+    }
+    fn is(&self, other: &Option<T>) -> bool {
+        match (self, other) {
+            (Some(a), Some(b)) => a.is(b),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+    fn equal_at_once(&self, other: &Option<T>) -> Option<bool> {
+        match (self, other) {
+            (Some(a), Some(b)) => a.equal_at_once(b),
+            (None, None) => Some(true),
+            _ => Some(false),
+        }
+    }
 }
 
 impl<T: Typed> Value for Rc<T> {
@@ -644,6 +714,9 @@ impl<T: Typed> Value for Rc<T> {
     }
     fn truth(&self) -> R<bool> {
         T::truth_of(self)
+    }
+    fn is(&self, other: &Rc<T>) -> bool {
+        Rc::ptr_eq(self, other)
     }
 }
 
@@ -719,6 +792,21 @@ macro_rules! tuple {
             }
             fn is_plain() -> bool {
                 true $(&& $name::is_plain())*
+            }
+            fn runs(&self) -> bool {
+                false $(|| self.$i.runs())*
+            }
+            fn is(&self, other: &Self) -> bool {
+                true $(&& self.$i.is(&other.$i))*
+            }
+            fn equal_at_once(&self, other: &Self) -> Option<bool> {
+                $(
+                    let found = self.$i.equal_at_once(&other.$i);
+                    if found != Some(true) {
+                        return found;
+                    }
+                )*
+                Some(true)
             }
         }
     };

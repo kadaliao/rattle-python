@@ -87,6 +87,8 @@ impl Sum {
     pub fn new(from: V) -> R<Sum> {
         let floats = match &from {
             V::Str(_) => return Err(type_error("sum() can't sum strings [use ''.join(seq) instead]")),
+            V::Bytes(_) => return Err(type_error("sum() can't sum bytes [use b''.join(seq) instead]")),
+            V::ByteArray(_) => return Err(type_error("sum() can't sum bytearray [use b''.join(seq) instead]")),
             V::Float(x) => Some(FloatSum::new(*x)),
             _ => None,
         };
@@ -294,6 +296,9 @@ fn min_max(args: &[V], kw: &[Kw], largest: bool) -> R<V> {
     if args.is_empty() {
         return Err(type_error(&format!("{} expected at least 1 argument, got 0", name)));
     }
+    if args.len() > 1 && keyword(kw, "default").is_some() {
+        return Err(type_error(&format!("Cannot specify a default for {}() with multiple positional arguments", name)));
+    }
     let found = match keyword(kw, "key") {
         None | Some(V::None) => best(items, largest)?,
         Some(f) => best_by(items, |x| call(&f, &[x.clone()], &[]), largest)?,
@@ -365,14 +370,19 @@ pub fn b_divmod(args: &[V], _kw: &[Kw]) -> R<V> {
 }
 
 pub fn b_enumerate(args: &[V], kw: &[Kw]) -> R<V> {
-    let from = match args.get(1) {
-        Some(v) => to_index(v)?,
-        None => match keyword(kw, "start") {
-            Some(v) => to_index(&v)?,
-            None => 0,
-        },
+    let items = match args.get(0).cloned().or_else(|| keyword(kw, "iterable")) {
+        Some(items) => items,
+        None => return Err(type_error("enumerate() missing required argument 'iterable' (pos 1)")),
     };
-    Ok(V::Iter(enumerate_v(each(arg("enumerate", args, 0)?)?, from)))
+    let from = match args.get(1).cloned().or_else(|| keyword(kw, "start")) {
+        Some(from) => match plain(&from) {
+            V::Int(i) if i < i64::MAX / 2 => i,
+            from @ (V::Int(_) | V::Big(_)) => return Ok(V::Iter(Iter::new(Counted { items: each(&items)?, at: from }))),
+            _ => to_index(&from)?,
+        },
+        None => 0,
+    };
+    Ok(V::Iter(enumerate_v(each(&items)?, from)))
 }
 
 pub fn b_zip(args: &[V], kw: &[Kw]) -> R<V> {
@@ -403,6 +413,7 @@ pub fn b_reversed(args: &[V], _kw: &[Kw]) -> R<V> {
 
 pub fn b_iter(args: &[V], _kw: &[Kw]) -> R<V> {
     match args.get(1) {
+        Some(_) if !truth(&b_callable(&[args[0].clone()], &[])?)? => Err(type_error("iter(v, w): v must be callable")),
         Some(stop) => Ok(iter_until(&args[0], stop)),
         None => iter(arg("iter", args, 0)?),
     }
@@ -562,6 +573,23 @@ pub fn open_files() -> V {
 }
 
 pub fn b_open(args: &[V], kw: &[Kw]) -> R<V> {
+    let named = keyword(kw, "buffering");
+    let raw = match (args.get(2), &named) {
+        (Some(v), _) | (None, Some(v)) => to_index(v)? == 0,
+        _ => false,
+    };
+    match open_any(args, kw)? {
+        V::File(f) if raw => {
+            if !f.is_binary() {
+                return Err(value_error("can't have unbuffered text I/O"));
+            }
+            Ok(V::File(f.unbuffered()))
+        }
+        file => Ok(file),
+    }
+}
+
+fn open_any(args: &[V], kw: &[Kw]) -> R<V> {
     let part = |i: usize, name: &str| -> R<Option<Str>> {
         let named = keyword(kw, name);
         match (args.get(i), &named) {
@@ -577,6 +605,13 @@ pub fn b_open(args: &[V], kw: &[Kw]) -> R<V> {
         Some(v) => v,
         None => arg("open", args, 0)?.clone(),
     };
+    let given = file.clone();
+    let named = |v: V| {
+        if let (V::File(f), false) = (&v, matches!(given, V::Str(_))) {
+            f.rename(given.clone());
+        }
+        Ok(v)
+    };
     let file = match keyword(kw, "opener") {
         Some(opener) if !matches!(opener, V::None) => {
             // O_RDWR, O_WRONLY or O_RDONLY, with O_CREAT and O_TRUNC, O_APPEND or O_EXCL
@@ -589,15 +624,19 @@ pub fn b_open(args: &[V], kw: &[Kw]) -> R<V> {
     if let V::Int(fd) = file {
         // The number belongs to a file that os.open() made: what is open under the name goes on from here.
         if fd < 0 || fd > 2 {
+            let shared = match keyword(kw, "closefd").or(args.get(6).cloned()) {
+                Some(v) => !truth(&v)?,
+                None => false,
+            };
             let found = match open_files() {
-                V::Dict(all) => all.take(&file)?,
+                V::Dict(all) => if shared { all.find(&file)? } else { all.take(&file)? },
                 _ => None,
             };
-            let parts = match found {
+            let parts = match found.or(Some(file_numbered(fd))) {
                 Some(V::Tuple(parts)) if parts.len() == 2 => parts,
                 _ => return Err(raise_value(&new_exception(&builtin_class(k::OS_ERROR), &[V::Int(9), V::Str(Str::new("Bad file descriptor"))]))),
             };
-            call_method(n::close, &[parts[0].clone()], &[])?;
+            call_method(if shared { n::flush } else { n::close }, &[parts[0].clone()], &[])?;
             let mut how = mode.as_str().to_string();
             if how.contains('w') || how.contains('x') {
                 how = how.replace('w', "r").replace('x', "r").replace('+', "");
@@ -607,17 +646,28 @@ pub fn b_open(args: &[V], kw: &[Kw]) -> R<V> {
                 // The program has removed the file already, as those for temporary files do.
                 return memory_file(how.contains('b'));
             }
-            return open(&parts[1], &how, part(3, "encoding")?, part(4, "errors")?, part(5, "newline")?);
+            let file = open(&parts[1], &how, part(3, "encoding")?, part(4, "errors")?, part(5, "newline")?)?;
+            if let (V::File(f), false) = (&file, shared) {
+                f.set_number(fd);
+            }
+            return named(file);
         }
     }
-    open(&file, mode.as_str(), part(3, "encoding")?, part(4, "errors")?, part(5, "newline")?)
+    named(open(&file, mode.as_str(), part(3, "encoding")?, part(4, "errors")?, part(5, "newline")?)?)
 }
 
 pub fn b_exit(args: &[V], _kw: &[Kw]) -> R<V> {
     Err(raise_value(&new_exception(&builtin_class(k::SYSTEM_EXIT), args)))
 }
 
-pub fn b_breakpoint(_args: &[V], _kw: &[Kw]) -> R<V> {
+pub fn b_breakpoint(args: &[V], kw: &[Kw]) -> R<V> {
+    if let Ok(sys) = import_by_name(&V::Str(Str::new("sys"))) {
+        return match getattr(&sys, intern("breakpointhook")) {
+            Ok(hook) => call(&hook, args, kw),
+            Err(e) if e.is(k::ATTRIBUTE_ERROR) => Err(raise(k::RUNTIME_ERROR, "lost sys.breakpointhook")),
+            Err(e) => Err(e),
+        };
+    }
     Err(raise(k::RUNTIME_ERROR, "a compiled program has no debugger for breakpoint()"))
 }
 
@@ -633,6 +683,166 @@ pub const FUNCTIONS: &[(&str, Plain)] = &[
     ("hex", b_hex), ("oct", b_oct), ("bin", b_bin), ("format", b_format), ("dir", b_dir), ("vars", b_vars),
     ("input", b_input), ("open", b_open), ("exit", b_exit), ("breakpoint", b_breakpoint), ("__import__", b___import__),
 ];
+
+// How many arguments the builtin functions take, at least and at most, and which by name
+fn arity(name: &str) -> (usize, usize, &'static [&'static str]) {
+    const MANY: usize = usize::MAX;
+    match name {
+        "print" => (0, MANY, &["sep", "end", "file", "flush"]),
+        "min" | "max" => (1, MANY, &["key", "default"]),
+        "sum" => (1, 2, &["start"]),
+        "sorted" => (1, 1, &["key", "reverse"]),
+        "round" => (1, 2, &["ndigits", "number"]),
+        "pow" => (2, 3, &["base", "exp", "mod"]),
+        "isinstance" | "issubclass" | "divmod" | "hasattr" | "delattr" => (2, 2, &[]),
+        "iter" | "next" | "anext" | "format" => (1, 2, &[]),
+        "getattr" => (2, 3, &[]),
+        "setattr" => (3, 3, &[]),
+        "dir" | "vars" | "input" => (0, 1, &[]),
+        "len" | "repr" | "ascii" | "any" | "all" | "abs" | "callable" | "aiter" | "id" | "hash" | "ord" | "chr" | "hex" | "oct" | "bin" => (1, 1, &[]),
+        _ => (0, MANY, &["*"]),
+    }
+}
+
+// The function as a value, which looks at how many arguments it gets
+fn checked(name: &'static str, f: Plain) -> V {
+    let (least, most, named) = arity(name);
+    native(name, Rc::new(move |args: &[V], kw: &[Kw]| {
+        let count = args.len();
+        if count > most || count + kw.len() < least {
+            return Err(type_error(&if least == 1 && most == 1 {
+                format!("{}() takes exactly one argument ({} given)", name, count)
+            } else if least == most {
+                format!("{} expected {} arguments, got {}", name, least, count)
+            } else {
+                let (word, limit) = if count > most { ("most", most) } else { ("least", least) };
+                format!("{} expected at {} {} argument{}, got {}", name, word, limit, if limit == 1 { "" } else { "s" }, count)
+            }));
+        }
+        if !kw.is_empty() && named != ["*"] {
+            for (own, _) in kw.iter() {
+                if named.is_empty() {
+                    return Err(type_error(&format!("{}() takes no keyword arguments", name)));
+                }
+                if !named.contains(&own.as_str()) {
+                    return Err(type_error(&format!("{}() got an unexpected keyword argument '{}'", name, own.as_str())));
+                }
+            }
+        }
+        f(args, kw)
+    }))
+}
+
+// Refuses arguments that a builtin class doesn't take.
+pub fn check_class_args(id: u32, args: &[V], kw: &[Kw]) -> R<()> {
+    let (most, named): (usize, &[&str]) = match id {
+        k::BOOL | k::FLOAT | k::LIST | k::TUPLE | k::SET | k::FROZENSET | k::REVERSED => (1, &[]),
+        k::INT => (2, &["base"]),
+        k::COMPLEX => (2, &["real", "imag"]),
+        k::STR => (3, &["object", "encoding", "errors"]),
+        k::BYTES | k::BYTEARRAY => (3, &["source", "encoding", "errors"]),
+        k::DICT => (1, &["*"]),
+        k::RANGE | k::SLICE => (3, &[]),
+        k::FILTER => (2, &[]),
+        k::MAP => (usize::MAX, &[]),
+        k::ZIP => (usize::MAX, &["strict"]),
+        k::ENUMERATE => (2, &["iterable", "start"]),
+        k::MEMORYVIEW => (1, &["object"]),
+        _ => return Ok(()),
+    };
+    if args.len() <= most && (kw.is_empty() || named == ["*"]) {
+        return Ok(());
+    }
+    let class = builtin_class(id).name();
+    let class = class.as_str();
+    if args.len() > most {
+        return Err(type_error(&if matches!(id, k::INT | k::COMPLEX | k::BYTES | k::BYTEARRAY | k::ENUMERATE | k::MEMORYVIEW) {
+            format!("{}() takes at most {} argument{} ({} given)", class, most, if most == 1 { "" } else { "s" }, args.len())
+        } else {
+            format!("{} expected at most {} argument{}, got {}", class, most, if most == 1 { "" } else { "s" }, args.len())
+        }));
+    }
+    for (own, _) in kw.iter() {
+        if named.is_empty() {
+            return Err(type_error(&format!("{}() takes no keyword arguments", class)));
+        }
+        if !named.contains(&own.as_str()) {
+            return Err(type_error(&format!("{}() got an unexpected keyword argument '{}'", class, own.as_str())));
+        }
+    }
+    Ok(())
+}
+
+fn option_text(class: &str, name: &str, v: Option<V>, default: &str) -> R<Str> {
+    match v {
+        None => Ok(Str::new(default)),
+        Some(v) => match plain(&v) {
+            V::Str(s) => Ok(s),
+            _ => Err(type_error(&format!("{}() argument '{}' must be str, not {}", class, name, type_name(&v)))),
+        },
+    }
+}
+
+// What bytes(...) and bytearray(...) hold
+fn new_bytes(id: u32, args: &[V], kw: &[Kw]) -> R<Vec<u8>> {
+    let class = if id == k::BYTES { "bytes" } else { "bytearray" };
+    let first = args.get(0).cloned().or_else(|| keyword(kw, "source"));
+    let encoding = args.get(1).cloned().or_else(|| keyword(kw, "encoding"));
+    let errors = args.get(2).cloned().or_else(|| keyword(kw, "errors"));
+    let given = encoding.is_some() || errors.is_some();
+    let what = if encoding.is_some() { "encoding" } else { "errors" };
+    let v = match first {
+        Some(v) => v,
+        None if given => return Err(type_error(&format!("{} without a string argument", what))),
+        None => return Ok(Vec::new()),
+    };
+    if let V::Str(s) = plain(&v) {
+        if encoding.is_none() {
+            return Err(type_error("string argument without an encoding"));
+        }
+        let encoding = option_text(class, "encoding", encoding, "utf-8")?;
+        let errors = option_text(class, "errors", errors, "strict")?;
+        return encode(&s, encoding.as_str(), errors.as_str());
+    }
+    if given {
+        return Err(type_error(&format!("{} without a string argument", what)));
+    }
+    let zeros = |count: i64| if count < 0 { Err(value_error("negative count")) } else { Ok(vec![0u8; count as usize]) };
+    match plain(&v) {
+        V::Int(count) => return zeros(count),
+        V::Big(_) => return Err(raise(k::OVERFLOW_ERROR, "cannot fit 'int' into an index-sized integer")),
+        V::Bytes(_) | V::ByteArray(_) => if id == k::BYTES {
+            if let V::Inst(_) = v {
+                if let Some(out) = call_special(&v, n::__bytes__, &[])? {
+                    if let V::Bytes(b) = plain(&out) {
+                        return Ok((*b).clone());
+                    }
+                }
+            }
+        },
+        _ => if id == k::BYTES {
+            if let Some(out) = call_special(&v, n::__bytes__, &[])? {
+                return match plain(&out) {
+                    V::Bytes(b) => Ok((*b).clone()),
+                    _ => Err(type_error(&format!("__bytes__ returned non-bytes (type {})", type_name(&out)))),
+                };
+            }
+        },
+    }
+    if is_buffer(&v) {
+        return bytes_of(&plain(&v));
+    }
+    if has_special(&v, n::__index__) {
+        return zeros(to_index(&v)?);
+    }
+    match bytes_from(&v, if id == k::BYTES { "cannot convert" } else { "cannot convert" }) {
+        Err(e) if e.is(k::TYPE_ERROR) && !has_special(&v, n::__iter__) && !matches!(v, V::List(_) | V::Tuple(_) | V::Set(_) | V::Frozen(_) | V::Dict(_) | V::Iter(_)) => {
+            Err(type_error(&format!("cannot convert '{}' object to {}", type_name(&v), class)))
+        }
+        Err(e) if id == k::BYTES && e.is(k::VALUE_ERROR) => Err(value_error("bytes must be in range(0, 256)")),
+        out => out,
+    }
+}
 
 // A builtin by its name, as a value
 thread_local! {
@@ -654,8 +864,9 @@ pub fn builtin(name: &str) -> R<V> {
         return Ok(f);
     }
     for (own, f) in FUNCTIONS.iter() {
-        if *own == name {
-            let f = native(name, Rc::new(*f));
+        // These are classes, whose objects the functions make.
+        if *own == name && !matches!(name, "enumerate" | "zip" | "map" | "filter" | "reversed") {
+            let f = checked(own, *f);
             made.set(key, f.clone())?;
             return Ok(f);
         }
@@ -663,17 +874,42 @@ pub fn builtin(name: &str) -> R<V> {
     let mut id = 0;
     for (own, _) in BUILTIN_CLASSES.iter() {
         if *own == name {
+            if name.ends_with("ExceptionGroup") {
+                // lib/_groups.py has these two.
+                for module in ["builtins", "_groups"] {
+                    if let Some(c) = all_classes().find(&tuple(vec![V::Str(Str::new(module)), V::Str(key.clone())]))? {
+                        return Ok(c);
+                    }
+                }
+            }
             return Ok(V::Class(builtin_class(id)));
         }
         id += 1;
     }
-    Err(undefined(name))
+    match name {
+        "Ellipsis" => Ok(V::Ellipsis),
+        "NotImplemented" => Ok(V::NotImplemented),
+        "None" => Ok(V::None),
+        "True" | "__debug__" => Ok(V::Bool(true)),
+        "False" => Ok(V::Bool(false)),
+        _ => Err(undefined(name)),
+    }
 }
 
 // The names of the builtins module
 pub fn builtins_module_names() -> Vec<&'static str> {
     let mut out: Vec<&'static str> = FUNCTIONS.iter().map(|(name, _)| *name).collect();
-    out.extend(BUILTIN_CLASSES.iter().map(|(name, _)| *name));
+    let mut id = 0;
+    for (name, _) in BUILTIN_CLASSES.iter() {
+        let class = builtin_class(id);
+        if class.module().is("builtins") && !matches!(*name, "NoneType" | "NotImplementedType" | "ellipsis" | "async_generator"
+            | "builtin_function_or_method" | "code" | "coroutine" | "dict_items" | "dict_keys" | "dict_values" | "frame" | "function"
+            | "generator" | "iterator" | "method" | "module" | "traceback") {
+            out.push(name);
+        }
+        id += 1;
+    }
+    out.extend(["Ellipsis", "NotImplemented", "None", "True", "False", "__debug__"]);
     out
 }
 
@@ -686,10 +922,33 @@ pub fn to_int_v(v: &V) -> R<V> {
         V::Str(s) => parse_int(s, 10),
         V::Bytes(_) | V::ByteArray(_) => parse_int(&decode(&bytes_of(v)?, "latin-1", "strict")?, 10),
         _ => {
-            for name in [n::__int__, n::__index__, n::__trunc__] {
-                if let Some(out) = call_special(v, name, &[])? {
-                    return Ok(out);
-                }
+            if let (V::Inst(_), base @ (V::Int(_) | V::Big(_)), false) = (v, plain(v), has_special(v, n::__int__)) {
+                return Ok(base);
+            }
+            if let Some(out) = call_special(v, n::__int__, &[])? {
+                return match (&out, plain(&out)) {
+                    (V::Int(_) | V::Big(_), _) => Ok(out),
+                    (V::Bool(_), _) | (V::Inst(_), V::Int(_) | V::Big(_)) => {
+                        deprecated(&format!("__int__ returned non-int (type {}).  The ability to return an instance of a strict subclass of int \
+is deprecated, and may not be allowed in a future version of Python.", type_name(&out)))?;
+                        pos_v(&plain(&out))
+                    }
+                    _ => Err(type_error(&format!("__int__ returned non-int (type {})", type_name(&out)))),
+                };
+            }
+            if let Some(out) = index_value(v)? {
+                return Ok(out);
+            }
+            if let Some(out) = call_special(v, n::__trunc__, &[])? {
+                deprecated("The delegation of int() to __trunc__ is deprecated.")?;
+                return match plain(&out) {
+                    base @ (V::Int(_) | V::Big(_)) => Ok(base),
+                    base @ V::Bool(_) => pos_v(&base),
+                    _ => match index_value(&out)? {
+                        Some(out) => Ok(out),
+                        None => Err(type_error(&format!("__trunc__ returned non-Integral (type {})", type_name(&out)))),
+                    },
+                };
             }
             match (v, plain(v)) {
                 (V::Inst(_), base) if !matches!(base, V::Inst(_)) => to_int_v(&base),
@@ -760,14 +1019,15 @@ fn parse_complex(s: &Str) -> R<V> {
 pub fn construct_builtin(id: u32, args: &[V], kw: &[Kw]) -> R<V> {
     let first = args.get(0);
     if builtin_is(id, k::BASE_EXCEPTION) {
-        let e = new_exception(&builtin_class(id), args);
+        let class = builtin_class(id);
+        check_exception_args(&class, args)?;
+        let e = new_exception(&class, args);
         if let V::Inst(i) = &e {
-            for (name, v) in kw.iter() {
-                i.set(intern_str(name), v.clone());
-            }
+            set_keywords(i, kw)?;
         }
         return Ok(e);
     }
+    check_class_args(id, args, kw)?;
     Ok(match id {
         k::OBJECT => {
             if !args.is_empty() || !kw.is_empty() {
@@ -785,6 +1045,7 @@ pub fn construct_builtin(id: u32, args: &[V], kw: &[Kw]) -> R<V> {
             make_from_type(args, kw)?
         }
         k::INT => match (first, args.get(1), keyword(kw, "base")) {
+            (None, _, Some(_)) => return Err(type_error("int() missing string argument")),
             (None, _, _) => V::Int(0),
             (Some(v), None, None) => to_int_v(v)?,
             (Some(v), base, named) => {
@@ -809,91 +1070,51 @@ pub fn construct_builtin(id: u32, args: &[V], kw: &[Kw]) -> R<V> {
             None => 0.0,
         }),
         k::COMPLEX => {
-            let part = |v: Option<&V>, name: &str| -> R<(f64, f64)> {
+            // The last of the three is whether it is a complex number, for the sign of a zero.
+            let part = |v: Option<&V>, name: &str| -> R<(f64, f64, bool)> {
                 let named = keyword(kw, name);
                 let v = match (v, &named) {
                     (Some(v), _) => v,
                     (None, Some(v)) => v,
-                    _ => return Ok((0.0, 0.0)),
+                    _ => return Ok((0.0, 0.0, false)),
                 };
                 match plain(v) {
-                    V::Complex(c) => Ok(*c),
+                    V::Complex(c) => Ok((c.0, c.1, true)),
                     V::Inst(_) | V::Obj(_) => match call_special(v, n::__complex__, &[])? {
-                        Some(V::Complex(c)) => Ok(*c),
-                        _ => Ok((to_float(v)?, 0.0)),
+                        Some(V::Complex(c)) => Ok((c.0, c.1, true)),
+                        _ => Ok((to_float(v)?, 0.0, false)),
                     },
-                    other => Ok((to_float(&other)?, 0.0)),
+                    other => Ok((to_float(&other)?, 0.0, false)),
                 }
             };
             if let Some(V::Str(s)) = first {
                 return parse_complex(s);
             }
             let (a, b) = (part(first, "real")?, part(args.get(1), "imag")?);
-            complex(a.0 - b.1, a.1 + b.0)
+            complex(if b.2 { a.0 - b.1 } else { a.0 }, if a.2 { a.1 + b.0 } else { b.0 })
         }
-        k::STR => match first {
-            None => V::Str(Str::new("")),
-            Some(v) => {
-                let encoding = match args.get(1) {
-                    Some(e) => Some(str_of(e)?),
-                    None => match keyword(kw, "encoding") {
-                        Some(e) => Some(str_of(&e)?),
-                        None => None,
-                    },
-                };
-                match encoding {
-                    Some(e) => {
-                        let errors = match args.get(2) {
-                            Some(e) => str_of(e)?,
-                            None => match keyword(kw, "errors") {
-                                Some(e) => str_of(&e)?,
-                                None => Str::new("strict"),
-                            },
-                        };
-                        V::Str(decode(&bytes_of(v)?, e.as_str(), errors.as_str())?)
+        k::STR => {
+            let first = first.cloned().or_else(|| keyword(kw, "object"));
+            let errors = args.get(2).cloned().or_else(|| keyword(kw, "errors"));
+            let encoding = args.get(1).cloned().or_else(|| keyword(kw, "encoding"));
+            match first {
+                None => V::Str(Str::new("")),
+                Some(v) => if encoding.is_none() && errors.is_none() {
+                    V::Str(str_of(&v)?)
+                } else {
+                    let (encoding, errors) = (option_text("str", "encoding", encoding, "utf-8")?, option_text("str", "errors", errors, "strict")?);
+                    if let V::Str(_) = plain(&v) {
+                        return Err(type_error("decoding str is not supported"));
                     }
-                    None => V::Str(str_of(v)?),
-                }
-            }
-        },
-        k::BYTES | k::BYTEARRAY => {
-            let bytes = match first {
-                None => Vec::new(),
-                Some(v) => match plain(v) {
-                    V::Str(s) => {
-                        let encoding = match args.get(1) {
-                            Some(e) => str_of(e)?,
-                            None => match keyword(kw, "encoding") {
-                                Some(e) => str_of(&e)?,
-                                None => return Err(type_error("string argument without an encoding")),
-                            },
-                        };
-                        encode(&s, encoding.as_str(), "strict")?
+                    if !is_buffer(&v) {
+                        return Err(type_error(&format!("decoding to str: need a bytes-like object, {} found", type_name(&v))));
                     }
-                    V::Int(count) => {
-                        if count < 0 {
-                            return Err(value_error("negative count"));
-                        }
-                        vec![0u8; count as usize]
-                    }
-                    b @ (V::Bytes(_) | V::ByteArray(_)) => bytes_of(&b)?,
-                    _ => match call_special(v, n::__bytes__, &[])? {
-                        Some(out) => bytes_of(&out)?,
-                        None => {
-                            let mut out = Vec::new();
-                            let mut items = each(v)?;
-                            while let Some(x) = items.step()? {
-                                let b = to_index(&x)?;
-                                if b < 0 || b > 255 {
-                                    return Err(value_error(if id == k::BYTES { "bytes must be in range(0, 256)" } else { "byte must be in range(0, 256)" }));
-                                }
-                                out.push(b as u8);
-                            }
-                            out
-                        }
-                    },
+                    V::Str(decode(&bytes_of(&v)?, encoding.as_str(), errors.as_str())?)
                 },
-            };
+            }
+        }
+        k::BYTES | k::BYTEARRAY => {
+            let bytes = new_bytes(id, args, kw)?;
             if id == k::BYTES { V::Bytes(Rc::new(bytes)) } else { V::ByteArray(Rc::new(RefCell::new(bytes))) }
         }
         k::LIST => V::List(List::of(match first {
@@ -922,6 +1143,9 @@ pub fn construct_builtin(id: u32, args: &[V], kw: &[Kw]) -> R<V> {
         }
         k::MEMORYVIEW => view(arg("memoryview", args, 0)?)?,
         k::ORDERED_DICT => {
+            if args.len() > 1 {
+                return Err(type_error(&format!("OrderedDict expected at most 1 argument, got {}", args.len())));
+            }
             let d = Dict::new();
             d.set_ordered();
             update_dict(&d, args, kw)?;
@@ -979,16 +1203,30 @@ pub fn construct_builtin(id: u32, args: &[V], kw: &[Kw]) -> R<V> {
             (V::Class(c), Some(v)) => V::Super(Rc::new((c.clone(), v.clone()))),
             _ => return Err(type_error("super() needs a class and an object")),
         },
-        k::NONE => V::None,
-        k::STRING_IO | k::BYTES_IO => {
-            let named = keyword(kw, if id == k::STRING_IO { "initial_value" } else { "initial_bytes" });
-            match (first, &named) {
-                (Some(v), _) | (None, Some(v)) => memory(v, id == k::BYTES_IO)?,
-                _ => memory(&V::None, id == k::BYTES_IO)?,
+        k::NONE | k::ELLIPSIS | k::NOT_IMPLEMENTED => {
+            if !args.is_empty() || !kw.is_empty() {
+                return Err(type_error(&format!("{} takes no arguments", if id == k::ELLIPSIS { "EllipsisType".to_string() } else { builtin_class(id).name().as_str().to_string() })));
+            }
+            match id {
+                k::NONE => V::None,
+                k::ELLIPSIS => V::Ellipsis,
+                _ => V::NotImplemented,
             }
         }
-        k::FILE => text_view(arg("TextIOWrapper", args, 0)?, args.get(1), kw)?,
+        k::STRING_IO | k::BYTES_IO => {
+            new_memory(args, kw, id == k::BYTES_IO)?
+        }
+        k::FILE => return text_view(args, kw),
+        k::BINARY_FILE | k::BUFFERED_WRITER | k::BUFFERED_RANDOM | k::FILE_IO => match written_in_python(id) {
+            Some(class) => return construct(&class, args, kw),
+            None => return Err(type_error(&format!("cannot create '{}' instances", builtin_class(id).name().as_str()))),
+        },
         k::MODULE => module(str_of(arg("module", args, 0)?)?.as_str(), Vec::new()),
+        k::ENUMERATE => b_enumerate(args, kw)?,
+        k::ZIP => b_zip(args, kw)?,
+        k::MAP => b_map(args, kw)?,
+        k::FILTER => b_filter(args, kw)?,
+        k::REVERSED => b_reversed(args, kw)?,
         k::GENERIC_ALIAS => generic_alias(arg("GenericAlias", args, 0)?, arg("GenericAlias", args, 1)?),
         k::METHOD => V::Bound(Rc::new((arg("method", args, 0)?.clone(), arg("method", args, 1)?.clone()))),
         _ => return Err(type_error(&format!("cannot create '{}' instances", builtin_class(id).name().as_str()))),
@@ -1013,11 +1251,13 @@ fn make_from_type(args: &[V], kw: &[Kw]) -> R<V> {
 }
 
 // Gives a module that the program has already: a compiled program can't load others.
-pub fn b___import__(args: &[V], _kw: &[Kw]) -> R<V> {
+#[allow(non_snake_case)]
+pub fn b___import__(args: &[V], kw: &[Kw]) -> R<V> {
+    let wanted = args.get(3).cloned().or(keyword(kw, "fromlist"));
     let name = str_of(arg("__import__", args, 0)?)?;
     let last = import_by_name(&V::Str(name.clone()))?;
     // Without a list of names, it gives the package around.
-    match (name.as_str().split_once('.'), args.get(3)) {
+    match (name.as_str().split_once('.'), wanted) {
         (Some((first, _)), None | Some(V::None)) => import_by_name(&V::Str(Str::new(first))),
         _ => Ok(last),
     }

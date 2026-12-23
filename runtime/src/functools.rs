@@ -1,7 +1,7 @@
 // What functools, operator, heapq and bisect need from the runtime.
 
 use crate::*;
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::rc::Rc;
 
 // lru_cache()

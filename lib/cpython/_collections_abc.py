@@ -1139,4 +1139,7 @@ class MutableSequence(Sequence):
 
 
 MutableSequence.register(list)
+from _rt import deque, array_class
+MutableSequence.register(deque)
+MutableSequence.register(array_class())
 MutableSequence.register(bytearray)  # Multiply inheriting, see ByteString

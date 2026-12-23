@@ -3,7 +3,7 @@ from math import erf, exp, fabs, fsum, hypot, log, sqrt, tau
 import math
 
 __all__ = ["NormalDist", "StatisticsError", "correlation", "covariance", "fmean", "geometric_mean", "harmonic_mean",
-           "linear_regression", "mean", "median", "median_grouped", "median_high", "median_low", "mode", "multimode",
+           "kde", "kde_random", "linear_regression", "mean", "median", "median_grouped", "median_high", "median_low", "mode", "multimode",
            "pstdev", "pvariance", "quantiles", "stdev", "variance"]
 
 _Decimal = decimal_part("Decimal")
@@ -491,3 +491,8 @@ class NormalDist:
 
     def __repr__(self):
         return f"{type(self).__name__}(mu={self._mu!r}, sigma={self._sigma!r})"
+
+# What few programs use
+from _pystatistics import (
+    _coerce, _decimal_sqrt_of_frac, _exact_ratio, _fail_neg, _float_sqrt_of_frac, _integer_sqrt_of_frac_rto, _isfinite, _kernel_invcdfs,
+    _normal_dist_inv_cdf, _rank, _sqrtprod, _ss, _sum, kde, kde_random)

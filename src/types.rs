@@ -153,8 +153,6 @@ pub enum Member {
 pub struct Field {
     pub name: Sym,
     pub ty: Ty,
-    // Whether __init__ always sets it before anything reads it
-    pub sure: bool,
 }
 
 pub struct ClassInfo {
@@ -179,6 +177,8 @@ pub struct ClassInfo {
     pub needs_value: bool,
     pub as_value: bool,
     pub made: bool,
+    // Whether its statement is in the program, and not left out as one that nothing reads
+    pub stated: bool,
     // Whether it only stands for the classes below it, which the program uses together
     pub mixed: bool,
     // The class that stands for the objects of this one and of none below it
@@ -193,7 +193,6 @@ pub struct Module {
     pub file: String,
     pub unit: usize,
     pub body: Rc<Def>,
-    pub path: String,
     pub package: bool,
     pub scanned: bool,
     // The packages and modules in it that the program imports
@@ -204,6 +203,10 @@ pub struct Module {
     pub as_value: bool,
     // Whether it looks at the annotations of functions and classes, which are texts otherwise
     pub hints: bool,
+    // Whether it looks at them and has them as texts because of `from __future__ import annotations`
+    pub hint_texts: bool,
+    // Whether it may ask classes for their annotations
+    pub asks_hints: bool,
     // Whether the program sets names in the dict that globals() gives
     pub open: bool,
     // Whether it puts another object in its place, in sys.modules

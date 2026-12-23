@@ -123,6 +123,12 @@ impl Steps for Repeat {
         }
         Ok(Some(self.v.clone()))
     }
+    fn left(&self) -> R<Option<i64>> {
+        if self.left < 0 {
+            return Err(type_error("len() of unsized object"));
+        }
+        Ok(Some(self.left))
+    }
 }
 
 pub fn it_repeat(v: &V, times: &V) -> R<V> {

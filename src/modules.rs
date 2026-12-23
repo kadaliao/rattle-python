@@ -4,6 +4,7 @@ use crate::ast::*;
 use crate::compiler::*;
 use crate::scope::dotted;
 use crate::types::*;
+use crate::written::keeps_hints;
 use std::fs;
 use std::rc::Rc;
 
@@ -69,6 +70,9 @@ pub const NATIVES: &[(&str, &str, &str, &str)] = &[
     ("now", "now", "", "F"),
     ("now_ns", "now_ns", "", "I"),
     ("sleep", "sleep", "f", "n"),
+    ("is_big", "is_big", "v", "b"),
+    ("needs_index", "needs_index", "v", "b"),
+    ("index_value", "index_number", "v", "v"),
     ("random_new", "random_new", "", "i"),
     ("random_seed", "random_seed", "iv", "n"),
     ("random_float", "random_float", "i", "f"),
@@ -128,6 +132,7 @@ pub const NATIVES: &[(&str, &str, &str, &str)] = &[
     ("current_exception", "current_exception", "", "V"),
     ("os_getenv", "os_getenv", "s", "V"),
     ("os_getcwd", "os_getcwd", "", "v"),
+    ("os_chdir", "os_chdir", "v", "n"),
     ("os_listdir", "os_listdir", "v", "v"),
     ("os_stat", "os_stat", "vb", "v"),
     ("os_mkdir", "os_mkdir", "v", "n"),
@@ -139,15 +144,22 @@ pub const NATIVES: &[(&str, &str, &str, &str)] = &[
     ("make_union", "make_union", "v", "v"),
     ("import_by_name", "import_by_name", "v", "v"),
     ("open_files", "open_files", "", "V"),
+    ("file_numbered", "file_numbered", "i", "V"),
+    ("set_mask", "set_mask", "i", "n"),
     ("sys_modules", "sys_modules", "", "V"),
     ("meta_path", "meta_path", "", "V"),
     ("os_link", "os_link", "vv", "n"),
     ("os_readlink", "os_readlink", "v", "v"),
     ("os_chmod", "os_chmod", "vi", "n"),
-    ("os_utime", "os_utime", "vi", "n"),
+    ("os_utime", "os_utime", "vii", "n"),
+    ("os_chown", "os_chown", "viib", "n"),
     ("os_getpid", "os_getpid", "", "I"),
     ("os_urandom", "os_urandom", "i", "v"),
     ("copy_table", "copy_table", "v", "N"),
+    ("running_module", "running_module", "", "V"),
+    ("give_slots", "give_slots", "vv", "n"),
+    ("own_attr", "own_attr", "vvv", "v"),
+    ("hook_warnings", "hook_warnings", "v", "N"),
     ("copy_shallow", "copy_shallow", "v", "v"),
     ("copy_deep", "copy_deep", "vv", "v"),
     ("lru_make", "lru_make", "vvb", "v"),
@@ -162,6 +174,10 @@ pub const NATIVES: &[(&str, &str, &str, &str)] = &[
     ("heap_push_pop", "heap_push_pop", "LT", "t"),
     ("list_bisect", "list_bisect", "LTivb", "i"),
     ("io_class", "io_class", "s", "v"),
+    ("codec_handler", "codec_handler", "sv", "N"),
+    ("codec_others", "codec_others", "v", "N"),
+    ("file_class", "file_class", "vv", "V"),
+    ("array_rebuild", "array_rebuild", "v", "N"),
     ("json_error_class", "json_error_class", "v", "N"),
     ("json_loads", "json_loads", "v", "v"),
     ("json_loads_with", "json_loads_with", "vvb", "v"),
@@ -391,10 +407,15 @@ impl Gen {
     pub fn add_module(&mut self, name: &str, src: &str, file: &str, package: bool, library: bool) -> C<usize> {
         // A module that may look itself up in sys.modules has to be there, and only values are. It may do so where it
         // gives its name to a function, unless that is one that only uses it as text.
-        let (mut body, next) = match crate::parser::parse(src, self.next_id) {
+        let (mut body, next) = match crate::private::parse(src, self.next_id) {
             Ok(done) => done,
             Err(e) => return Err(format!("  File \"{}\"\nSyntaxError: {}", file, e)),
         };
+        if !library {
+            if let Err(e) = crate::check::check(&body, false) {
+                return Err(format!("  File \"{}\"\nSyntaxError: {}", file, e));
+            }
+        }
         self.next_id = next;
         self.copy_defs(name, src, &body)?;
         for word in ["exc_info", "sys.exception", "__context__"] {
@@ -415,9 +436,20 @@ impl Gen {
             let at = if matches!(value.k, Ex::Str(_)) { 1 } else { 0 };
             body.insert(at, Stmt { line: 1, k: St::Assign(vec![target], value) });
         }
+        // So has one that names __annotations__ its annotations.
+        if !library && src.contains("__annotations__") {
+            let target = Expr { line: 1, id: self.next_id, k: Ex::Name(sym("__annotations__")) };
+            let value = Expr { line: 1, id: self.next_id + 1, k: Ex::Dict(Vec::new()) };
+            self.next_id += 2;
+            let at = body.iter().take_while(|s| matches!(&s.k, St::Expr(Expr { k: Ex::Str(_), .. })) || matches!(&s.k, St::From(0, path, _) if path == "__future__")).count();
+            body.insert(at, Stmt { line: 1, k: St::Assign(vec![target], value) });
+        }
         if src.contains("ExceptionGroup") && name != "_groups" {
             let names = vec![(sym("ExceptionGroup"), None), (sym("BaseExceptionGroup"), None)];
             body.insert(0, Stmt { line: 1, k: St::From(0, "_groups".to_string(), names) });
+        }
+        if !library && src.contains("__format__") {
+            self.has_format = true;
         }
         let m = self.modules.len();
         let unit = self.units.len();
@@ -427,33 +459,36 @@ impl Gen {
         if library && matches!(name, "decimal" | "fractions") {
             // Their numbers are classes of the runtime.
             for op in ["add", "sub", "mul", "truediv"].iter() {
-                self.dyn_defs.push((m, sym(&format!("__{}__", op))));
-                self.dyn_defs.push((m, sym(&format!("__r{}__", op))));
+                self.dyn_defs.push((m, None, sym(&format!("__{}__", op))));
+                self.dyn_defs.push((m, None, sym(&format!("__r{}__", op))));
             }
         }
+        let looks_at_hints = !library && ["singledispatch", "__annotations__", "get_type_hints", "inspect"].iter().any(|t| src.contains(*t));
         self.modules.push(Module {
             name: name.to_string(),
             file: file.to_string(),
             unit,
             body: Rc::new(empty_def(sym("<module>"), Vec::new())),
-            path: file.to_string(),
             package,
             scanned: false,
             parts: Vec::new(),
             used: false,
             library,
-            as_value: !library && looks_itself_up(src),
+            as_value: !library && (looks_itself_up(src) || src.contains("get_type_hints")),
             open: false,
             replaced: false,
-            // `from __future__ import annotations` keeps them as text.
-            hints: !library && !body.iter().any(|s| matches!(&s.k, St::From(0, path, names)
-                if path.as_str() == "__future__" && names.iter().any(|(n, _)| n.is("annotations")))) && ["singledispatch", "__annotations__", "get_type_hints", "inspect"].iter().any(|t| src.contains(*t)),
+            asks_hints: !library && ["__annotations__", "get_type_hints"].iter().any(|t| src.contains(*t)),
+            hints: looks_at_hints && !keeps_hints(&body),
+            hint_texts: looks_at_hints && keeps_hints(&body),
         });
         let def = Rc::new(empty_def(sym("<module>"), Vec::new()));
         self.new_unit(UnitKind::Module, def, None, m);
         let place = (self.line, self.scanned_module);
         let classes = std::mem::replace(&mut self.open_classes, Vec::new());
+        // What `__name__` is about in it
+        let around = std::mem::replace(&mut self.scan.unit, unit);
         self.spread_stars(m, &mut body)?;
+        self.scan.unit = around;
         let def = Rc::new(empty_def(sym("<module>"), body));
         self.units[unit].def = def.clone();
         self.modules[m].body = def;
@@ -663,6 +698,7 @@ impl Gen {
         if m == 0 {
             return;
         }
+        self.fun.starts = true;
         let g = self.g();
         let code = self.q(&format!("start_{}({})", m, g));
         self.line(&format!("if !{}.{}.get() {{ {}; }}", g, self.program_code("started", m), code));
@@ -789,12 +825,12 @@ impl Gen {
             // `from . import part` in the package itself means its part.
             let is_part = m == here && self.modules[m].parts.iter().any(|(p, _)| p == n);
             let val = match self.units[unit].names.get(n).copied() {
-                Some(v) if !is_part => {
+                Some(v) if !is_part && !self.has_fallback(unit, v) => {
                     self.vars[v].global = true;
                     if let Ty::Module(sub) = self.vars[v].ty {
                         self.start_module(sub);
                     }
-                    self.read_var(v)
+                    self.read_from(m, v, "\u{1}")
                 }
                 _ => {
                     let part = self.modules[m].parts.iter().find(|(p, _)| p == n).map(|(_, m)| *m);
@@ -849,19 +885,36 @@ impl Gen {
     pub fn builtin_member(&self, m: usize, name: Sym) -> bool {
         self.modules[m].name.as_str() == "builtins" && {
             let text = name.text();
-            crate::calls::is_builtin(&text) || crate::stmt::builtin_class_id(&text).is_some()
+            matches!(text.as_str(), "Ellipsis" | "NotImplemented") || crate::calls::is_builtin(&text) || crate::stmt::builtin_class_id(&text).is_some()
         }
+    }
+
+    // Whether only a function of the module sets the variable, and the module has a __getattr__() for when it hasn't yet
+    fn has_fallback(&self, unit: usize, v: usize) -> bool {
+        !self.vars[v].firm && self.vars[v].ty != Ty::Bot && self.units[unit].names.contains_key(&sym("__getattr__"))
+            && !is_single(&self.vars[v].ty)
+    }
+
+    // Reads a variable of another module. The mark tells the runtime which error to raise if it has no value.
+    fn read_from(&mut self, m: usize, v: usize, mark: &str) -> Val {
+        if self.vars[v].firm && !self.vars[v].early {
+            return self.read_var(v);
+        }
+        self.asked_from = Some(format!("{}{}", self.modules[m].name, mark));
+        let out = self.read_var(v);
+        self.asked_from = None;
+        out
     }
 
     // `module.name`
     pub fn module_attr(&mut self, m: usize, name: Sym) -> C<Val> {
         let unit = self.modules[m].unit;
-        if let Some(v) = self.units[unit].names.get(&name).copied() {
+        if let Some(v) = self.units[unit].names.get(&name).copied().filter(|v| !self.has_fallback(unit, *v)) {
             if !self.vars[v].global {
                 self.vars[v].global = true;
                 self.change("a variable of another module");
             }
-            return Ok(self.read_var(v));
+            return Ok(self.read_from(m, v, "\0"));
         }
         // A module that is imported by name may not have run yet.
         if let Some((_, sub)) = self.modules[m].parts.iter().find(|(p, s)| *p == name && !self.late_modules.contains(s)) {
@@ -887,9 +940,7 @@ impl Gen {
                 return Ok(own(code, Ty::Dyn));
             }
             _ => {
-                if self.any_set || self.module_sets.contains(&name) || self.modules[m].parts.iter().any(|(p, _)| *p == name) || self.dyn_sets.iter().any(|(n, _)| *n == name)
-                    || self.modules[m].replaced || self.units[unit].names.contains_key(&sym("__getattr__"))
-                {
+                if self.may_come_later(m, name) {
                     if !self.dyn_gets.contains(&name) {
                         self.dyn_gets.push(name);
                         self.change("a name of a module that may come later");
@@ -906,6 +957,34 @@ impl Gen {
         Ok(self.str_literal(&shown))
     }
 
+    // Whether a module has the name, if nothing that the program does can change that
+    pub fn module_has(&self, m: usize, name: Sym) -> Option<bool> {
+        let unit = self.modules[m].unit;
+        if self.may_come_later(m, name) || self.builtin_member(m, name) || matches!(name.text().as_str(), "__name__" | "__file__" | "__package__" | "__doc__" | "__dict__") {
+            return None;
+        }
+        match self.units[unit].names.get(&name) {
+            None => Some(false),
+            Some(v) => {
+                let var = &self.vars[*v];
+                let made = self.modules[m].body.body.iter().any(|s| match &s.k {
+                    St::Def(f) => f.name == name,
+                    St::Class(c) => c.name == name,
+                    _ => false,
+                });
+                if self.modules[m].library && (var.sure || made) && !var.flagged && var.sets == 1 && !var.looped { Some(true) } else { None }
+            }
+        }
+    }
+
+    // Whether something may give the module the name while the program runs. Modules of the library don't expect new names
+    // in each other only because the program sets attributes by computed names, most likely those of its own objects.
+    fn may_come_later(&self, m: usize, name: Sym) -> bool {
+        let inside = self.modules[m].library && self.modules[self.units[self.fun.unit].module].library;
+        self.any_set && !inside || self.module_sets.contains(&name) || self.modules[m].parts.iter().any(|(p, _)| *p == name) || self.dyn_sets.iter().any(|(n, _)| *n == name)
+            || self.modules[m].replaced || self.units[self.modules[m].unit].names.contains_key(&sym("__getattr__"))
+    }
+
     // The value of a global as an `Option<V>`
     fn if_set(&mut self, v: usize) -> C<String> {
         let ty = self.vars[v].ty.clone();
@@ -918,7 +997,8 @@ impl Gen {
             if let Ty::Module(m) = ty {
                 // What `import` gave is in the dict of a module that hands it on, or that the program reads by that name.
                 let unit = self.vars[v].unit;
-                let asked = self.dyn_gets.contains(&self.vars[v].name) || self.modules[m].as_value;
+                let asked = self.dyn_gets.contains(&self.vars[v].name) || self.modules[m].as_value
+                    || self.runs_text && self.text_reads.contains(&self.vars[v].name) || self.hint_names.contains_key(&self.vars[v].name);
                 if !(self.modules[self.units[unit].module].replaced || asked) || !self.modules[m].used {
                     return Ok("None".to_string());
                 }
@@ -1081,8 +1161,7 @@ impl Gen {
             }
         }
         if self.runs_text {
-            // compile() of a syntax tree asks the library for its text.
-            found.extend(self.module_named("ast"));
+            self.tree_module = self.module_named("ast");
             // The text may import what the program has.
             let mut i = 0;
             while i < self.text_names.len() {
@@ -1116,6 +1195,8 @@ impl Gen {
                 } else {
                     match self.module_named(crate::scope::first_part(&name)) {
                         Some(m) if !self.modules[m].library && self.modules[m].package => {}
+                        // A part of a library package that the program has. Packages such as six list many that they may never import.
+                        Some(_) if (from == 0 || self.modules[from].library) && self.find_source(&name).is_some() => {}
                         _ => continue,
                     }
                 }
@@ -1170,6 +1251,9 @@ impl Gen {
     // Whether a function belongs to a module that is written in C elsewhere: it never becomes a method.
     pub fn is_loose(&self, u: usize) -> bool {
         let m = &self.modules[self.units[u].module];
+        if m.library && m.name == "functools" {
+            return self.units[u].class.is_none() && matches!(crate::private::shown(self.units[u].name).as_str(), "reduce" | "cmp_to_key");
+        }
         m.library && self.units[u].class.is_none() && matches!(m.name.as_str(), "time" | "math" | "operator" | "heapq" | "bisect"
             | "itertools" | "binascii" | "zlib" | "struct" | "hashlib" | "random" | "_csv" | "cmath")
     }
@@ -1215,7 +1299,7 @@ impl Gen {
         all.sort_by_key(|x| x.1);
         let mut parts = Vec::new();
         for (n, v) in all {
-            if n.text().contains(|c: char| !c.is_alphanumeric() && c != '_') {
+            if n.text().contains(|c: char| !crate::marks::in_name(c)) {
                 continue;
             }
             self.fun.errs.push(String::new());
@@ -1228,6 +1312,18 @@ impl Gen {
     }
 
     // A module as a value
+    // `sys.modules["name"]` needs the module as a value.
+    pub fn note_module_name(&mut self, of: &Expr, name: &Expr) -> C<()> {
+        if let (Ex::Attr(sys, all), Ex::Str(name)) = (&of.k, &name.k) {
+            if all.is("modules") && matches!(&sys.k, Ex::Name(n) if n.is("sys")) {
+                if let Some(m) = self.module_named(name).filter(|m| self.modules[*m].used) {
+                    self.module_value(m)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn module_value(&mut self, m: usize) -> C<String> {
         if !self.modules[m].as_value {
             self.modules[m].as_value = true;
@@ -1251,8 +1347,10 @@ impl Gen {
                 let forget = if self.modules[m].as_value { format!("forget_module({});\n", quote(&self.modules[m].name)) } else { String::new() };
                 // The next import of a module that failed runs it again.
                 out.push_str(&format!(
-                    "fn start_{}(g: G) -> R<()> {{\ng.{}.set(true);\n{}let out = f_{}({});\nif out.is_err() {{\n{}g.{}.set(false);\n}}\nout.map(|_| ())\n}}\n\n",
-                    m, self.program_code("started", m), note, self.unit_name(unit), call, forget, self.program_code("started", m)));
+                    "fn start_{}(g: G) -> R<()> {{\ng.{}.set(true);\n{}{}let out = f_{}({});\n{}if out.is_err() {{\n{}g.{}.set(false);\n}}\nout.map(|_| ())\n}}\n\n",
+                    m, self.program_code("started", m), note,
+                    if self.asks_module { format!("let around = enter_module({});\n", quote(&self.modules[m].name)) } else { String::new() },
+                    self.unit_name(unit), call, if self.asks_module { "enter_module(around);\n" } else { "" }, forget, self.program_code("started", m)));
             }
             if !self.modules[m].as_value {
                 continue;
@@ -1265,7 +1363,8 @@ impl Gen {
             let mut reads = String::new();
             let mut writes = String::new();
             for (n, v) in all {
-                if self.any_attr || self.modules[m].open || self.dyn_gets.contains(&n) || self.dyn_calls.iter().any(|(c, _)| *c == n) {
+                let hinted = self.hint_names.get(&n).is_some_and(|is_part| *is_part || !self.modules[m].library);
+                if self.any_attr || self.modules[m].open || hinted || self.dyn_gets.contains(&n) || self.dyn_calls.iter().any(|(c, _)| *c == n) {
                     let code = self.if_set(v)?;
                     let id = self.name_id(n);
                     reads.push_str(&format!("{} => {},\n", id, code));
@@ -1284,6 +1383,9 @@ impl Gen {
                 if n.is("stdout") && self.modules[m].name.as_str() == "sys" {
                     code.push_str("set_stdout(v);\n");
                     self.note_stdout();
+                }
+                if n.is("unraisablehook") && self.modules[m].name.as_str() == "sys" {
+                    code.push_str("set_hook(v);\n");
                 }
                 let id = self.name_id(n);
                 writes.push_str(&format!("{} => {{\n{}}}\n", id, code));
@@ -1453,7 +1555,7 @@ fn is_path(e: &Expr, path: &str) -> bool {
 }
 
 pub fn empty_def(name: Sym, body: Vec<Stmt>) -> Def {
-    Def { name, line: 0, id: 0, params: Vec::new(), returns: None, decorators: Vec::new(), body, is_async: false }
+    Def { name, line: 0, id: 0, params: Vec::new(), returns: None, decorators: Vec::new(), body, is_async: false, types: Vec::new() }
 }
 
 // Whether a text looks like the name of a module in a package
@@ -1475,6 +1577,30 @@ pub fn imports_in(s: &str) -> Vec<String> {
         }
     }
     out
+}
+
+// The names in a text that have an attribute after them, as `math` in "math.pi"
+pub fn reads_in(s: &str) -> Vec<&str> {
+    let part = |c: char| c.is_alphanumeric() || c == '_';
+    let mut out = Vec::new();
+    let mut rest = s;
+    while let Some(at) = rest.find('.') {
+        let (before, after) = (&rest[..at], &rest[at + 1..]);
+        let name = &before[before.trim_end_matches(part).len()..];
+        if name.starts_with(|c: char| c.is_alphabetic() || c == '_') && after.starts_with(|c: char| c.is_alphabetic() || c == '_') {
+            out.push(name);
+        }
+        rest = after;
+    }
+    out
+}
+
+// Whether a text may be code with `def f[T]`, `class C[T]` or `type A = ..`
+pub fn has_type_params(s: &str) -> bool {
+    ["def ", "class ", "type "].iter().any(|word| s.split(word).skip(1).any(|rest| {
+        let rest = rest.trim_start_matches(|c: char| c.is_alphanumeric() || c == '_').trim_start();
+        rest.starts_with('[') || *word == "type " && rest.starts_with('=')
+    }))
 }
 
 pub fn is_module_path(s: &str) -> bool {

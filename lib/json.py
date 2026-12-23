@@ -1,8 +1,11 @@
-from _rt import json_loads, json_loads_with, json_dumps
+from _rt import json_loads, json_loads_with, json_dumps, json_error_class
 from json.decoder import JSONDecoder, JSONDecodeError
 from json.encoder import JSONEncoder
 
 __all__ = ["dump", "dumps", "load", "loads", "JSONDecoder", "JSONDecodeError", "JSONEncoder"]
+
+# json.decoder does this too, but is only there if the program names something of it.
+json_error_class(JSONDecodeError)
 
 def dumps(obj, *, skipkeys=False, ensure_ascii=True, check_circular=True, allow_nan=True, cls=None, indent=None,
           separators=None, default=None, sort_keys=False, **kw):

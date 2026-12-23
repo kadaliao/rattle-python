@@ -1,3 +1,4 @@
+# Taken from CPython 3.13 with changes: see scripts/library.py.
 """Registration facilities for DOM. This module should not be used
 directly. Instead, the functions getDOMImplementation and
 registerDOMImplementation should be imported from xml.dom."""
@@ -53,7 +54,9 @@ def getDOMImplementation(name=None, features=()):
     creator = None
     mod = well_known_implementations.get(name)
     if mod:
-        mod = __import__(mod, {}, {}, ['getDOMImplementation'])
+        if mod != 'xml.dom.minidom':
+            raise ImportError(f"No module named {mod!r}")
+        from xml.dom import minidom as mod
         return mod.getDOMImplementation()
     elif name:
         return registered[name]()

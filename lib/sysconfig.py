@@ -5,6 +5,7 @@ _vars = {
     "prefix": _sys.prefix, "exec_prefix": _sys.exec_prefix, "base": _sys.prefix, "platbase": _sys.exec_prefix,
     "py_version": _sys.version.split()[0], "py_version_short": "%d.%d" % _sys.version_info[:2],
     "py_version_nodot": "%d%d" % _sys.version_info[:2], "EXT_SUFFIX": "", "SOABI": None, "Py_GIL_DISABLED": 0, "Py_DEBUG": 0,
+    "TZPATH": "/usr/share/zoneinfo:/usr/lib/zoneinfo:/usr/share/lib/zoneinfo:/etc/zoneinfo",
 }
 
 def get_config_vars(*args):

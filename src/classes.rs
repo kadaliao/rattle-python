@@ -6,7 +6,7 @@ use crate::compiler::*;
 use crate::scope::{any_expr, any_in, is_name, stmt_blocks, stmt_exprs};
 use crate::stmt::builtin_class_id;
 use crate::types::*;
-use std::collections::HashMap;
+use crate::written::written;
 use std::rc::Rc;
 
 // What `compile` gives when a class can't be a struct after all, and all has to start again
@@ -95,7 +95,7 @@ fn has_method(t: &Ty, name: &str) -> bool {
 impl Gen {
     // Asks to start again with a class, and those that come from it, made when the program runs
     pub fn make_dynamic<T>(&mut self, c: usize) -> C<T> {
-        let name = self.classes[c].name.text();
+        let name = crate::private::shown(self.classes[c].name);
         self.explain(format!("the objects of {} are made when the program runs", name));
         let mut keys = self.class_keys(c);
         if keys.len() > 1 && !self.classes[c].mixed {
@@ -237,7 +237,7 @@ impl Gen {
         let v = self.read_var(x);
         let name = self.vars[x].name.text();
         // The error if it has no value yet
-        let shown = format!("{}{}.{}", if from_class { "type " } else { "" }, self.classes[c].name.text(), name);
+        let shown = format!("{}{}.{}", if from_class { "type " } else { "" }, crate::private::shown(self.classes[c].name), name);
         Val { code: v.code.replace(&format!(", {})", quote(&name)), &format!(", {})", quote(&shown))), name: if v.name == *name { shown } else { v.name }, ..v }
     }
 
@@ -348,7 +348,7 @@ impl Gen {
         let info = ClassInfo {
             name: of.name, qual: of.qual.clone(), module: of.module, def: of.def.clone(), unit: of.unit, fixed: true, family: of.family,
             base: Some(c), below: Vec::new(), members: Vec::new(), names: Default::default(), value: of.value, fields: Vec::new(),
-            escapes: false, needs_value: false, as_value: false, made: false, mixed: false, only: None,
+            escapes: false, needs_value: false, as_value: false, made: false, stated: false, mixed: false, only: None,
         };
         let only = self.classes.len();
         self.classes.push(info);
@@ -390,7 +390,7 @@ impl Gen {
             return i;
         }
         let f = self.classes[c].family;
-        self.classes[f].fields.push(Field { name, ty: Ty::Bot, sure: false });
+        self.classes[f].fields.push(Field { name, ty: Ty::Bot });
         self.change("a field");
         self.classes[f].fields.len() - 1
     }
@@ -435,13 +435,13 @@ impl Gen {
     fn missing(&self, c: usize, obj: &str, name: &str) -> String {
         let made = self.made_below(c);
         if made.len() < 2 {
-            let shown = self.classes[if made.is_empty() { c } else { made[0] }].name.text();
+            let shown = crate::private::shown(self.classes[if made.is_empty() { c } else { made[0] }].name);
             return format!("no_attribute({}, {})", quote(&shown), quote(name));
         }
         let mut arms = String::new();
         for (at, d) in made.iter().enumerate() {
             let head = if at + 1 == made.len() { "_".to_string() } else { format!("{}", d) };
-            arms.push_str(&format!("{} => {}, ", head, quote(&self.classes[*d].name.text())));
+            arms.push_str(&format!("{} => {}, ", head, quote(&crate::private::shown(self.classes[*d].name))));
         }
         let obj = if obj.starts_with("Method {") { format!("({})", obj) } else { obj.to_string() };
         format!("no_attribute(match {}.class {{ {}}}, {})", obj, arms, quote(name))
@@ -570,7 +570,7 @@ impl Gen {
         let code = self.field_code(c, i);
         let field = self.classes[f].fields[i].name;
         let made = self.made_below(c);
-        let shown = self.classes[if made.len() == 1 { made[0] } else { c }].name.text();
+        let shown = crate::private::shown(self.classes[if made.len() == 1 { made[0] } else { c }].name);
         let mut name = format!("{}.{}", shown, field.text());
         if made.len() > 1 && obj.quiet && matches!(obj.how, How::Place | How::Ref) {
             name = format!("label_{}({}.class, {})", f, obj.code, i);
@@ -649,17 +649,18 @@ impl Gen {
                     Some((_, Member::Var(x))) => return Ok(self.read_class_var(x, c, true)),
                     Some((_, Member::Method(u) | Member::Static(u))) => return Ok(quiet("()".to_string(), Ty::Func(u))),
                     None if text == "__name__" || text == "__qualname__" => {
-                        let shown = if text == "__name__" { self.classes[c].name.text().to_string() } else { self.classes[c].qual.clone() };
+                        let shown = if text == "__name__" { crate::private::shown(self.classes[c].name).to_string() } else { self.classes[c].qual.clone() };
                         return Ok(self.str_literal(&shown));
                     }
                     None if !is_special(&text) && text != "mro" => {
-                        return Ok(self.throw(&format!("no_class_attribute({}, {})", quote(&self.classes[c].name.text()), quote(&text))));
+                        return Ok(self.throw(&format!("no_class_attribute({}, {})", quote(&crate::private::shown(self.classes[c].name)), quote(&text))));
                     }
                     _ => {}
                 }
             }
-            Ty::Func(u) if text == "__name__" => {
-                let shown = self.units[*u].name.text();
+            // The program may give it another name once it's a value.
+            Ty::Func(u) if text == "__name__" && !self.units[*u].as_value => {
+                let shown = crate::private::shown(self.units[*u].name);
                 return Ok(self.str_literal(&shown));
             }
             Ty::Inst(c) => return self.inst_attr(v.clone(), *c, name),
@@ -755,7 +756,7 @@ impl Gen {
                         self.read_field(&Val { ty: Ty::Inst(d), ..obj.clone() }, d, i)
                     }
                     None => {
-                        let shown = self.classes[classes[0]].name.text();
+                        let shown = crate::private::shown(self.classes[classes[0]].name);
                         self.throw(&format!("no_attribute({}, {})", quote(&shown), quote(&text)))
                     }
                 },
@@ -802,7 +803,7 @@ impl Gen {
                                     let me = Val { ty: Ty::Inst(if self.is_below(c, owner) { c } else { owner }), ..obj.clone() };
                                     self.call_unit(u, Some(me), &plain_args(vec![val.clone()]))?
                                 }
-                                None => self.throw(&format!("no_setter({}, {})", quote(&self.classes[owner].name.text()), quote(&text))),
+                                None => self.throw(&format!("no_setter({}, {})", quote(&crate::private::shown(self.classes[owner].name)), quote(&text))),
                             };
                             arms.push((classes, out));
                         } else if let Some(i) = field {
@@ -861,6 +862,11 @@ impl Gen {
                             let now = self.dynamic_ref(&now)?;
                             self.line(&format!("set_stdout({});", now));
                             self.note_stdout();
+                        }
+                        if name.is("unraisablehook") && self.modules[m].name.as_str() == "sys" {
+                            let now = self.read_var(x);
+                            let now = self.dynamic_ref(&now)?;
+                            self.line(&format!("set_hook({});", now));
                         }
                         Ok(())
                     }
@@ -978,7 +984,7 @@ impl Gen {
                     }
                 }
                 None => {
-                    let shown = self.classes[classes[0]].name.text();
+                    let shown = crate::private::shown(self.classes[classes[0]].name);
                     self.throw(&format!("no_attribute({}, {})", quote(&shown), quote(&text)))
                 }
             };
@@ -1008,7 +1014,7 @@ impl Gen {
             }
             _ => {
                 if args.odd || !args.pos.is_empty() || !args.kw.is_empty() {
-                    let shown = self.classes[c].name.text();
+                    let shown = crate::private::shown(self.classes[c].name);
                     let code = self.throw(&format!("type_error({})", quote(&format!("{}() takes no arguments", shown))));
                     return Ok(Val { ty: Ty::Inst(c), code: format!("({{ let _ = {}; {} }})", code.code, made), ..code });
                 }
@@ -1098,7 +1104,7 @@ impl Gen {
         let v = self.settle(v, &mut lets);
         let mut arms = Vec::new();
         for d in made {
-            let shown = self.classes[d].name.text().to_string();
+            let shown = crate::private::shown(self.classes[d].name).to_string();
             let shown = self.str_literal(&shown);
             arms.push((vec![d], shown));
         }
@@ -1312,6 +1318,7 @@ impl Gen {
                 }
             }
         }
+        self.classes[i].stated = true;
         if self.classes[i].fixed { self.fixed_class(i, def) } else { self.dynamic_class(i, def) }
     }
 
@@ -1445,7 +1452,7 @@ impl Gen {
         };
         let module = self.shown_module(self.classes[i].module);
         let code = self.q(&format!("static_class({}, {}, {}, &[{}], vec![{}], {})",
-            quote(&self.classes[i].name.text()), quote(&module), quote(&self.classes[i].qual), base.trim_start_matches('&'), attrs.join(", "), make));
+            quote(&crate::private::shown(self.classes[i].name)), quote(&module), quote(&self.classes[i].qual), base.trim_start_matches('&'), attrs.join(", "), make));
         let code = if base.starts_with('&') || base.is_empty() { code } else { code.replace(&format!("&[{}]", base), &format!("&[{}.clone()]", base)) };
         let v = self.classes[i].value;
         self.set_var(v, &own(code, Ty::Dyn))
@@ -1482,7 +1489,7 @@ impl Gen {
         self.line(&format!("let mut bases{}: Vec<V> = Vec::new(); {}", t, bases));
         self.line(&format!("let mut kw{}: Vec<Kw> = Vec::new(); {}", t, kw));
         let (name, module, qual) = (
-            quote(&def.name.text()), quote(&self.shown_module(self.classes[i].module)), quote(&self.classes[i].qual),
+            quote(&crate::private::shown(def.name)), quote(&self.shown_module(self.classes[i].module)), quote(&self.classes[i].qual),
         );
         let code = self.q(&format!("class_namespace({}, {}, {}, &bases{}, &kw{})", name, module, qual, t, t));
         self.line(&format!("let ns{}: V = {};", t, code));
@@ -1497,9 +1504,15 @@ impl Gen {
             self.line(&format!("{};", code));
         }
         let mut hints = Vec::new();
+        // Those that are worked out are added one by one, as they may use names of the body.
+        let later = self.modules[self.classes[i].module].hints;
+        if later && def.body.iter().any(|s| matches!(s.k, St::Annotated(..))) {
+            let code = self.q(&format!("set_hints(&ns{}, &[])", t));
+            self.line(&format!("{};", code));
+        }
         for s in def.body.iter() {
             if let St::Annotated(target, typ, _) = &s.k {
-                if let Ex::Name(n) = &target.k {
+                if let (Ex::Name(n), false) = (&target.k, later) {
                     let hint = self.hint(typ)?;
                     hints.push(format!("({}, {})", quote(&n.text()), hint));
                 }
@@ -1513,6 +1526,7 @@ impl Gen {
         let done = self.block(&def.body);
         self.fun.body.pop();
         done?;
+        self.class_cell(i, def, &t)?;
         let code = self.q(&format!("make_class({}, &bases{}, &ns{}, &kw{})", name, t, t, t));
         let value = self.classes[i].value;
         if self.classes[i].needs_value {
@@ -1527,6 +1541,28 @@ impl Gen {
         }
         self.set_name(def.name, val, false)?;
         self.line("}");
+        Ok(())
+    }
+
+    // `super()` in a method knows the class before the metaclass and __init_subclass__() get to run it.
+    fn class_cell(&mut self, i: usize, def: &Rc<Class>, t: &str) -> C<()> {
+        let v = self.classes[i].value;
+        let plain = |a: &Arg| matches!((&a.kind, &a.value.k), (ArgKind::Pos, Ex::Name(n)) if builtin_class_id(&n.text()).is_some());
+        // An attribute that a call gives may have a __set_name__().
+        let quick = def.bases.iter().all(plain) && !def.body.iter().any(|s| matches!(&s.k, St::Assign(_, x) if matches!(x.k, Ex::Call(..))));
+        if !self.classes[i].needs_value || quick || self.vars[v].ty != Ty::Dyn {
+            return Ok(());
+        }
+        let name = self.var_code(v);
+        let (before, set) = if self.vars[v].global && self.is_static(v) {
+            (String::new(), format!("{}.{}.set(Some(Box::leak(Box::new(made))))", self.g(), self.global_code(v)))
+        } else if !self.vars[v].global && self.in_cell(v) {
+            (format!("let cell = {}.clone(); ", name), "cell.set(made)".to_string())
+        } else {
+            return Ok(());
+        };
+        let code = self.q(&format!("setitem(&ns{}, &V::Str(Str::new(\"__classcell__\")), &class_cell({{ {}Rc::new(move |made: V| {{ {}; }}) }}))", t, before, set));
+        self.line(&format!("{};", code));
         Ok(())
     }
 
@@ -1736,7 +1772,7 @@ impl Gen {
             out.push_str(&format!("fn label_{}(class: u32, field: u32) -> &'static str {{\nmatch (class, field) {{\n", f));
             for d in self.made_below(f) {
                 for i in 0..self.classes[f].fields.len() {
-                    let text = format!("{}.{}", self.classes[d].name.text(), self.classes[f].fields[i].name.text());
+                    let text = format!("{}.{}", crate::private::shown(self.classes[d].name), self.classes[f].fields[i].name.text());
                     out.push_str(&format!("({}, {}) => {},\n", d, i, quote(&text)));
                 }
             }
@@ -1925,7 +1961,7 @@ impl Gen {
         let head = format!("fn less_of(me: &Rc<{}>, other: &Rc<{}>) -> R<bool>", name, name);
         let code = self.method_text(unit, &head, &mut |g: &mut Gen| {
             if !g.any_member(f, sym("__lt__")) && !g.any_member(f, sym("__gt__")) {
-                let shown = g.classes[f].name.text();
+                let shown = crate::private::shown(g.classes[f].name);
                 g.line(&format!("Err(no_order(\"<\", {}, {}))", quote(&shown), quote(&shown)));
                 return Ok(());
             }
@@ -1945,7 +1981,7 @@ impl Gen {
                     return Ok(own(g.q(&format!("to_index({})", out)), Ty::Int));
                 }
                 if g.any_member(c, sym("__eq__")) {
-                    let out = g.throw(&format!("unhashable({})", quote(&g.classes[c].name.text())));
+                    let out = g.throw(&format!("unhashable({})", quote(&crate::private::shown(g.classes[c].name))));
                     return Ok(out);
                 }
                 Ok(own("(address(&**me) >> 4) as i64".to_string(), Ty::Int))
@@ -1955,7 +1991,7 @@ impl Gen {
                 g.line(&format!("Ok({})", code));
                 return Ok(());
             }
-            let shown = g.classes[f].name.text();
+            let shown = crate::private::shown(g.classes[f].name);
             if g.any_member(f, sym("__hash__")) {
                 let v = g.method_of(reference("me".to_string(), Ty::Inst(f)), sym("__hash__"), Vec::new())?;
                 let code = if v.ty == Ty::Int { g.owned(&v) } else {
@@ -2065,18 +2101,26 @@ impl Gen {
 impl Gen {
     // A type hint as a value
     pub fn hint(&mut self, e: &Expr) -> C<String> {
-        let unit = &self.units[self.fun.unit];
-        if self.modules[unit.module].hints && matches!(unit.kind, UnitKind::Module) {
+        if self.modules[self.units[self.fun.unit].module].hints {
+            // `*args: *Ts` has the one item of `(*Ts,)`.
+            if let Ex::Star(x) = &e.k {
+                let v = self.expr(x)?;
+                let v = self.dynamic(&v)?;
+                return Ok(self.q(&format!("only_item(&{})", v)));
+            }
             let v = self.expr(e)?;
             return self.dynamic(&v);
         }
-        Ok(format!("V::Str(Str::new({}))", quote(&type_text(e))))
+        let text = if self.modules[self.units[self.fun.unit].module].hint_texts { written(e) } else { type_text(e) };
+        Ok(format!("V::Str(Str::new({}))", quote(&text)))
     }
 }
 
 // A type hint as text
 pub fn type_text(e: &Expr) -> String {
     match &e.k {
+        // The variable of a type parameter has the name of that in the middle.
+        Ex::Name(n) if n.text().starts_with("type%") => n.text().split('%').nth(1).unwrap_or("").to_string(),
         Ex::Str(s) => s.to_string(),
         Ex::Index(a, b) => format!("{}[{}]", type_text(a), type_text(b)),
         Ex::Tuple(items) => {

@@ -1,0 +1,18 @@
+def show(f):
+    try: print(f())
+    except Exception as e: print(type(e).__name__, e)
+s = "abc"
+show(lambda: s.maketrans({"a": None, "b": "x", 99: "yy"}))
+show(lambda: s.maketrans("ab", "xy"))
+show(lambda: s.maketrans("ab", "xy", "c"))
+show(lambda: "".maketrans(dict.fromkeys("();")))
+show(lambda: b"ab".maketrans(b"a", b"b")[97])
+show(lambda: bytearray(b"ab").maketrans(b"a", b"b")[97])
+def f(x): return x.maketrans({"q": 1})
+show(lambda: f("s"))
+show(lambda: s.maketrans(5))
+show(lambda: s.maketrans("a"))
+show(lambda: s.maketrans())
+show(lambda: str.maketrans({1: 2}))
+t = s.maketrans("a", "b")
+print(s.translate(t))

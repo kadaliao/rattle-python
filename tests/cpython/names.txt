@@ -1,0 +1,38 @@
+# The test files of CPython 3.13 that tests/cpython/run.py runs: those of the language, and of the modules that
+# lib/ has. A name like json.test_dump is of a file in a folder, test_json/test_dump.py. Left out are files about
+# CPython's C API, bytecode, debugger, garbage collector and import system, about processes, signals, threads and
+# sockets, those of asyncio, those that need gigabytes, and those that only have tests in docstrings.
+# The language
+abstract_numbers asyncgen augassign baseexception binop bool builtin bytes call class compare complex contains
+coroutines decorators descr dict dictcomps dictviews dynamicclassattribute enumerate eof except_star exception_group
+exception_hierarchy exception_variations exceptions finalization float format fstring funcattrs
+future_stmt.test_future future_stmt.test_future_flags future_stmt.test_future_multiple_features
+future_stmt.test_future_multiple_imports future_stmt.test_future_single_import generator_stop generators genericalias
+genericclass global grammar hash index int int_literal isinstance iter iterlen keywordonlyarg list listcomps long
+longexp named_expressions numeric_tower opcodes patma positional_only_arg pow print property raise range richcmp scope
+set setcomps slice sort source_encoding str string_literals strtod structseq subclassinit super syntax tuple
+type_aliases type_annotations type_comments type_params typechecks unary unicode_identifiers unpack utf8source with
+yield_from
+# The library
+abc argparse array ast.test_ast base64 binascii bisect bufio calendar charmapcodec cmath cmd code code_module
+codeccallbacks codecencodings_cn codecencodings_hk codecencodings_iso2022 codecencodings_jp codecencodings_kr
+codecencodings_tw codecs codeop collections colorsys configparser context contextlib contextlib_async copy copyreg csv
+dataclasses dbm dbm_dumb decimal defaultdict deque difflib email.test__encoded_words email.test__header_value_parser
+email.test_asian_codecs email.test_contentmanager email.test_defect_handling email.test_email email.test_generator
+email.test_headerregistry email.test_inversion email.test_message email.test_parser email.test_pickleable
+email.test_policy email.test_utils enum errno filecmp fileinput fileio fnmatch fractions functools genericpath getopt
+getpass gettext glob graphlib gzip hashlib heapq hmac html htmlparser http_cookiejar http_cookies httplib
+inspect.test_inspect io ipaddress itertools json.test_decode json.test_default json.test_dump
+json.test_encode_basestring_ascii json.test_enum json.test_fail json.test_float json.test_indent json.test_pass1
+json.test_pass2 json.test_pass3 json.test_recursion json.test_scanstring json.test_separators json.test_unicode
+keyword linecache locale logging lzma mailbox marshal math memoryio memoryview mimetypes minidom multibytecodec netrc
+ntpath operator optparse ordered_dict os pathlib.test_pathlib pathlib.test_pathlib_abc pickle picklebuffer pickletools
+pkgutil platform plistlib posix posixpath pprint pulldom queue quopri random re reprlib robotparser sax sched secrets
+shelve shlex shutil stat statistics strftime string stringprep strptime struct sys tarfile tempfile
+test.datetimetester textwrap threading_local time timeit tokenize tomllib.test_data tomllib.test_error
+tomllib.test_misc traceback types typing ucn unicode_file_functions unicodedata unittest.test_assertions
+unittest.test_async_case unittest.test_break unittest.test_case unittest.test_discovery unittest.test_functiontestcase
+unittest.test_loader unittest.test_program unittest.test_result unittest.test_runner unittest.test_setups
+unittest.test_skipping unittest.test_suite unittest.test_util univnewlines unparse urllib urllib2 urllib_response
+urlparse userdict userlist userstring uuid warnings wave weakref weakset xml_dom_minicompat xml_dom_xmlbuilder
+xml_etree zipfile.test_core zlib zoneinfo.test_zoneinfo zoneinfo.test_zoneinfo_property

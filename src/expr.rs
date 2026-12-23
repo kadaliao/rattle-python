@@ -197,6 +197,10 @@ impl Gen {
             let outer = self.dynamic(&outer)?;
             return Ok(quiet(format!("(match &{} {{ Some(v) => v.clone(), None => {} }})", self.var_code(v), outer), Ty::Dyn));
         }
+        if let (true, Some((_, key))) = (n.is("__annotations__"), self.fun.body.last()) {
+            let code = format!("getitem(&ns{}, &V::Str(Str::new(\"__annotations__\")))", key);
+            return Ok(own(self.q(&code), Ty::Dyn));
+        }
         // A class body inside another sees the names of the function around, but not those of the outer body.
         self.outer_name(n)
     }
@@ -271,6 +275,9 @@ impl Gen {
 
     // A builtin function or class as a value
     pub fn builtin_name(&mut self, text: &str) -> C<Val> {
+        if text == "Ellipsis" || text == "NotImplemented" {
+            return Ok(quiet(format!("V::{}", text), Ty::Dyn));
+        }
         if let Some(id) = builtin_class_id(text) {
             return Ok(quiet(format!("V::Class(builtin_class({}))", id), Ty::Dyn));
         }
@@ -280,6 +287,11 @@ impl Gen {
         if crate::calls::is_builtin(text) {
             let code = self.q(&format!("builtin({})", quote(text)));
             return Ok(quiet(code, Ty::Dyn));
+        }
+        // A program may put names of its own into the module builtins, as gettext.install() does.
+        if self.modules.iter().any(|m| m.name == "builtins" && m.used) {
+            self.note_any_attr();
+            return Ok(own(self.q(&format!("late_builtin({})", quote(text))), Ty::Dyn));
         }
         Ok(self.throw(&format!("undefined({})", quote(text))))
     }
@@ -485,7 +497,10 @@ impl Gen {
                     }
                 }
             }
-            Ex::Index(obj, i) => self.index(e, obj, i)?,
+            Ex::Index(obj, i) => {
+                self.note_module_name(obj, i)?;
+                self.index(e, obj, i)?
+            }
             Ex::Slice(a, b, c) => {
                 let mut parts = Vec::new();
                 for x in [a, b, c] {
@@ -502,6 +517,8 @@ impl Gen {
             Ex::Lambda(def) => {
                 let u = match self.unit_of.get(&def.id) {
                     Some(u) => *u,
+                    // sort() of something that isn't a list
+                    None if self.inline.contains_key(&def.id) => return self.keep_whole(e.line),
                     None => return self.err("a function can't be here"),
                 };
                 let has_defaults = self.units[u].defaults.iter().any(|d| d.is_some());
@@ -662,6 +679,8 @@ impl Gen {
 
     // Whether a test is known from the types alone
     pub fn known_test(&mut self, e: &Expr) -> C<Option<bool>> {
+        // The unit that `__name__` is about
+        self.scan.unit = self.fun.unit;
         if let Some(b) = self.static_test(e) {
             return Ok(Some(b));
         }
@@ -707,6 +726,15 @@ impl Gen {
                 }
                 let v = self.expr(&args[0].value)?;
                 self.known_instance(&v.ty, &args[1].value)?
+            }
+            // In the library: whether an int needs more than 64 bits
+            Ex::Call(f, args) if args.len() == 1 && crate::scope::is_name(f, "is_big") && self.modules[self.units[self.fun.unit].module].library => {
+                if self.expr(&args[0].value)?.ty == Ty::Int { Some(false) } else { None }
+            }
+            // And whether something has to be made an int with its __index__
+            Ex::Call(f, args) if args.len() == 1 && crate::scope::is_name(f, "needs_index") && self.modules[self.units[self.fun.unit].module].library => {
+                let ty = self.expr(&args[0].value)?.ty;
+                if is_int(&ty) || matches!(&ty, Ty::Opt(t) if is_int(t)) { Some(false) } else { None }
             }
             _ => None,
         })
@@ -765,7 +793,17 @@ impl Gen {
                 }
                 let name = if self.any_member(*c, sym("__bool__")) { "__bool__" } else { "__len__" };
                 let out = self.method_of(v.clone(), sym(name), Vec::new())?;
-                self.truthy(&out)?
+                match (name, &out.ty) {
+                    ("__bool__", Ty::Bool) => self.owned(&out),
+                    ("__bool__", _) => {
+                        let out = self.dynamic_ref(&out)?;
+                        self.q(&format!("bool_of({})", out))
+                    }
+                    _ => {
+                        let out = self.dynamic_ref(&out)?;
+                        self.q(&format!("has_len({})", out))
+                    }
+                }
             }
             Ty::Iter(_) | Ty::Method(_, _) => format!("({{ let _ = {}; true }})", self.by_ref(v)),
             Ty::Num | Ty::Range => self.q(&format!("{}.truth()", self.recv(v))),
@@ -1269,7 +1307,9 @@ impl Gen {
                     };
                     let plain = !self.runs_code(&item);
                     let code = if plain && c.quiet { self.peek(c) } else { self.recv(c) };
-                    return Ok(self.brief(&[c], self.q(&format!("{}.contains({})", code, x))));
+                    // A set stands for the frozen one with the same items.
+                    let how = if item == Ty::Dyn && matches!(c.ty, Ty::Set(_) | Ty::Frozen(_)) { "holds" } else { "contains" };
+                    return Ok(self.brief(&[c], self.q(&format!("{}.{}({})", code, how, x))));
                 }
                 let is_simple = matches!(self.slot(*s), Ty::Str | Ty::Int | Ty::Float | Ty::Num | Ty::Bool);
                 if x.ty == Ty::Dyn && (is_simple || !matches!(c.ty, Ty::List(_))) {
@@ -1441,17 +1481,17 @@ impl Gen {
         }
         let (name, other) = special(op);
         if *a == Ty::Float {
-            return !self.is_taken(sym(other), true);
+            return !self.is_taken(sym(other), a);
         }
         if *b == Ty::Float {
-            return !self.is_taken(sym(name), true);
+            return !self.is_taken(sym(name), b);
         }
-        op == "/" && (number(a) || !self.is_taken(sym(name), false)) && (number(b) || !self.is_taken(sym(other), false))
+        op == "/" && (number(a) || !self.is_taken(sym(name), b)) && (number(b) || !self.is_taken(sym(other), a))
             && (*a == Ty::Dyn || number(a)) && (*b == Ty::Dyn || number(b))
     }
 
-    // Whether a dynamic value may have the method for an operator, one that takes a float
-    fn is_taken(&self, name: Sym, float: bool) -> bool {
+    // Whether a dynamic value may have the method for an operator, one that takes a value of type `with`
+    fn is_taken(&self, name: Sym, with: &Ty) -> bool {
         // A module that knows nothing of timedelta doesn't get one, as long as the program itself has none.
         let here = self.units[self.fun.unit].module;
         let timed = self.timed.iter().any(|m| *m == here || !self.modules[*m].library);
@@ -1459,12 +1499,14 @@ impl Gen {
             "numbers" => true,
             "datetime" | "_pydatetime" => !timed,
             // These give a float with a float, or an error.
-            "collections" | "fractions" | "decimal" | "_pydecimal" | "pathlib" | "ipaddress" => float,
+            "fractions" | "decimal" | "_pydecimal" => *with == Ty::Float,
+            // These want no numbers, but for the lists and texts that are repeated with an int.
+            "collections" | "_collections_abc" | "ipaddress" | "pathlib" | "pathlib._abc" | "pathlib._local" => *with != Ty::Dyn,
             // A proxy gives what its object gives, and the class of that counts itself.
             "_weakref" => true,
             _ => false,
         };
-        self.dyn_defs.iter().any(|(m, n)| *n == name && !exempt(*m)) || self.classes.iter().any(|c| {
+        self.dyn_defs.iter().any(|(m, c, n)| *n == name && !exempt(*m) && self.is_live(*c)) || self.classes.iter().any(|c| {
             c.fixed && !exempt(c.module) && self.classes[c.family].escapes && c.members.iter().any(|(n, _)| *n == name)
         })
     }
@@ -2182,11 +2224,7 @@ impl Gen {
                         };
                     }
                     if spec.is_empty() {
-                        if matches!(v.ty, Ty::Dyn | Ty::Inst(_)) && self.has_format {
-                            let x = self.dynamic_ref(&v)?;
-                            v = own(self.q(&format!("format_v({}, \"\")", x)), Ty::Str);
-                        }
-                        let show = self.show_into(&v, out)?;
+                        let show = self.plain_part(v, out)?;
                         code.push_str(&show);
                         code.push(' ');
                         continue;
@@ -2205,6 +2243,16 @@ impl Gen {
             }
         }
         Ok(())
+    }
+
+    // Adds format(v) to a text
+    pub fn plain_part(&mut self, v: Val, out: &str) -> C<String> {
+        let mut v = v;
+        if matches!(v.ty, Ty::Dyn | Ty::Inst(_)) && self.has_format {
+            let x = self.dynamic_ref(&v)?;
+            v = own(self.q(&format!("format_v({}, \"\")", x)), Ty::Str);
+        }
+        self.show_into(&v, out)
     }
 
     // format(v, spec), where `spec` is code of type &str
@@ -2318,7 +2366,7 @@ impl Gen {
             }
         };
         let inner = label.clone();
-        let mut step = |g: &mut Gen, item: Val| -> C<()> {
+        let mut within = |g: &mut Gen, item: Val| -> C<()> {
             open(g);
             g.assign(&f.target, item, true)?;
             for c in f.ifs.iter() {
@@ -2338,6 +2386,13 @@ impl Gen {
             } else {
                 body(g, &inner)
             }
+        };
+        // Only the first iterable sees the names of a class body around.
+        let mut step = |g: &mut Gen, item: Val| -> C<()> {
+            let hidden = std::mem::take(&mut g.fun.body);
+            let done = within(g, item);
+            g.fun.body = hidden;
+            done
         };
         if f.is_async {
             let it = match first {
@@ -2390,7 +2445,7 @@ impl Gen {
             return Ok(if steps.starts_with("Iter::new(") { steps } else { format!("Iter::new({})", steps) });
         }
         let x = self.cast("x".to_string(), from, to)?;
-        Ok(format!("Iter::new(map_steps({}, |x| Ok({})))", steps, x))
+        Ok(format!("Iter::new(same_steps({}, |x| Ok({})))", steps, x))
     }
 
     pub fn write_genexp(&mut self, u: usize) -> C<()> {
@@ -2627,6 +2682,12 @@ impl Gen {
         }
     }
 
+    // Whether enumerate() starts from a number that has 64 bits
+    pub fn counts_plainly(&mut self, start: &Arg) -> C<bool> {
+        let ty = self.expr(&start.value)?.ty;
+        Ok(ty != Ty::Dyn || self.is_open(&own(String::new(), ty)))
+    }
+
     // Code of a type that has `step`, for the items that an expression gives. With `keep` it has to outlive
     // this function.
     pub fn steps(&mut self, e: &Expr, keep: bool) -> C<(String, Ty)> {
@@ -2640,6 +2701,7 @@ impl Gen {
         if let Ex::Call(f, args) = &e.k {
             if crate::scope::is_name(f, "enumerate") && self.is_free(sym("enumerate")) && (args.len() == 1 || args.len() == 2)
                 && args[0].kind == ArgKind::Pos && args.iter().all(|a| !matches!(a.kind, ArgKind::Star | ArgKind::DStar))
+                && (args.len() == 1 || self.counts_plainly(&args[1])?)
             {
                 let (steps, ty) = self.steps(&args[0].value, keep)?;
                 let from = if args.len() == 2 {

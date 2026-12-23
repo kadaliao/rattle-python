@@ -222,7 +222,7 @@ fn add(out: &mut Vec<Sym>, name: Sym) {
     }
 }
 
-fn target_names(t: &Expr, out: &mut Vec<Sym>) {
+pub fn target_names(t: &Expr, out: &mut Vec<Sym>) {
     match &t.k {
         Ex::Name(n) => add(out, *n),
         Ex::Tuple(items) | Ex::List(items) => {
@@ -451,8 +451,8 @@ impl Gen {
         let yields = self.new_slot(Ty::Bot);
         let name = def.name;
         let qual = match parent {
-            Some(p) if self.units[p].kind != UnitKind::Module => format!("{}.<locals>.{}", self.units[p].qual, name.text()),
-            _ => name.text().to_string(),
+            Some(p) if self.units[p].kind != UnitKind::Module && !self.says_global(p, name) => format!("{}.<locals>.{}", self.units[p].qual, crate::private::shown(name)),
+            _ => crate::private::shown(name).to_string(),
         };
         self.units.push(Unit {
             kind,
@@ -584,6 +584,10 @@ impl Gen {
             at = unit.parent;
         }
         None
+    }
+
+    fn says_global(&self, unit: usize, name: Sym) -> bool {
+        self.units[unit].outside.contains(&name) && self.is_global_name(unit, name)
     }
 
     // Whether a name that a unit takes from outside is one of the module: no function around has it.
@@ -729,10 +733,21 @@ impl Gen {
                 // A name without dots counts only in a module that imports by name.
                 let top = !s.is_empty() && s.len() < 100 && !s.starts_with(|c: char| c.is_ascii_digit())
                     && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-                if (crate::modules::is_module_path(s) || top) && !self.modules[m].library && self.late_seen.insert((s.to_string(), m)) {
+                // A package of the library may name its own parts, as dbm does.
+                let own = !self.modules[m].library || !top && s.strip_prefix(self.modules[m].name.as_str()).is_some_and(|rest| rest.starts_with('.'));
+                if (crate::modules::is_module_path(s) || top) && own && self.late_seen.insert((s.to_string(), m)) {
                     self.late_names.push((s.to_string(), m));
                 }
-                if s.contains("import") && !self.modules[self.units[self.scan.unit].module].library {
+                if crate::modules::has_type_params(s) && !self.modules[m].library && !self.text_names.iter().any(|n| n == "typing") {
+                    // Code that exec() runs takes them from there.
+                    self.text_names.push("typing".to_string());
+                }
+                if !self.modules[m].library {
+                    for name in crate::modules::reads_in(s) {
+                        self.text_reads.insert(sym(name));
+                    }
+                }
+                if s.contains("import") && !self.modules[m].library {
                     for name in crate::modules::imports_in(s) {
                         if !self.text_names.contains(&name) {
                             self.text_names.push(name);
@@ -815,7 +830,7 @@ impl Gen {
                 let body = Vec::new();
                 let def = Rc::new(Def {
                     name: sym("<genexpr>"), line: e.line, id: e.id, params: Vec::new(), returns: None, decorators: Vec::new(), body,
-                    is_async: false,
+                    is_async: false, types: Vec::new(),
                 });
                 let parent = self.scan.unit;
                 let u = self.new_unit(UnitKind::Gen, def, Some(parent), self.units[parent].module);
@@ -860,17 +875,21 @@ impl Gen {
             Ex::IfExp(c, a, b) => {
                 self.scan_expr(c)?;
                 let set = self.scan.set.clone();
+                self.scan.depth += 1;
                 self.scan_expr(a)?;
                 let one = std::mem::replace(&mut self.scan.set, set);
                 self.scan_expr(b)?;
+                self.scan.depth -= 1;
                 meet(&mut self.scan.set, &one);
             }
             Ex::And(items) | Ex::Or(items) => {
                 self.scan_expr(&items[0])?;
                 let set = self.scan.set.clone();
+                self.scan.depth += 1;
                 for x in items[1..].iter() {
                     self.scan_expr(x)?;
                 }
+                self.scan.depth -= 1;
                 self.scan.set = set;
             }
             _ => {
@@ -892,9 +911,42 @@ impl Gen {
                     && args.iter().filter(|a| a.kind == ArgKind::Pos).count() <= 2
                     && args.iter().all(|a| !matches!(a.kind, ArgKind::Star | ArgKind::DStar))
             }
-            Ex::Attr(_, n) => n.is("join") && args.len() == 1 || n.is("sort") && args.iter().all(|a| matches!(a.kind, ArgKind::Kw(_))),
+            Ex::Attr(_, n) => n.is("join") && args.len() == 1 || n.is("sort") && args.iter().all(|a| {
+                matches!(a.kind, ArgKind::Kw(_)) && !self.whole_keys.contains(&(self.module_of_unit(self.scan.unit), a.value.line))
+            }),
             _ => false,
         }
+    }
+
+    // Whether objects of a class of the program may have the method
+    pub fn may_be_method(&self, name: Sym) -> bool {
+        self.dyn_defs.iter().any(|(_, c, n)| *n == name && self.is_live(*c))
+            || self.classes.iter().any(|c| (c.made || !self.modules[c.module].library) && c.members.iter().any(|(n, _)| *n == name))
+    }
+
+    // Whether there may be objects of a class: not of one in the library that nothing reads
+    pub fn is_live(&self, class: Option<usize>) -> bool {
+        let c = match class {
+            Some(c) => c,
+            None => return true,
+        };
+        let live = !self.modules[self.classes[c].module].library || self.classes[c].stated
+            || self.class_keys(c).iter().any(|k| self.live_classes.contains(k));
+        if !live && !self.thought_dead.borrow().contains(&c) {
+            self.thought_dead.borrow_mut().push(c);
+        }
+        live
+    }
+
+    fn module_of_unit(&self, unit: usize) -> String {
+        self.modules[self.units[unit].module].name.clone()
+    }
+
+    // Starts all over, with a function for the key that is on this line
+    pub fn keep_whole<T>(&mut self, line: usize) -> C<T> {
+        self.whole_keys.push((self.module_of_unit(self.fun.unit), line));
+        self.again = true;
+        self.err("a key function that needs to be whole")
     }
 
     // A function that is used in place: its parameters are variables of the unit around it.
@@ -923,23 +975,31 @@ impl Gen {
     fn scan_comp(&mut self, id: usize, item: &Expr, value: &Option<Box<Expr>>, fors: &Rc<Vec<For>>) -> C<()> {
         let depth = self.scan.comps.len();
         self.scan.loops += 1;
-        self.scan_fors(id, fors, true)?;
+        self.scan.depth += 1;
+        // What `:=` sets in it has no value after an empty loop.
+        let set = self.scan_fors(id, fors, true)?;
         self.scan_expr(item)?;
         if let Some(v) = value {
             self.scan_expr(v)?;
         }
+        self.scan.set = set;
+        self.scan.depth -= 1;
         self.scan.loops -= 1;
         self.scan.comps.truncate(depth);
         Ok(())
     }
 
-    // Opens the loops of a comprehension, whose variables are its own.
-    fn scan_fors(&mut self, id: usize, fors: &Rc<Vec<For>>, first: bool) -> C<()> {
+    // Opens the loops of a comprehension, whose variables are its own. Returns what is set once the first has begun.
+    fn scan_fors(&mut self, id: usize, fors: &Rc<Vec<For>>, first: bool) -> C<Vec<bool>> {
         let mut own = Vec::new();
+        let mut set = Vec::new();
         let mut i = 0;
         for f in fors.iter() {
             if i > 0 || first {
                 self.scan_expr(&f.iter)?;
+            }
+            if i == 0 {
+                set = self.scan.set.clone();
             }
             i += 1;
             let mut names = Vec::new();
@@ -965,7 +1025,24 @@ impl Gen {
             }
         }
         self.comp_vars.insert(id, own);
-        Ok(())
+        Ok(set)
+    }
+
+    // The annotations of a program that looks at them are worked out, so that they use names.
+    fn scan_hint(&mut self, typ: &Expr) -> C<()> {
+        let module = &self.modules[self.units[self.scan.unit].module];
+        let (hints, texts) = (module.hints, module.hint_texts);
+        // The names in those that are texts are looked up in the module by typing.get_type_hints().
+        if texts || hints && any_expr(typ, &|x| matches!(x.k, Ex::Str(_))) {
+            let text = crate::written::written(typ);
+            for word in text.split(|c: char| c != '_' && !c.is_alphanumeric()) {
+                if word.starts_with(|c: char| c == '_' || c.is_alphabetic()) {
+                    let is_part = text.contains(&format!(".{}", word));
+                    *self.hint_names.entry(sym(word)).or_insert(false) |= is_part;
+                }
+            }
+        }
+        if hints { self.scan_expr(typ) } else { Ok(()) }
     }
 
     // Makes the unit of a function here, and scans it.
@@ -980,12 +1057,18 @@ impl Gen {
         self.units[u].class = class;
         self.unit_of.insert(def.id, u);
         // A default that isn't a literal is worked out where the function is defined.
+        for typ in def.params.iter().filter_map(|p| p.typ.as_ref()).chain(def.returns.iter()) {
+            self.scan_hint(typ)?;
+        }
         for p in def.params.iter() {
             let slot = match &p.default {
                 Some(d) if !is_literal(d) => Some(self.hidden(&format!("{}%{}", p.name.text(), u))),
                 _ => None,
             };
             self.units[u].defaults.push(slot);
+        }
+        for x in def.types.iter() {
+            self.scan_expr(x)?;
         }
         if kind == UnitKind::Def {
             let v = self.hidden(&format!("{}%value{}", def.name.text(), u));
@@ -994,7 +1077,7 @@ impl Gen {
         }
         let unit = self.scan.unit;
         if let Some(c) = class {
-            self.units[u].qual = format!("{}.{}", self.classes[c].qual, def.name.text());
+            self.units[u].qual = format!("{}.{}", self.classes[c].qual, crate::private::shown(def.name));
         }
         self.scan_unit(u)?;
         self.scan.unit = unit;
@@ -1102,10 +1185,13 @@ impl Gen {
                     self.scan_target(t)?;
                 }
             }
-            St::Annotated(t, _, v) => {
+            St::Annotated(t, typ, v) => {
                 if let Some(v) = v {
                     self.scan_expr(v)?;
                     self.scan_target(t)?;
+                }
+                if self.units[self.scan.unit].kind == UnitKind::Module || !self.scan.bodies.is_empty() {
+                    self.scan_hint(typ)?;
                 }
             }
             St::Aug(t, _, v) => {
@@ -1399,6 +1485,9 @@ impl Gen {
         if self.dynamic_names.contains(&(module, c.name)) {
             return None;
         }
+        if self.modules[module].asks_hints && c.body.iter().any(|s| matches!(&s.k, St::Annotated(..))) {
+            return None;
+        }
         for d in c.decorators.iter() {
             if !self.is_dataclass(d) || self.dynamic_names.contains(&crate::compiler::all_dataclasses()) {
                 return None;
@@ -1419,7 +1508,7 @@ impl Gen {
                     None => return None,
                 },
                 // Generic[T] adds nothing when the program runs.
-                Ex::Index(g, _) if is_name(g, "Generic") => {}
+                Ex::Index(g, _) if is_name(g, "Generic") || is_name(g, "type%Generic%") => {}
                 _ => return None,
             }
         }
@@ -1433,7 +1522,7 @@ impl Gen {
                     if matches!(name.as_str(), "__getattr__" | "__getattribute__" | "__setattr__" | "__delattr__" | "__new__" | "__del__"
                         | "__init_subclass__" | "__class_getitem__" | "__set_name__" | "__get__" | "__set__" | "__delete__"
                         | "__prepare__" | "__mro_entries__" | "__instancecheck__" | "__subclasscheck__" | "__dir__" | "__await__"
-                        | "__aiter__") {
+                        | "__aiter__" | "__class__") {
                         return None;
                     }
                     if d.decorators.len() > 1 {
@@ -1466,12 +1555,30 @@ impl Gen {
                     if any_expr(v, &odd) && !is_name(&targets[0], "__class_getitem__") || any_expr(v, &|e| matches!(e.k, Ex::Lambda(_) | Ex::Comp(_, _, _, _))) {
                         return None;
                     }
+                    // `f = C.f` makes what is a method there one of this class.
+                    if any_expr(v, &|e| match &e.k {
+                        Ex::Attr(on, name) => match &on.k {
+                            Ex::Name(n) => match self.lookup(*n).and_then(|x| self.vars[x].class) {
+                                Some(other) if self.classes[other].fixed => {
+                                    matches!(self.find_member(other, *name), Some((_, m)) if !matches!(m, Member::Var(_)))
+                                }
+                                Some(_) => matches!(v.k, Ex::Attr(_, _)),
+                                None => false,
+                            },
+                            _ => false,
+                        },
+                        _ => false,
+                    }) {
+                        return None;
+                    }
                     // `x = x` takes the one from outside. A list of methods needs them as values.
                     if any_expr(v, &|e| matches!(&e.k, Ex::Name(n) if is_name(&targets[0], &n.text())
                         || defs.contains(n) && !matches!(v.k, Ex::Name(_)))) {
                         return None;
                     }
                 }
+                // @dataclass refuses such a default.
+                St::Annotated(_, _, Some(v)) if !c.decorators.is_empty() && matches!(v.k, Ex::List(_) | Ex::Dict(_) | Ex::Set(_)) => return None,
                 St::Annotated(t, _, _) if matches!(t.k, Ex::Name(_)) => {}
                 _ => return None,
             }
@@ -1509,13 +1616,13 @@ impl Gen {
         let value = self.hidden(&format!("{}%class{}", c.name.text(), i));
         self.vars[value].ty = Ty::Dyn;
         let outer = match self.open_classes.last() {
-            Some(o) => format!("{}.", self.classes[*o].qual),
-            None if self.units[unit].kind == UnitKind::Module => String::new(),
-            None => format!("{}.<locals>.", self.units[unit].qual),
+            Some(o) if self.classes[*o].unit == unit => format!("{}.", self.classes[*o].qual),
+            _ if self.units[unit].kind == UnitKind::Module || self.says_global(unit, c.name) => String::new(),
+            _ => format!("{}.<locals>.", self.units[unit].qual),
         };
         let mut info = ClassInfo {
             name: c.name,
-            qual: format!("{}{}", outer, c.name.text()),
+            qual: format!("{}{}", outer, crate::private::shown(c.name)),
             module,
             def: c.clone(),
             unit,
@@ -1531,6 +1638,7 @@ impl Gen {
             needs_value: false,
             as_value: false,
             made: false,
+            stated: false,
             mixed: false,
             only: None,
         };
@@ -1561,7 +1669,7 @@ impl Gen {
                     _ => None,
                 };
                 match name {
-                    Some(n) if crate::classes::is_special(&n.text()) => self.dyn_defs.push((module, n)),
+                    Some(n) if crate::classes::is_special(&n.text()) => self.dyn_defs.push((module, Some(i), n)),
                     _ => {}
                 }
             }
@@ -1604,6 +1712,7 @@ impl Gen {
             needs_value: false,
             as_value: false,
             made: false,
+            stated: false,
             mixed: true,
             only: None,
         });
@@ -1704,10 +1813,10 @@ impl Gen {
                                 continue;
                             }
                         }
-                        // `__rmul__ = __mul__` gives a method another name.
+                        // `__rmul__ = __mul__` gives a method, or a property, another name.
                         if let Ex::Name(m) = &v.k {
                             let same = self.classes[i].members.iter().find(|(x, _)| x == m).map(|(_, x)| x.clone());
-                            if let Some(member @ Member::Method(_)) = same {
+                            if let Some(member @ (Member::Method(_) | Member::Static(_) | Member::ClassMethod(_) | Member::Property(_, _))) = same {
                                 self.classes[i].members.push((*n, member));
                                 self.scan.bodies.pop();
                                 self.classes[i].names.remove(n);
@@ -1720,11 +1829,12 @@ impl Gen {
                         self.add_class_var(i, *n);
                     }
                 }
-                St::Annotated(t, _, Some(v)) => {
-                    if let Ex::Name(n) = &t.k {
+                St::Annotated(t, typ, v) => {
+                    if let (Ex::Name(n), Some(v)) = (&t.k, v) {
                         self.scan_expr(v)?;
                         self.add_class_var(i, *n);
                     }
+                    self.scan_hint(typ)?;
                 }
                 _ => {}
             }
@@ -2095,7 +2205,7 @@ impl Gen {
 
     // Whether a class of the program has a `__del__`
     pub fn has_finalizers(&self) -> bool {
-        self.dyn_defs.iter().any(|(m, n)| !self.modules[*m].library && n.is("__del__"))
+        self.dyn_defs.iter().any(|(m, _, n)| !self.modules[*m].library && n.is("__del__"))
     }
 
     fn module_var(&self, name: Sym) -> Option<usize> {

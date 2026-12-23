@@ -1,0 +1,28 @@
+import gzip, io, os, shutil, tempfile, gettext, zipfile
+data = b"hello gzip " * 5000
+z = gzip.compress(data)
+print(len(z) < 500, gzip.decompress(z) == data)
+d = tempfile.mkdtemp()
+p = os.path.join(d, "a.gz")
+with gzip.open(p, "wt") as f:
+    for i in range(1000): f.write(f"line {i}\n")
+with gzip.open(p, "rt") as f:
+    lines = list(f)
+print(len(lines), lines[0], lines[-1])
+with gzip.open(p, "ab") as f: f.write(b"more")
+with gzip.open(p) as f: print(f.read()[-20:])
+os.makedirs(os.path.join(d, "x", "y"))
+open(os.path.join(d, "x", "y", "f.txt"), "w").write("text")
+shutil.copytree(os.path.join(d, "x"), os.path.join(d, "z"))
+print(sorted(os.listdir(d)), open(os.path.join(d, "z", "y", "f.txt")).read())
+name = shutil.make_archive(os.path.join(d, "arc"), "zip", os.path.join(d, "x"))
+print(os.path.basename(name), zipfile.ZipFile(name).namelist())
+shutil.unpack_archive(name, os.path.join(d, "un"))
+print(open(os.path.join(d, "un", "y", "f.txt")).read())
+b = io.BytesIO()
+with zipfile.ZipFile(b, "w", zipfile.ZIP_DEFLATED) as f: f.writestr("n.txt", data)
+print(zipfile.ZipFile(b).read("n.txt") == data, len(b.getvalue()) < 1000)
+print(shutil.rmtree.avoids_symlink_attacks in (True, False))
+shutil.rmtree(d)
+print(os.path.exists(d))
+print(gettext.gettext("hello"), gettext.ngettext("a", "b", 2), gettext.textdomain())

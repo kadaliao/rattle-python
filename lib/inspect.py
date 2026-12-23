@@ -482,6 +482,14 @@ def _of_function(func):
     code = func.__code__
     names = code.co_varnames
     hints = getattr(func, "__annotations__", None) or {}
+    made = getattr(func, "__init_fields__", None)
+    if made is not None:
+        # A dataclass has it.
+        out = [Parameter("__dataclass_self__" if "self" in hints else "self", _POSITIONAL_OR_KEYWORD)]
+        for name, named, known, default in made:
+            out.append(Parameter(name, _KEYWORD_ONLY if named else _POSITIONAL_OR_KEYWORD, default=default if known else _empty,
+                                 annotation=hints.get(name, _empty)))
+        return Signature(out, return_annotation=None)
     defaults = func.__defaults__ or ()
     kwdefaults = func.__kwdefaults__ or {}
     count = code.co_argcount
@@ -613,3 +621,11 @@ def getcallargs(func, /, *positional, **named):
     return dict(bound.arguments)
 
 GEN_CREATED, GEN_RUNNING, GEN_SUSPENDED, GEN_CLOSED = "GEN_CREATED", "GEN_RUNNING", "GEN_SUSPENDED", "GEN_CLOSED"
+
+# What few programs use
+from _pyinspect import (
+    AGEN_CLOSED, AGEN_CREATED, AGEN_RUNNING, AGEN_SUSPENDED, CORO_CLOSED, CORO_CREATED, CORO_RUNNING, CORO_SUSPENDED, GEN_CLOSED,
+    GEN_CREATED, GEN_RUNNING, GEN_SUSPENDED, ArgInfo, Attribute, ClosureVars, Traceback, _finddoc, _signature_strip_non_python_syntax,
+    classify_class_attrs, findsource, formatannotationrelativeto, formatargvalues, getabsfile, getargvalues, getasyncgenlocals,
+    getasyncgenstate, getclasstree, getclosurevars, getcoroutinelocals, getcoroutinestate, getframeinfo, getgeneratorlocals,
+    getgeneratorstate, getouterframes, getsourcefile, indentsize, ismethodwrapper, walktree)

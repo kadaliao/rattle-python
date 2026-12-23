@@ -38,7 +38,7 @@ export LC_ALL=C GLIBC_TUNABLES=glibc.malloc.top_pad=67108864:glibc.malloc.hugetl
 cd "$R"
 if [ -z "${CRATE_DIR:-}" ]; then
   rm -rf examples/python/src "$runtime_dir/src" "$script_dir/src"; mkdir -p examples/python "$runtime_dir" "$script_dir"
-  cp -R "$repo/src" examples/python/src; cp -R "$repo/runtime/src" "$runtime_dir/src"
+  cp -R "$repo/src" examples/python/src; cp -RL "$repo/runtime/src" "$runtime_dir/src"
   # Links to files of src/ become copies.
   cp -RL "$repo/script/src" "$script_dir/src"
 fi

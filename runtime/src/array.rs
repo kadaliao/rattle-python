@@ -2,13 +2,13 @@
 
 use crate::*;
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
-const NAMES: [&str; 40] = [
+const NAMES: [&str; 43] = [
     "__len__", "__getitem__", "__setitem__", "__delitem__", "__iter__", "__contains__", "__reversed__", "__repr__", "__add__",
     "__iadd__", "__mul__", "__rmul__", "__imul__", "__eq__", "__ne__", "__lt__", "__le__", "__gt__", "__ge__", "__copy__",
     "__deepcopy__", "append", "extend", "insert", "pop", "remove", "index", "count", "reverse", "clear", "tolist", "fromlist",
-    "tobytes", "frombytes", "tofile", "fromfile", "byteswap", "buffer_info", "typecode", "itemsize",
+    "tobytes", "frombytes", "tofile", "fromfile", "byteswap", "buffer_info", "__reduce_ex__", "fromunicode", "tounicode", "typecode", "itemsize",
 ];
 
 #[derive(Clone, Copy, PartialEq)]
@@ -17,6 +17,8 @@ enum Kind {
     // Whole numbers up to 2 ** 64
     Wide,
     Float,
+    // Characters, as their numbers
+    Char,
 }
 
 pub struct Array {
@@ -27,8 +29,13 @@ pub struct Array {
     range: (i64, i64),
     // The bits of an i64, u64 or f64
     items: RefCell<Vec<u64>>,
+    me: RefCell<Weak<Array>>,
+    watch: Watch,
+    // How many memoryviews show it: it keeps its size as long as there are any
+    views: Cell<i64>,
 }
 
+#[derive(Clone)]
 struct ArrayItems {
     array: V,
     at: usize,
@@ -37,7 +44,7 @@ struct ArrayItems {
 impl Steps for ArrayItems {
     type Item = V;
     fn step(&mut self) -> R<Option<V>> {
-        if let Some(a) = array_of(&self.array) {
+        if let Some(a) = array_of(&plain(&self.array)) {
             if let Some(bits) = a.items.borrow().get(self.at) {
                 self.at += 1;
                 return Ok(Some(a.shown(*bits)));
@@ -46,6 +53,64 @@ impl Steps for ArrayItems {
         // Items that come later don't start it again.
         self.array = V::None;
         Ok(None)
+    }
+    fn rest(&self) -> R<Option<Vec<V>>> {
+        rest_of(self.clone())
+    }
+    fn jump(&mut self, state: i64) -> R<()> {
+        self.at = std::cmp::max(state, 0) as usize;
+        Ok(())
+    }
+    fn remake(&self) -> R<Option<V>> {
+        if let V::None = self.array {
+            return Ok(Some(tuple(vec![builtin("iter")?, tuple(vec![V::List(List::new())])])));
+        }
+        Ok(Some(tuple(vec![builtin("iter")?, tuple(vec![self.array.clone()]), V::Int(self.at as i64)])))
+    }
+}
+
+// From the last to the first
+#[derive(Clone)]
+struct ArrayBack {
+    array: V,
+    left: usize,
+}
+
+impl Steps for ArrayBack {
+    type Item = V;
+    fn class_id() -> u32 {
+        k::REVERSED
+    }
+    fn step(&mut self) -> R<Option<V>> {
+        if self.left > 0 {
+            self.left -= 1;
+            if let Some(a) = array_of(&plain(&self.array)) {
+                if let Some(bits) = a.items.borrow().get(self.left) {
+                    return Ok(Some(a.shown(*bits)));
+                }
+            }
+        }
+        self.left = 0;
+        self.array = V::None;
+        Ok(None)
+    }
+    fn rest(&self) -> R<Option<Vec<V>>> {
+        rest_of(self.clone())
+    }
+    fn jump(&mut self, state: i64) -> R<()> {
+        let len = match array_of(&plain(&self.array)) {
+            Some(a) => a.items.borrow().len(),
+            None => 0,
+        };
+        self.left = if state < -1 { 0 } else if state >= len as i64 { len } else { (state + 1) as usize };
+        Ok(())
+    }
+    fn remake(&self) -> R<Option<V>> {
+        if let V::None = self.array {
+            return Ok(Some(tuple(vec![V::Class(builtin_class(k::REVERSED)), tuple(vec![tuple(Vec::new())])])));
+        }
+        let class = V::Class(builtin_class(k::REVERSED));
+        Ok(Some(tuple(vec![class, tuple(vec![self.array.clone()]), V::Int(self.left as i64 - 1)])))
     }
 }
 
@@ -72,22 +137,96 @@ impl Array {
             b'I' => (Kind::Int, 4, (0, u32::MAX as i64)),
             b'l' | b'q' => (Kind::Int, 8, (i64::MIN, i64::MAX)),
             b'L' | b'Q' => (Kind::Wide, 8, (0, i64::MAX)),
+            b'u' | b'w' => (Kind::Char, 4, (0, 0x10ffff)),
             b'f' => (Kind::Float, 4, (0, 0)),
             b'd' => (Kind::Float, 8, (0, 0)),
             _ => return Err(value_error("bad typecode (must be b, B, u, w, h, H, i, I, l, L, q, Q, f or d)")),
         };
-        Ok(Array { code, kind, size, range, items: RefCell::new(items) })
+        Ok(Array { code, kind, size, range, items: RefCell::new(items), me: RefCell::new(Weak::new()), watch: Watch::new(), views: Cell::new(0) })
     }
 
     // Another array of the same type
     fn like(&self, items: Vec<u64>) -> V {
-        V::Obj(Rc::new(Array { code: self.code, kind: self.kind, size: self.size, range: self.range, items: RefCell::new(items) }))
+        Array {
+            code: self.code, kind: self.kind, size: self.size, range: self.range, items: RefCell::new(items),
+            me: RefCell::new(Weak::new()), watch: Watch::new(), views: Cell::new(0),
+        }.give()
+    }
+
+    pub fn hold(&self, more: i64) {
+        self.views.set(self.views.get().wrapping_add(more));
+    }
+
+    // Before a change of the size
+    fn free(&self) -> R<()> {
+        if self.views.get() > 0 {
+            return Err(raise(k::BUFFER_ERROR, "cannot resize an array that is exporting buffers"));
+        }
+        Ok(())
+    }
+
+    // The code, the size and the number of the items, as a memoryview has them
+    pub fn layout(&self) -> (u8, i64, i64) {
+        (if self.kind == Kind::Char { b'w' } else { self.code }, self.size as i64, self.items.borrow().len() as i64)
+    }
+
+    fn packed(&self, bits: u64) -> [u8; 8] {
+        (if self.code == b'f' { (f64::from_bits(bits) as f32).to_bits() as u64 } else { bits }).to_le_bytes()
+    }
+
+    fn unpacked(&self, bytes: [u8; 8]) -> u64 {
+        let bits = u64::from_le_bytes(bytes);
+        match self.code {
+            b'b' => bits as i8 as i64 as u64,
+            b'h' => bits as i16 as i64 as u64,
+            b'i' => bits as i32 as i64 as u64,
+            b'f' => (f32::from_bits(bits as u32) as f64).to_bits(),
+            _ => bits,
+        }
+    }
+
+    // Copies its bytes from a place on.
+    pub fn load(&self, at: usize, out: &mut [u8]) {
+        let items = self.items.borrow();
+        let mut done = 0;
+        while done < out.len() {
+            let from = (at + done) % self.size;
+            let count = std::cmp::min(self.size - from, out.len() - done);
+            if let Some(bits) = items.get((at + done) / self.size) {
+                out[done..done + count].copy_from_slice(&self.packed(*bits)[from..from + count]);
+            }
+            done += count;
+        }
+    }
+
+    pub fn store(&self, at: usize, bytes: &[u8]) {
+        let mut items = self.items.borrow_mut();
+        let mut done = 0;
+        while done < bytes.len() {
+            let from = (at + done) % self.size;
+            let count = std::cmp::min(self.size - from, bytes.len() - done);
+            if let Some(bits) = items.get_mut((at + done) / self.size) {
+                let mut whole = self.packed(*bits);
+                whole[self.size..].fill(0);
+                whole[from..from + count].copy_from_slice(&bytes[done..done + count]);
+                *bits = self.unpacked(whole);
+            }
+            done += count;
+        }
+    }
+
+    // As a value that weak references find
+    fn give(self) -> V {
+        let made = Rc::new(self);
+        *made.me.borrow_mut() = Rc::downgrade(&made);
+        V::Obj(made)
     }
 
     #[inline]
     fn shown(&self, bits: u64) -> V {
         match self.kind {
             Kind::Float => V::Float(f64::from_bits(bits)),
+            Kind::Char => V::Str(Str::of_char(char_of(bits as u32))),
             Kind::Wide if bits > i64::MAX as u64 => Big::from_u64(bits, false).into_v(),
             _ => V::Int(bits as i64),
         }
@@ -98,7 +237,7 @@ impl Array {
     fn kept(&self, v: &V) -> R<u64> {
         match v {
             V::Float(x) if self.kind == Kind::Float => Ok(self.float_bits(*x)),
-            V::Int(i) if self.kind != Kind::Float && *i >= self.range.0 && *i <= self.range.1 => Ok(*i as u64),
+            V::Int(i) if !matches!(self.kind, Kind::Float | Kind::Char) && *i >= self.range.0 && *i <= self.range.1 => Ok(*i as u64),
             _ => self.kept_slow(v),
         }
     }
@@ -110,6 +249,15 @@ impl Array {
     fn kept_slow(&self, v: &V) -> R<u64> {
         if self.kind == Kind::Float {
             return Ok(self.float_bits(to_float(v)?));
+        }
+        if self.kind == Kind::Char {
+            return match plain(v) {
+                V::Str(s) => match s.as_str().chars().next() {
+                    Some(c) if s.len() == 1 => Ok(code_of(c) as u64),
+                    _ => Err(type_error("array item must be unicode character")),
+                },
+                _ => Err(type_error("array item must be unicode character")),
+            };
         }
         let v = match plain(v) {
             own @ (V::Int(_) | V::Big(_)) => own,
@@ -206,6 +354,7 @@ impl Array {
     // Replaces a part, or deletes it if `more` is None.
     fn put_slice(&self, s: &(V, V, V), more: Option<Vec<u64>>) -> R<()> {
         let (a, b, step) = slice_parts(s)?;
+        self.free()?;
         let mut items = self.items.borrow_mut();
         if step == 1 {
             let (a, b) = span(a, b, items.len());
@@ -251,7 +400,8 @@ impl Array {
 
     // Adds the items of any iterable.
     fn add_all(&self, from: &V) -> R<()> {
-        if let Some(other) = array_of(from) {
+        self.free()?;
+        if let Some(other) = array_of(&plain(from)) {
             if other.code == self.code {
                 let more = other.items.borrow().clone();
                 self.items.borrow_mut().extend_from_slice(&more);
@@ -277,8 +427,7 @@ impl Array {
         let items = self.items.borrow();
         let mut out = Vec::with_capacity(items.len().saturating_mul(self.size));
         for bits in items.iter() {
-            let bits = if self.code == b'f' { (f64::from_bits(*bits) as f32).to_bits() as u64 } else { *bits };
-            out.extend_from_slice(&bits.to_le_bytes()[..self.size]);
+            out.extend_from_slice(&self.packed(*bits)[..self.size]);
         }
         out
     }
@@ -292,16 +441,18 @@ impl Array {
         for part in bytes.chunks(self.size) {
             let mut whole = [0u8; 8];
             whole[..part.len()].copy_from_slice(part);
-            let bits = u64::from_le_bytes(whole);
-            items.push(match self.code {
-                b'b' => bits as i8 as i64 as u64,
-                b'h' => bits as i16 as i64 as u64,
-                b'i' => bits as i32 as i64 as u64,
-                b'f' => (f32::from_bits(bits as u32) as f64).to_bits(),
-                _ => bits,
-            });
+            items.push(self.unpacked(whole));
         }
         Ok(())
+    }
+
+    // The characters as one string
+    fn text(&self) -> Str {
+        Str::from(self.items.borrow().iter().map(|bits| char_of(*bits as u32)).collect::<String>())
+    }
+
+    fn add_text(&self, s: &Str) {
+        self.items.borrow_mut().extend(s.as_str().chars().map(|c| code_of(c) as u64));
     }
 
     fn list(&self) -> Vec<V> {
@@ -348,16 +499,19 @@ impl Array {
     }
 
     fn same_type(&self, other: &V, not_array: &str, other_kind: &str) -> R<Vec<u64>> {
-        match array_of(other) {
+        match array_of(&plain(other)) {
             Some(a) if a.code == self.code => Ok(a.items.borrow().clone()),
             Some(_) => Err(type_error(other_kind)),
             None => Err(type_error(&not_array.replace("{}", type_name(other).as_str()))),
         }
     }
 
-    fn describe(&self) -> R<String> {
-        let mut out = format!("array('{}'", self.code as char);
-        if !self.items.borrow().is_empty() {
+    fn describe(&self, name: &str) -> R<String> {
+        let mut out = format!("{}('{}'", name, self.code as char);
+        if self.kind == Kind::Char && !self.items.borrow().is_empty() {
+            out.push_str(", ");
+            repr_v(&V::Str(self.text()), &mut out)?;
+        } else if !self.items.borrow().is_empty() {
             out.push_str(", ");
             repr_v(&V::List(List::of(self.list())), &mut out)?;
         }
@@ -366,7 +520,8 @@ impl Array {
     }
 
     fn compare(&self, name: u32, other: &V) -> R<V> {
-        let other = match array_of(other) {
+        let other = plain(other);
+        let other = match array_of(&other) {
             Some(a) => a,
             None => return Ok(V::NotImplemented),
         };
@@ -430,6 +585,18 @@ impl Object for Array {
         address(self)
     }
 
+    fn weak(&self) -> Option<Up> {
+        let me = self.me.borrow().clone();
+        Some(Rc::new(move || match me.upgrade() {
+            Some(a) => Some(V::Obj(a)),
+            None => None,
+        }))
+    }
+
+    fn watch(&self) -> Option<&Watch> {
+        Some(&self.watch)
+    }
+
     fn get(&self, name: u32) -> R<Option<V>> {
         Ok(match name_text(name).as_str() {
             "typecode" => Some(V::Str(Str::from((self.code as char).to_string()))),
@@ -480,17 +647,17 @@ impl Object for Array {
                 if at >= items.len() {
                     return Err(index_error("array assignment index out of range"));
                 }
+                self.free()?;
                 items.remove(at);
                 return none();
             }
             (n::__iter__, []) => return Ok(Some(V::Iter(Iter::new(ArrayItems { array: me.clone(), at: 0 })))),
             (n::__reversed__, []) => {
-                let mut items = self.list();
-                items.reverse();
-                return Ok(Some(iter(&V::List(List::of(items)))?));
+                let left = self.items.borrow().len();
+                return Ok(Some(V::Iter(Iter::new(ArrayBack { array: me.clone(), left }))));
             }
             (n::__contains__, [x]) => return Ok(Some(V::Bool(self.find(x, 0, usize::MAX)?.is_some()))),
-            (n::__repr__, []) => return Ok(Some(V::Str(Str::from(self.describe()?)))),
+            (n::__repr__, []) => return Ok(Some(V::Str(Str::from(self.describe(class_of(me).name().as_str())?)))),
             (n::__bytes__, []) => return Ok(Some(V::Bytes(Rc::new(self.to_bytes())))),
             (n::__eq__ | n::__ne__ | n::__lt__ | n::__le__ | n::__gt__ | n::__ge__, [other]) => {
                 return Ok(Some(self.compare(name, other)?));
@@ -503,17 +670,20 @@ impl Object for Array {
             }
             (n::__iadd__, [other]) => {
                 let more = self.same_type(other, "can only extend array with array (not \"{}\")", "can only extend with array of same kind")?;
+                self.free()?;
                 self.items.borrow_mut().extend_from_slice(&more);
                 return Ok(Some(me.clone()));
             }
             (n::__mul__ | n::__rmul__, [count]) => return Ok(Some(self.like(self.times(count)?))),
             (n::__imul__, [count]) => {
+                self.free()?;
                 let items = self.times(count)?;
                 *self.items.borrow_mut() = items;
                 return Ok(Some(me.clone()));
             }
             (n::append, [x]) => {
                 let bits = self.kept(x)?;
+                self.free()?;
                 self.items.borrow_mut().push(bits);
                 return none();
             }
@@ -531,7 +701,7 @@ impl Object for Array {
                 V::None
             }
             ("extend", Some(from)) if args.len() == 1 => {
-                if let Some(other) = array_of(from) {
+                if let Some(other) = array_of(&plain(from)) {
                     if other.code != self.code {
                         return Err(type_error("can only extend with array of same kind"));
                     }
@@ -542,6 +712,7 @@ impl Object for Array {
             ("insert", Some(i)) if args.len() == 2 => {
                 let i = to_index(i)?;
                 let bits = self.kept(&args[1])?;
+                self.free()?;
                 let mut items = self.items.borrow_mut();
                 let at = clamp(Some(i), 0, items.len() as i64) as usize;
                 items.insert(at, bits);
@@ -561,10 +732,12 @@ impl Object for Array {
                 if at >= items.len() {
                     return Err(index_error("pop index out of range"));
                 }
+                self.free()?;
                 self.shown(items.remove(at))
             }
             ("remove", Some(x)) if args.len() == 1 => match self.find(x, 0, usize::MAX)? {
                 Some(at) => {
+                    self.free()?;
                     let mut items = self.items.borrow_mut();
                     if at < items.len() {
                         items.remove(at);
@@ -612,6 +785,7 @@ impl Object for Array {
                         V::None
                     }
                     "clear" => {
+                        self.free()?;
                         self.items.borrow_mut().clear();
                         V::None
                     }
@@ -621,9 +795,47 @@ impl Object for Array {
                     }
                 }
             }
+            ("__reduce_ex__", Some(protocol)) => {
+                let code = self.code as char;
+                let class = V::Class(class_of(me));
+                let state = match me {
+                    V::Inst(i) if !i.items().is_empty() => V::Dict(i.dict()),
+                    _ => V::None,
+                };
+                if to_index(protocol)? < 3 {
+                    let items = self.list();
+                    let parts = tuple(vec![V::Str(Str::from(code.to_string())), V::List(List::of(items))]);
+                    return Ok(Some(tuple(vec![class, parts, state])));
+                }
+                let format = match (code, self.size) {
+                    ('B', _) => 0,
+                    ('u' | 'w', _) => 20,
+                    ('b', _) => 1,
+                    ('f', _) => 14,
+                    ('d', _) => 16,
+                    ('H' | 'I' | 'L' | 'Q', size) => if size == 2 { 2 } else if size == 4 { 6 } else { 10 },
+                    (_, size) => if size == 2 { 4 } else if size == 4 { 8 } else { 12 },
+                };
+                let parts = tuple(vec![class, V::Str(Str::from(code.to_string())), V::Int(format), V::Bytes(Rc::new(self.to_bytes()))]);
+                let make = REBUILD.with(|f| f.get()).cloned().unwrap_or(V::None);
+                tuple(vec![make, parts, state])
+            }
             ("__deepcopy__", Some(_)) => self.like(self.items.borrow().clone()),
+            ("tounicode" | "fromunicode", _) if self.kind != Kind::Char => {
+                return Err(value_error(&format!("{}() may only be called on unicode type arrays ('u' or 'w')", text)));
+            }
+            ("tounicode", None) => V::Str(self.text()),
+            ("fromunicode", Some(V::Str(s))) if args.len() == 1 => {
+                self.free()?;
+                self.add_text(s);
+                V::None
+            }
+            ("fromunicode", Some(other)) if args.len() == 1 => {
+                return Err(type_error(&format!("fromunicode() argument must be str, not {}", type_name(other))));
+            }
             ("frombytes", Some(data)) if args.len() == 1 => {
                 let bytes = bytes_of(data)?;
+                self.free()?;
                 self.add_bytes(&bytes)?;
                 V::None
             }
@@ -635,6 +847,7 @@ impl Object for Array {
                 for x in collect(&plain(from))? {
                     more.push(self.kept(&x)?);
                 }
+                self.free()?;
                 self.items.borrow_mut().extend_from_slice(&more);
                 V::None
             }
@@ -701,18 +914,33 @@ fn make_array(args: &[V], kw: &[Kw]) -> R<V> {
     }
     let out = Array::new(code, Vec::new())?;
     match args.get(1) {
+        Some(V::Str(s)) if out.kind == Kind::Char => out.add_text(s),
         Some(V::Str(_)) => {
             return Err(type_error(&format!("cannot use a str to initialize an array with typecode '{}'", code as char)));
         }
         Some(data @ (V::Bytes(_) | V::ByteArray(_))) => out.add_bytes(&bytes_of(data)?)?,
-        Some(items) => out.add_all(items)?,
+        Some(items) => {
+            if let Some(other) = array_of(&plain(items)) {
+                if out.kind != Kind::Char && other.kind == Kind::Char {
+                    return Err(type_error(&format!("cannot use a unicode array to initialize an array with typecode '{}'", code as char)));
+                }
+            }
+            out.add_all(items)?
+        }
         None => {}
     }
-    Ok(V::Obj(Rc::new(out)))
+    Ok(out.give())
 }
 
 thread_local! {
     static CLASS: Cell<Option<&'static V>> = const { Cell::new(None) };
+    // _array_reconstructor() of the module
+    static REBUILD: Cell<Option<&'static V>> = const { Cell::new(None) };
+}
+
+pub fn array_rebuild(f: &V) {
+    let kept: &'static V = Box::leak(Box::new(f.clone()));
+    REBUILD.with(|slot| slot.set(Some(kept)));
 }
 
 // The class array.array
@@ -721,10 +949,10 @@ pub fn array_class() -> V {
         return class.clone();
     }
     let mut attrs = Vec::new();
-    for text in NAMES[..38].iter() {
+    for text in NAMES[..41].iter() {
         let name = intern(text);
         attrs.push((name, native_method(text, Rc::new(move |all: &[V], kw: &[Kw]| {
-            if let Some(V::Obj(o)) = all.get(0) {
+            if let Some(V::Obj(o)) = all.get(0).map(plain) {
                 if o.as_array().is_some() {
                     if let Some(out) = o.call(name, all, kw)? {
                         return Ok(out);
@@ -734,6 +962,20 @@ pub fn array_class() -> V {
             Err(type_error(&format!("descriptor '{}' for 'array.array' objects doesn't apply", name_text(name).as_str())))
         }))));
     }
+    // A class of the program that comes from it has an array as its base.
+    attrs.push((n::__new__, V::Static(Rc::new(native("__new__", Rc::new(|all: &[V], kw: &[Kw]| match all.split_first() {
+        Some((V::Class(c), args)) => {
+            let own = matches!(array_class(), V::Class(array) if array.id() == c.id());
+            let kw = if own || c.special(n::__init__).is_none() { kw } else { &[] };
+            let made = make_array(args, kw)?;
+            Ok(if own { made } else { V::Inst(Instance::new(c, made)) })
+        }
+        _ => Err(type_error("array.__new__(): not enough arguments")),
+    }))))));
+    attrs.push((n::__buffer__, native_method("__buffer__", Rc::new(|all: &[V], _: &[Kw]| view(at(all, 0)?)))));
+    attrs.push((n::__class_getitem__, V::ClassMethod(Rc::new(native("__class_getitem__", Rc::new(|all: &[V], _: &[Kw]| {
+        Ok(generic_alias(at(all, 0)?, at(all, 1)?))
+    }))))));
     let class = match static_class("array", "array", "array", &[], attrs, Some(Rc::new(make_array))) {
         Ok(class) => class,
         Err(_) => return V::None,

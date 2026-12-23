@@ -18,6 +18,8 @@ pub struct More<W> {
     make: Option<Box<dyn Fn() -> R<W>>>,
     // The default_factory, or NotImplemented for an OrderedDict
     factory: V,
+    // The attributes that the program gave to an OrderedDict
+    attrs: RefCell<Option<Dict<V, V>>>,
 }
 
 const FEW: usize = 8;
@@ -41,17 +43,21 @@ impl<K: Value, W: Value> Table<K, W> {
         Table { slots: Vec::new(), entries: Vec::new(), len: 0, more: None }
     }
 
-    // The slot, if there are any, and the entry of a key
+    // The slot, if there are any, and the entry of a key. If the table is one that the program can see, it gives
+    // (ASK, 0) where two keys have to be compared with code of the program, which may change the table.
     #[inline]
-    fn find(&self, key: &K, hash: u64) -> R<Option<(usize, usize)>> {
+    fn find(&self, key: &K, hash: u64, seen: bool) -> R<Option<(usize, usize)>> {
         let n = self.slots.len();
         if n == 0 {
             let mut i = 0;
             for entry in self.entries.iter() {
                 if entry.hash == hash {
                     if let Some((k, _)) = &entry.pair {
-                        if k.equal(key)? {
-                            return Ok(Some((0, i)));
+                        let equal = if seen && !K::is_plain() { k.equal_at_once(key) } else { Some(k.equal(key)?) };
+                        match equal {
+                            Some(true) => return Ok(Some((0, i))),
+                            Some(false) => {}
+                            None => return Ok(Some(if k.is(key) { (0, i) } else { (ASK, 0) })),
                         }
                     }
                 }
@@ -69,8 +75,11 @@ impl<K: Value, W: Value> Table<K, W> {
                 let entry = &self.entries[slot - 2];
                 if entry.hash == hash {
                     if let Some((k, _)) = &entry.pair {
-                        if k.equal(key)? {
-                            return Ok(Some((at, slot - 2)));
+                        let equal = if seen && !K::is_plain() { k.equal_at_once(key) } else { Some(k.equal(key)?) };
+                        match equal {
+                            Some(true) => return Ok(Some((at, slot - 2))),
+                            Some(false) => {}
+                            None => return Ok(Some(if k.is(key) { (at, slot - 2) } else { (ASK, 0) })),
                         }
                     }
                 }
@@ -79,14 +88,25 @@ impl<K: Value, W: Value> Table<K, W> {
         }
     }
 
-    // The keys with a hash
-    fn near(&self, hash: u64) -> Vec<K> {
+    // Whether an entry still has a key
+    fn holds(&self, at: usize, i: usize, key: &K) -> bool {
+        if i >= self.entries.len() || !self.slots.is_empty() && (at >= self.slots.len() || self.slots[at] as usize != i + 2) {
+            return false;
+        }
+        match &self.entries[i].pair {
+            Some((k, _)) => k.is(key),
+            None => false,
+        }
+    }
+
+    // The keys with a hash, and where they are
+    fn near(&self, hash: u64) -> Vec<(usize, usize, K)> {
         let mut out = Vec::new();
         let n = self.slots.len();
         if n == 0 {
-            for entry in self.entries.iter() {
+            for (i, entry) in self.entries.iter().enumerate() {
                 if let (true, Some((k, _))) = (entry.hash == hash, &entry.pair) {
-                    out.push(k.clone());
+                    out.push((0, i, k.clone()));
                 }
             }
             return out;
@@ -100,7 +120,7 @@ impl<K: Value, W: Value> Table<K, W> {
             if slot > 1 {
                 let entry = &self.entries[slot - 2];
                 if let (true, Some((k, _))) = (entry.hash == hash, &entry.pair) {
-                    out.push(k.clone());
+                    out.push((at, slot - 2, k.clone()));
                 }
             }
             at = (at + 1) & (n - 1);
@@ -170,7 +190,7 @@ impl<K: Value, W: Value> Table<K, W> {
     #[inline]
     fn set(&mut self, key: K, v: W) -> R<Option<W>> {
         let hash = key.slot_hash()?;
-        if let Some((_, i)) = self.find(&key, hash)? {
+        if let Some((_, i)) = self.find(&key, hash, false)? {
             if let Some(pair) = &mut self.entries[i].pair {
                 return Ok(Some(std::mem::replace(&mut pair.1, v)));
             }
@@ -274,11 +294,51 @@ impl<K: Value, W: Value> Dict<K, W> {
         self.0.borrow().len == 0
     }
 
+    // The slot and the entry of a key
+    #[inline]
+    fn look(&self, key: &K, hash: u64) -> R<Option<(usize, usize)>> {
+        let found = self.0.borrow().find(key, hash, true)?;
+        if let (false, Some((ASK, _))) = (K::is_plain(), found) {
+            return self.ask(key, hash);
+        }
+        Ok(found)
+    }
+
+    // As look(), but the program may read and change the dict while it compares the keys. Like CPython, this starts
+    // again if it did.
+    #[cold]
+    #[inline(never)]
+    fn ask(&self, key: &K, hash: u64) -> R<Option<(usize, usize)>> {
+        loop {
+            let near = self.0.borrow().near(hash);
+            let mut changed = false;
+            for (at, i, k) in near {
+                let equal = k.is(key) || k.equal(key)?;
+                if !self.0.borrow().holds(at, i, &k) {
+                    changed = true;
+                    break;
+                }
+                if equal {
+                    return Ok(Some((at, i)));
+                }
+            }
+            if !changed {
+                return Ok(None);
+            }
+        }
+    }
+
     #[inline]
     pub fn find(&self, key: &K) -> R<Option<W>> {
         let hash = key.slot_hash()?;
-        let table = self.0.borrow();
-        match table.find(key, hash)? {
+        let mut table = self.0.borrow();
+        let mut found = table.find(key, hash, true)?;
+        if let (false, Some((ASK, _))) = (K::is_plain(), found) {
+            drop(table);
+            found = self.ask(key, hash)?;
+            table = self.0.borrow();
+        }
+        match found {
             Some((_, i)) => match &table.entries[i].pair {
                 Some((_, v)) => Ok(Some(v.clone())),
                 None => Ok(None),
@@ -326,12 +386,20 @@ impl<K: Value, W: Value> Dict<K, W> {
     }
 
     pub fn set_ordered(&self) {
-        self.0.borrow_mut().more = Some(Rc::new(More { make: None, factory: V::NotImplemented }));
+        self.0.borrow_mut().more = Some(Rc::new(More { make: None, factory: V::NotImplemented, attrs: RefCell::new(None) }));
     }
 
     pub fn set_default_factory(&self, make: Option<Box<dyn Fn() -> R<W>>>, factory: V) {
-        let old = self.0.borrow_mut().more.replace(Rc::new(More { make, factory }));
+        let old = self.0.borrow_mut().more.replace(Rc::new(More { make, factory, attrs: RefCell::new(None) }));
         drop(old);
+    }
+
+    // The __dict__ of an OrderedDict
+    pub fn attrs(&self) -> Option<Dict<V, V>> {
+        match &self.0.borrow().more {
+            Some(more) if matches!(more.factory, V::NotImplemented) => Some(more.attrs.borrow_mut().get_or_insert_with(Dict::new).clone()),
+            _ => None,
+        }
     }
 
     pub fn get_or(&self, key: &K, default: W) -> R<W> {
@@ -344,8 +412,7 @@ impl<K: Value, W: Value> Dict<K, W> {
     #[inline]
     pub fn set(&self, key: K, v: W) -> R<()> {
         let hash = key.slot_hash()?;
-        // The keys are compared while the program may still read the dict, as that may run code of its own.
-        let found = self.0.borrow().find(&key, hash)?;
+        let found = self.look(&key, hash)?;
         let mut old = None;
         {
             let mut table = self.0.borrow_mut();
@@ -374,8 +441,8 @@ impl<K: Value, W: Value> Dict<K, W> {
     // Whether it has a dynamic value as a key
     pub fn has_v(&self, v: &V) -> R<bool> {
         let hash = v.slot_hash()?;
-        let found: Vec<K> = self.0.borrow().near(hash);
-        for x in found {
+        let found = self.0.borrow().near(hash);
+        for (_, _, x) in found {
             if eq(&x.to_v(), v)? {
                 return Ok(true);
             }
@@ -385,7 +452,7 @@ impl<K: Value, W: Value> Dict<K, W> {
 
     pub fn contains(&self, key: &K) -> R<bool> {
         let hash = key.slot_hash()?;
-        Ok(self.0.borrow().find(key, hash)?.is_some())
+        Ok(self.look(key, hash)?.is_some())
     }
 
     // A dict of keys that all differ
@@ -403,7 +470,7 @@ impl<K: Value, W: Value> Dict<K, W> {
 
     fn take_pair(&self, key: &K) -> R<Option<(K, W)>> {
         let hash = key.slot_hash()?;
-        let found = self.0.borrow().find(key, hash)?;
+        let found = self.look(key, hash)?;
         Ok(match found {
             Some((at, i)) => self.0.borrow_mut().take_at(at, i),
             None => None,
@@ -495,14 +562,20 @@ impl<K: Value, W: Value> Dict<K, W> {
 
     pub fn copy(&self) -> Dict<K, W> {
         let out = self.plain_copy();
-        out.0.borrow_mut().more = self.0.borrow().more.clone();
+        if self.kind() != k::DICT {
+            out.0.borrow_mut().more = self.like().0.borrow_mut().more.take();
+        }
         out
     }
 
     // An empty dict of the same class
     pub fn like(&self) -> Dict<K, W> {
         let out = Dict::new();
-        out.0.borrow_mut().more = self.0.borrow().more.clone();
+        if self.kind() == k::ORDERED_DICT {
+            out.set_ordered();
+        } else {
+            out.0.borrow_mut().more = self.0.borrow().more.clone();
+        }
         out
     }
 
@@ -578,7 +651,7 @@ impl<K: Value, W: Value> Dict<K, W> {
     pub fn pairs_from(&self, back: bool) -> Pairs<K, W> {
         let table = self.0.borrow();
         let at = if back { table.entries.len() } else { 0 };
-        Pairs { dict: self.clone(), at, len: table.len, back }
+        Pairs { dict: self.clone(), at, len: table.len, left: table.len, back }
     }
 }
 
@@ -597,11 +670,19 @@ impl<K: Value, W: Value> Dict<K, W> {
 
     fn repr_more(&self, kind: u32, out: &mut String) -> R<()> {
         if kind == k::ORDERED_DICT {
-            out.push_str("OrderedDict(");
             if self.is_empty() {
-                out.push(')');
+                out.push_str("OrderedDict()");
                 return Ok(());
             }
+            if enter(self.address()) {
+                out.push_str("...");
+                return Ok(());
+            }
+            out.push_str("OrderedDict({");
+            let done = write_pairs(&self.pairs(), out);
+            leave();
+            out.push_str("})");
+            return done;
         } else {
             out.push_str("defaultdict(");
             self.factory().unwrap_or(V::None).repr(out)?;
@@ -666,20 +747,27 @@ impl<K: Value, W: Value> Value for Dict<K, W> {
         if self.len() != other.len() {
             return Ok(false);
         }
-        if self.kind() == k::ORDERED_DICT && other.kind() == k::ORDERED_DICT {
-            let others = other.key_list();
-            for (i, k) in self.key_list().iter().enumerate() {
-                if !k.equal(&others[i])? {
-                    return Ok(false);
-                }
-            }
-        }
         for (k, v) in self.pairs() {
             match other.find(&k)? {
                 Some(w) => if !v.equal(&w)? {
                     return Ok(false);
                 },
                 None => return Ok(false),
+            }
+        }
+        if self.kind() == k::ORDERED_DICT && other.kind() == k::ORDERED_DICT {
+            let (own, others) = (self.key_list(), other.key_list());
+            if own.len() != others.len() {
+                return Ok(false);
+            }
+            for (k, x) in own.iter().zip(others.iter()) {
+                let same = k.equal(x)?;
+                if self.len() as usize != own.len() || other.len() as usize != others.len() {
+                    return Err(raise(k::RUNTIME_ERROR, "OrderedDict mutated during iteration"));
+                }
+                if !same {
+                    return Ok(false);
+                }
             }
         }
         Ok(true)
@@ -735,10 +823,13 @@ fn write_pairs<K: Value, W: Value>(pairs: &Vec<(K, W)>, out: &mut String) -> R<(
     Ok(())
 }
 
+#[derive(Clone)]
 pub struct Pairs<K, W> {
     dict: Dict<K, W>,
     at: usize,
     len: usize,
+    // How many entries it may still give
+    left: usize,
     back: bool,
 }
 
@@ -747,24 +838,54 @@ impl<K: Value, W: Value> Pairs<K, W> {
     #[inline]
     fn advance(&mut self, table: &Table<K, W>) -> R<Option<usize>> {
         if table.len != self.len {
+            if self.at == usize::MAX {
+                return Ok(None);
+            }
             return Err(changed());
         }
         if self.back {
             while self.at > 0 {
                 self.at -= 1;
                 if self.at < table.entries.len() && table.entries[self.at].pair.is_some() {
+                    self.one_less()?;
                     return Ok(Some(self.at));
                 }
             }
+            // From now on it goes the other way, where there is nothing either.
+            self.back = false;
+            self.at = usize::MAX;
             return Ok(None);
         }
         while self.at < table.entries.len() {
             self.at += 1;
             if table.entries[self.at - 1].pair.is_some() {
+                self.one_less()?;
                 return Ok(Some(self.at - 1));
             }
         }
+        self.at = usize::MAX;
         Ok(None)
+    }
+
+    // More entries than there were at the start are ones that came in place of others.
+    #[inline]
+    fn one_less(&mut self) -> R<()> {
+        if self.left == 0 {
+            return Err(raise(k::RUNTIME_ERROR, "dictionary keys changed during iteration"));
+        }
+        self.left -= 1;
+        Ok(())
+    }
+
+    // How many entries are left, or 0 when the dict has changed
+    fn count(&self) -> i64 {
+        let table = self.dict.0.borrow();
+        if table.len != self.len || self.at == usize::MAX {
+            return 0;
+        }
+        let at = std::cmp::min(self.at, table.entries.len());
+        let part = if self.back { &table.entries[..at] } else { &table.entries[at..] };
+        part.iter().filter(|e| e.pair.is_some()).count() as i64
     }
 }
 
@@ -782,8 +903,20 @@ impl<K: Value, W: Value> Steps for Pairs<K, W> {
             None => Ok(None),
         }
     }
+    fn rest(&self) -> R<Option<Vec<V>>> {
+        let mut out = Vec::new();
+        let mut own = self.clone();
+        while let Some((k, v)) = own.step()? {
+            out.push(tuple(vec![k.to_v(), v.to_v()]));
+        }
+        Ok(Some(out))
+    }
+    fn left(&self) -> R<Option<i64>> {
+        Ok(Some(self.count()))
+    }
 }
 
+#[derive(Clone)]
 pub struct Keys<K, W>(Pairs<K, W>);
 
 impl<K: Value, W: Value> Steps for Keys<K, W> {
@@ -800,8 +933,15 @@ impl<K: Value, W: Value> Steps for Keys<K, W> {
             None => Ok(None),
         }
     }
+    fn rest(&self) -> R<Option<Vec<V>>> {
+        rest_of(self.clone())
+    }
+    fn left(&self) -> R<Option<i64>> {
+        Ok(Some(self.0.count()))
+    }
 }
 
+#[derive(Clone)]
 pub struct Values<K, W>(Pairs<K, W>);
 
 impl<K: Value, W: Value> Steps for Values<K, W> {
@@ -818,9 +958,18 @@ impl<K: Value, W: Value> Steps for Values<K, W> {
             None => Ok(None),
         }
     }
+    fn rest(&self) -> R<Option<Vec<V>>> {
+        rest_of(self.clone())
+    }
+    fn left(&self) -> R<Option<i64>> {
+        Ok(Some(self.0.count()))
+    }
 }
 
 // Sets. They follow CPython's own algorithm, so that numbers come out in the same order.
+
+// In place of a slot: only the program can tell whether the key is there.
+const ASK: usize = usize::MAX;
 
 struct Slot<T> {
     hash: i64,
@@ -860,9 +1009,10 @@ impl<T: Value> Keyset<T> {
         Keyset { slots: Vec::new(), used: 0, fill: 0, finger: 0 }
     }
 
-    // The slot of a key, or else the free slot where it would go
+    // The slot of a key, or else the free slot where it would go. As Table::find(), this gives ASK for a set that
+    // the program can see, where it has code to compare the keys.
     #[inline]
-    fn look(&self, key: &T, hash: i64) -> R<(usize, bool)> {
+    fn look(&self, key: &T, hash: i64, seen: bool) -> R<(usize, bool)> {
         let mask = self.slots.len() - 1;
         let mut i = hash as usize & mask;
         let mut perturb = hash as u64;
@@ -872,8 +1022,13 @@ impl<T: Value> Keyset<T> {
             while at <= end {
                 let slot = &self.slots[at];
                 match &slot.key {
-                    Some(k) => if slot.hash == hash && k.equal(key)? {
-                        return Ok((at, true));
+                    Some(k) => if slot.hash == hash {
+                        let equal = if seen && !T::is_plain() { k.equal_at_once(key) } else { Some(k.equal(key)?) };
+                        match equal {
+                            Some(true) => return Ok((at, true)),
+                            Some(false) => {}
+                            None => return Ok(if k.is(key) { (at, true) } else { (ASK, false) }),
+                        }
                     },
                     None => if slot.hash == 0 {
                         return Ok((at, false));
@@ -886,24 +1041,24 @@ impl<T: Value> Keyset<T> {
         }
     }
 
-    // The keys with a hash
-    fn near(&self, hash: i64) -> Vec<T> {
+    // The keys with a hash and their slots, and the free slot where another one would go
+    fn near(&self, hash: i64) -> (Vec<(usize, T)>, usize) {
         let mut out = Vec::new();
         if self.slots.is_empty() {
-            return out;
+            return (out, 0);
         }
         let mask = self.slots.len() - 1;
         let mut i = hash as usize & mask;
         let mut perturb = hash as u64;
         loop {
             let end = if i + PROBES <= mask { i + PROBES } else { i };
-            for slot in self.slots[i..=end].iter() {
+            for (j, slot) in self.slots[i..=end].iter().enumerate() {
                 match &slot.key {
                     Some(k) => if slot.hash == hash {
-                        out.push(k.clone());
+                        out.push((i + j, k.clone()));
                     },
                     None => if slot.hash == 0 {
-                        return out;
+                        return (out, i + j);
                     },
                 }
             }
@@ -951,10 +1106,17 @@ impl<T: Value> Keyset<T> {
         if self.slots.is_empty() {
             self.slots = free_slots(8);
         }
-        let (at, there) = self.look(&key, hash)?;
+        let (at, there) = self.look(&key, hash, false)?;
         if there {
             return Ok(false);
         }
+        self.put(at, key, hash);
+        Ok(true)
+    }
+
+    // Puts a key that isn't there in its free slot.
+    #[inline]
+    fn put(&mut self, at: usize, key: T, hash: i64) {
         self.slots[at] = Slot { hash, key: Some(key) };
         self.fill += 1;
         self.used += 1;
@@ -962,33 +1124,30 @@ impl<T: Value> Keyset<T> {
             let least = if self.used > 50000 { self.used * 2 } else { self.used * 4 };
             self.resize(least);
         }
-        Ok(true)
     }
 
-    fn take(&mut self, key: &T, hash: i64) -> R<Option<T>> {
-        if self.slots.is_empty() {
-            return Ok(None);
-        }
-        let (at, there) = self.look(key, hash)?;
-        if !there {
-            return Ok(None);
-        }
+    fn take_at(&mut self, at: usize) -> Option<T> {
         self.used -= 1;
         let old = std::mem::replace(&mut self.slots[at], Slot { hash: -1, key: None });
-        Ok(old.key)
+        old.key
     }
 
-    // Takes in all keys of another set.
+    // Makes room for the keys of another set.
+    fn make_room(&mut self, count: usize) {
+        if self.slots.is_empty() {
+            self.slots = free_slots(8);
+        }
+        if (self.fill + count) * 5 >= (self.slots.len() - 1) * 3 {
+            self.resize((self.used + count) * 2);
+        }
+    }
+
+    // Takes in all keys of another set. No code of the program may run in it.
     fn merge(&mut self, other: &Keyset<T>) -> R<()> {
         if other.used == 0 {
             return Ok(());
         }
-        if self.slots.is_empty() {
-            self.slots = free_slots(8);
-        }
-        if (self.fill + other.used) * 5 >= (self.slots.len() - 1) * 3 {
-            self.resize((self.used + other.used) * 2);
-        }
+        self.make_room(other.used);
         if self.fill == 0 && self.slots.len() == other.slots.len() && other.fill == other.used {
             let mut i = 0;
             while i < other.slots.len() {
@@ -1046,28 +1205,97 @@ impl<T: Value> Set<T> {
         self.0.borrow().used == 0
     }
 
+    // As Dict::ask()
+    #[cold]
+    #[inline(never)]
+    fn ask(&self, key: &T, hash: i64) -> R<(usize, bool)> {
+        loop {
+            let (near, free) = self.0.borrow().near(hash);
+            let mut changed = false;
+            for (at, k) in near {
+                let equal = k.is(key) || k.equal(key)?;
+                let holds = match self.0.borrow().slots.get(at) {
+                    Some(Slot { key: Some(now), .. }) => now.is(&k),
+                    _ => false,
+                };
+                if !holds {
+                    changed = true;
+                    break;
+                }
+                if equal {
+                    return Ok((at, true));
+                }
+            }
+            // It may have added a key to the free slot as well.
+            if !changed && self.0.borrow().near(hash).1 == free {
+                return Ok((free, false));
+            }
+        }
+    }
+
+    #[inline]
+    fn look(&self, key: &T, hash: i64) -> R<(usize, bool)> {
+        let found = self.0.borrow().look(key, hash, true)?;
+        if !T::is_plain() && found.0 == ASK {
+            return self.ask(key, hash);
+        }
+        Ok(found)
+    }
+
     #[inline]
     pub fn add(&self, v: T) -> R<()> {
         let hash = v.hash()?;
-        self.0.borrow_mut().add(v, hash)?;
+        self.add_hashed(v, hash)
+    }
+
+    // The hash of an item of a set isn't asked for again.
+    #[inline]
+    fn add_hashed(&self, v: T, hash: i64) -> R<()> {
+        if T::is_plain() || self.0.borrow().slots.is_empty() {
+            self.0.borrow_mut().add(v, hash)?;
+            return Ok(());
+        }
+        let (at, there) = self.look(&v, hash)?;
+        if !there {
+            let mut set = self.0.borrow_mut();
+            if set.slots.is_empty() {
+                set.add(v, hash)?;
+            } else {
+                set.put(at, v, hash);
+            }
+        }
         Ok(())
     }
 
     #[inline]
     pub fn contains(&self, v: &T) -> R<bool> {
         let hash = v.hash()?;
-        let set = self.0.borrow();
-        if set.slots.is_empty() {
+        self.has(v, hash)
+    }
+
+    #[inline]
+    fn has(&self, v: &T, hash: i64) -> R<bool> {
+        if self.0.borrow().slots.is_empty() {
             return Ok(false);
         }
-        Ok(set.look(v, hash)?.1)
+        Ok(self.look(v, hash)?.1)
     }
 
     // Whether it has a dynamic value
     pub fn has_v(&self, v: &V) -> R<bool> {
+        // A set stands for the frozen one with the same items.
+        let frozen = match v {
+            V::Set(inner) => Some(V::Frozen(inner.clone())),
+            V::Inst(_) => match plain(v) {
+                V::Set(inner) if !has_special(v, n::__hash__) => Some(V::Frozen(inner)),
+                _ => None,
+            },
+            _ => None,
+        };
+        let v = frozen.as_ref().unwrap_or(v);
         let hash = v.hash()?;
-        let found: Vec<T> = self.0.borrow().near(hash);
-        for x in found {
+        let (found, _) = self.0.borrow().near(hash);
+        for (_, x) in found {
             if eq(&x.to_v(), v)? {
                 return Ok(true);
             }
@@ -1077,7 +1305,18 @@ impl<T: Value> Set<T> {
 
     pub fn discard(&self, v: &T) -> R<bool> {
         let hash = v.hash()?;
-        let taken = self.0.borrow_mut().take(v, hash)?;
+        self.discard_hashed(v, hash)
+    }
+
+    fn discard_hashed(&self, v: &T, hash: i64) -> R<bool> {
+        if self.0.borrow().slots.is_empty() {
+            return Ok(false);
+        }
+        let (at, there) = self.look(v, hash)?;
+        if !there {
+            return Ok(false);
+        }
+        let taken = self.0.borrow_mut().take_at(at);
         Ok(taken.is_some())
     }
 
@@ -1127,11 +1366,29 @@ impl<T: Value> Set<T> {
         out
     }
 
+    fn hashed_items(&self) -> Vec<(T, i64)> {
+        let set = self.0.borrow();
+        let mut out = Vec::with_capacity(set.used);
+        for slot in set.slots.iter() {
+            if let Some(key) = &slot.key {
+                out.push((key.clone(), slot.hash));
+            }
+        }
+        out
+    }
+
     pub fn update(&self, other: &Set<T>) -> R<()> {
-        if self.same(other) {
+        if self.same(other) || other.is_empty() {
             return Ok(());
         }
-        self.0.borrow_mut().merge(&other.0.borrow())
+        if T::is_plain() || self.0.borrow().fill == 0 {
+            return self.0.borrow_mut().merge(&other.0.borrow());
+        }
+        self.0.borrow_mut().make_room(other.len() as usize);
+        for (x, hash) in other.hashed_items() {
+            self.add_hashed(x, hash)?;
+        }
+        Ok(())
     }
 
     pub fn union(&self, other: &Set<T>) -> R<Set<T>> {
@@ -1146,7 +1403,7 @@ impl<T: Value> Set<T> {
         let mut out = Keyset::new();
         for slot in from.slots.iter() {
             if let Some(key) = &slot.key {
-                let there = !other.slots.is_empty() && other.look(key, slot.hash)?.1;
+                let there = !other.slots.is_empty() && other.look(key, slot.hash, false)?.1;
                 if there == wanted {
                     out.add(key.clone(), slot.hash)?;
                 }
@@ -1160,7 +1417,7 @@ impl<T: Value> Set<T> {
         let (from, other) = (self.0.borrow(), other.0.borrow());
         for slot in from.slots.iter() {
             if let Some(key) = &slot.key {
-                let there = !other.slots.is_empty() && other.look(key, slot.hash)?.1;
+                let there = !other.slots.is_empty() && other.look(key, slot.hash, false)?.1;
                 if there != wanted {
                     return Ok(false);
                 }
@@ -1175,9 +1432,9 @@ impl<T: Value> Set<T> {
             return small.kept(large, true);
         }
         let out = Set::new();
-        for x in small.items() {
-            if large.contains(&x)? {
-                out.add(x)?;
+        for (x, hash) in small.hashed_items() {
+            if large.has(&x, hash)? {
+                out.add_hashed(x, hash)?;
             }
         }
         Ok(out)
@@ -1186,8 +1443,8 @@ impl<T: Value> Set<T> {
     pub fn difference(&self, other: &Set<T>) -> R<Set<T>> {
         if self.len() >> 2 > other.len() {
             let out = self.copy()?;
-            for x in other.items() {
-                out.discard(&x)?;
+            for (x, hash) in other.hashed_items() {
+                out.discard_hashed(&x, hash)?;
             }
             return Ok(out);
         }
@@ -1195,9 +1452,9 @@ impl<T: Value> Set<T> {
             return self.kept(other, false);
         }
         let out = Set::new();
-        for x in self.items() {
-            if !other.contains(&x)? {
-                out.add(x)?;
+        for (x, hash) in self.hashed_items() {
+            if !other.has(&x, hash)? {
+                out.add_hashed(x, hash)?;
             }
         }
         Ok(out)
@@ -1210,9 +1467,9 @@ impl<T: Value> Set<T> {
     }
 
     pub fn symmetric_update(&self, other: &Set<T>) -> R<()> {
-        for x in other.items() {
-            if !self.discard(&x)? {
-                self.add(x)?;
+        for (x, hash) in other.hashed_items() {
+            if !self.discard_hashed(&x, hash)? {
+                self.add_hashed(x, hash)?;
             }
         }
         Ok(())
@@ -1232,8 +1489,8 @@ impl<T: Value> Set<T> {
         if T::is_plain() {
             return self.all_kept(other, true);
         }
-        for x in self.items() {
-            if !other.contains(&x)? {
+        for (x, hash) in self.hashed_items() {
+            if !other.has(&x, hash)? {
                 return Ok(false);
             }
         }
@@ -1244,8 +1501,8 @@ impl<T: Value> Set<T> {
         if T::is_plain() {
             return self.all_kept(other, false);
         }
-        for x in self.items() {
-            if other.contains(&x)? {
+        for (x, hash) in self.hashed_items() {
+            if other.has(&x, hash)? {
                 return Ok(false);
             }
         }
@@ -1327,6 +1584,7 @@ impl<T: Value> Value for Set<T> {
     }
 }
 
+#[derive(Clone)]
 pub struct Members<T> {
     set: Set<T>,
     at: usize,
@@ -1338,6 +1596,9 @@ impl<T: Value> Steps for Members<T> {
     fn step(&mut self) -> R<Option<T>> {
         let set = self.set.0.borrow();
         if set.used != self.len {
+            if self.at == usize::MAX {
+                return Ok(None);
+            }
             return Err(raise(k::RUNTIME_ERROR, "Set changed size during iteration"));
         }
         while self.at < set.slots.len() {
@@ -1346,6 +1607,27 @@ impl<T: Value> Steps for Members<T> {
                 return Ok(Some(key.clone()));
             }
         }
+        self.at = usize::MAX;
         Ok(None)
+    }
+    fn rest(&self) -> R<Option<Vec<V>>> {
+        rest_of(self.clone())
+    }
+    fn left(&self) -> R<Option<i64>> {
+        if self.at == usize::MAX || self.set.0.borrow().used != self.len {
+            return Ok(Some(0));
+        }
+        Ok(self.rest()?.map(|items| items.len() as i64))
+    }
+}
+
+impl Set<V> {
+    // `x in s`: a set as `x` stands for the frozen one with the same items.
+    #[inline]
+    pub fn holds(&self, x: &V) -> R<bool> {
+        match x {
+            V::Set(_) | V::Inst(_) => contains(&V::Set(self.clone()), x),
+            _ => self.contains(x),
+        }
     }
 }

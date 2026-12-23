@@ -7,7 +7,7 @@ use std::rc::Rc;
 const OBJECT_NAMES: &[u32] = &[
     n::__init__, n::__new__, n::__repr__, n::__str__, n::__eq__, n::__ne__, n::__lt__, n::__le__, n::__gt__, n::__ge__,
     n::__hash__, n::__setattr__, n::__delattr__, n::__getattribute__, n::__format__, n::__init_subclass__, n::__dir__,
-    n::__reduce__, n::__reduce_ex__, n::__sizeof__,
+    n::__reduce__, n::__reduce_ex__, n::__sizeof__, n::__getstate__,
 ];
 const NUMBER_NAMES: &[u32] = &[
     n::__new__, n::__add__, n::__radd__, n::__sub__, n::__rsub__, n::__mul__, n::__rmul__, n::__truediv__, n::__rtruediv__,
@@ -33,15 +33,20 @@ const STR_NAMES: &[u32] = &[
 const BYTES_NAMES: &[u32] = &[
     n::center, n::endswith, n::find, n::isalnum, n::isalpha, n::isdigit, n::islower, n::isspace, n::isupper, n::join,
     n::ljust, n::lower, n::lstrip, n::partition, n::replace, n::rfind, n::rindex, n::rjust, n::rpartition, n::rstrip,
-    n::split, n::splitlines, n::startswith, n::strip, n::title, n::translate, n::upper, n::zfill, n::decode, n::hex,
-    n::fromhex, n::removeprefix, n::removesuffix, n::rsplit, n::__mod__,
+    n::split, n::splitlines, n::startswith, n::strip, n::title, n::translate, n::upper, n::zfill, n::decode, n::hex, n::expandtabs,
+    n::fromhex, n::removeprefix, n::removesuffix, n::rsplit, n::__mod__, n::__rmod__, n::capitalize, n::isascii, n::istitle, n::swapcase,
+    n::maketrans, n::__buffer__,
+];
+const BYTE_ARRAY_NAMES: &[u32] = &[
+    n::__init__,    n::__new__, n::__len__, n::__getitem__, n::__contains__, n::__iter__, n::__add__, n::__mul__, n::__rmul__, n::count, n::index,
+    n::__setitem__, n::__delitem__, n::__iadd__, n::__imul__, n::append, n::clear, n::copy, n::extend, n::insert, n::pop, n::remove, n::reverse,
 ];
 const LIST_NAMES: &[u32] = &[
-    n::__setitem__, n::__delitem__, n::__iadd__, n::__imul__, n::__reversed__, n::append, n::clear, n::copy, n::extend,
+    n::__init__,    n::__setitem__, n::__delitem__, n::__iadd__, n::__imul__, n::__reversed__, n::append, n::clear, n::copy, n::extend,
     n::insert, n::pop, n::remove, n::reverse, n::sort,
 ];
 const DICT_NAMES: &[u32] = &[
-    n::__new__, n::__len__, n::__getitem__, n::__contains__, n::__iter__, n::__setitem__, n::__delitem__, n::__or__, n::__ior__,
+    n::__init__,    n::__new__, n::__len__, n::__getitem__, n::__contains__, n::__iter__, n::__setitem__, n::__delitem__, n::__or__, n::__ior__,
     n::__reversed__, n::clear, n::copy, n::fromkeys, n::get, n::items, n::keys, n::pop, n::popitem, n::setdefault,
     n::update, n::values,
 ];
@@ -51,16 +56,16 @@ const FROZEN_NAMES: &[u32] = &[
     n::symmetric_difference, n::union,
 ];
 const SET_NAMES: &[u32] = &[
-    n::__iand__, n::__ior__, n::__isub__, n::__ixor__, n::add, n::clear, n::difference_update, n::discard,
+    n::__init__,    n::__iand__, n::__ior__, n::__isub__, n::__ixor__, n::add, n::clear, n::difference_update, n::discard,
     n::intersection_update, n::pop, n::remove, n::symmetric_difference_update, n::update,
 ];
-const ITER_NAMES: &[u32] = &[n::__iter__, n::__next__];
+const ITER_NAMES: &[u32] = &[n::__iter__, n::__next__, n::__length_hint__, n::__setstate__];
 const GENERATOR_NAMES: &[u32] = &[n::__iter__, n::__next__, n::send, n::throw, n::close];
 const COROUTINE_NAMES: &[u32] = &[n::send, n::throw, n::close, n::__await__];
 const ASYNC_NAMES: &[u32] = &[n::__aiter__, n::__anext__, n::asend, n::athrow, n::aclose];
 const MEMORY_NAMES: &[u32] = &[
     n::__enter__, n::__exit__, n::__len__, n::__getitem__, n::__setitem__, n::__iter__, n::__contains__, n::tobytes, n::tolist, n::release,
-    n::toreadonly, n::cast, n::hex, n::count, n::index,
+    n::toreadonly, n::cast, n::hex, n::count, n::index, n::__buffer__,
 ];
 const CODE_NAMES: &[u32] = &[n::replace];
 // `_run` is what runs the code of a text.
@@ -72,8 +77,22 @@ const EXCEPTION_NAMES: &[u32] = &[n::__new__, n::with_traceback, n::add_note, n:
 const FILE_NAMES: &[u32] = &[
     n::__iter__, n::__next__, n::__enter__, n::__exit__, n::read, n::readline, n::readlines, n::write, n::writelines,
     n::flush, n::close, n::fileno, n::isatty, n::getvalue, n::tell, n::seek, n::truncate, n::readable, n::writable, n::seekable, n::readinto, n::detach,
+    n::__getstate__, n::__setstate__,
 ];
-const PROPERTY_NAMES: &[u32] = &[n::getter, n::setter, n::deleter, n::__get__, n::__set__, n::__delete__];
+// What all the files of the runtime have, and what each kind has besides
+const OPEN_NAMES: &[u32] = &[
+    n::__iter__, n::__next__, n::__enter__, n::__exit__, n::read, n::readline, n::readlines, n::write, n::writelines,
+    n::flush, n::close, n::fileno, n::isatty, n::tell, n::seek, n::truncate, n::readable, n::writable, n::seekable,
+];
+const TEXT_FILE_NAMES: &[u32] = &[n::detach, n::reconfigure];
+const STRING_IO_NAMES: &[u32] = &[n::detach, n::getvalue, n::__getstate__, n::__setstate__];
+const BYTES_IO_NAMES: &[u32] = &[
+    n::detach, n::getvalue, n::getbuffer, n::read1, n::readinto, n::readinto1, n::__getstate__, n::__setstate__,
+];
+const BUFFERED_NAMES: &[u32] = &[n::detach, n::read1, n::readinto, n::readinto1, n::peek];
+const RAW_FILE_NAMES: &[u32] = &[n::readall, n::readinto];
+const MEMBER_NAMES: &[u32] = &[n::__get__, n::__set__, n::__delete__];
+const PROPERTY_NAMES: &[u32] = &[n::__set_name__, n::getter, n::setter, n::deleter, n::__get__, n::__set__, n::__delete__];
 const TYPE_NAMES: &[u32] = &[n::__call__, n::__new__, n::__instancecheck__, n::__subclasscheck__, n::__prepare__, n::__or__, n::__ror__, n::__setattr__,
     n::__delattr__, n::__repr__, n::__getattribute__, n::__init__, n::__init_subclass__, n::__hash__, n::__eq__];
 const VIEW_NAMES: &[u32] = &[
@@ -86,16 +105,27 @@ const DEQUE_NAMES: &[u32] = &[
 const NONE_NAMES: &[u32] = &[];
 
 // Methods that these classes have of their own, though all of them do the same here
-const OWN_NAMES: &[u32] = &[n::__repr__, n::__eq__];
+const OWN_NAMES: &[u32] = &[n::__repr__, n::__eq__, n::__hash__];
 
 fn names_of(id: u32) -> [&'static [u32]; 3] {
     let own = match id {
         k::INT | k::FLOAT | k::COMPLEX | k::BYTES | k::BYTEARRAY | k::LIST | k::TUPLE | k::DICT | k::SET | k::FROZENSET | k::RANGE
-        | k::DEQUE | k::DEFAULTDICT | k::ORDERED_DICT | k::BASE_EXCEPTION => OWN_NAMES,
+        | k::DEQUE | k::DEFAULTDICT | k::ORDERED_DICT => OWN_NAMES,
+        k::BASE_EXCEPTION => &OWN_NAMES[..2],
+        id if has_no_hash(id) => &OWN_NAMES[1..],
         _ => NONE_NAMES,
     };
     let [a, b] = more_names(id);
     [a, b, own]
+}
+
+// The classes whose objects can't be keys: __hash__ is None there.
+fn has_no_hash(id: u32) -> bool {
+    matches!(id, k::LIST | k::DICT | k::SET | k::BYTEARRAY | k::DEQUE | k::DEFAULTDICT | k::ORDERED_DICT) || id == k::DICT_KEYS || id == k::DICT_KEYS + 2
+}
+
+fn is_generator(kind: u32) -> bool {
+    matches!(kind, k::GENERATOR | k::COROUTINE | k::ASYNC_GENERATOR)
 }
 
 fn more_names(id: u32) -> [&'static [u32]; 2] {
@@ -105,7 +135,7 @@ fn more_names(id: u32) -> [&'static [u32]; 2] {
         k::FLOAT | k::COMPLEX => [NUMBER_NAMES, &[n::hex, n::fromhex]],
         k::STR => [SEQUENCE_NAMES, STR_NAMES],
         k::BYTES => [SEQUENCE_NAMES, BYTES_NAMES],
-        k::BYTEARRAY => [BYTES_NAMES, LIST_NAMES],
+        k::BYTEARRAY => [BYTES_NAMES, BYTE_ARRAY_NAMES],
         k::LIST => [SEQUENCE_NAMES, LIST_NAMES],
         k::TUPLE => [SEQUENCE_NAMES, NONE_NAMES],
         k::RANGE => [SEQUENCE_NAMES, &[n::__reversed__]],
@@ -115,15 +145,24 @@ fn more_names(id: u32) -> [&'static [u32]; 2] {
         k::DEQUE => [SEQUENCE_NAMES, DEQUE_NAMES],
         k::FROZENSET => [FROZEN_NAMES, NONE_NAMES],
         k::SET => [FROZEN_NAMES, SET_NAMES],
-        k::ITERATOR => [ITER_NAMES, NONE_NAMES],
+        k::ITERATOR | k::ENUMERATE..=k::REVERSED => [ITER_NAMES, NONE_NAMES],
         k::GENERATOR => [GENERATOR_NAMES, NONE_NAMES],
         k::COROUTINE => [COROUTINE_NAMES, NONE_NAMES],
         k::ASYNC_GENERATOR => [ASYNC_NAMES, NONE_NAMES],
         k::BASE_EXCEPTION => [EXCEPTION_NAMES, NONE_NAMES],
+        k::FUNCTION | k::METHOD => [&[n::__call__, n::__get__], NONE_NAMES],
+        k::BUILTIN_FUNCTION => [&[n::__call__], NONE_NAMES],
         k::CODE => [CODE_NAMES, NONE_NAMES],
         k::MEMORYVIEW => [MEMORY_NAMES, NONE_NAMES],
-        id if id >= k::IO_BASE && id <= k::BINARY_FILE => [FILE_NAMES, NONE_NAMES],
+        k::FILE => [OPEN_NAMES, TEXT_FILE_NAMES],
+        k::STRING_IO => [OPEN_NAMES, STRING_IO_NAMES],
+        k::BYTES_IO => [OPEN_NAMES, BYTES_IO_NAMES],
+        k::BINARY_FILE | k::BUFFERED_RANDOM => [OPEN_NAMES, BUFFERED_NAMES],
+        k::BUFFERED_WRITER => [OPEN_NAMES, &BUFFERED_NAMES[..4]],
+        k::FILE_IO => [OPEN_NAMES, RAW_FILE_NAMES],
+        k::IO_BASE..=k::BINARY_FILE => [FILE_NAMES, NONE_NAMES],
         k::PROPERTY => [PROPERTY_NAMES, NONE_NAMES],
+        k::MEMBER => [MEMBER_NAMES, NONE_NAMES],
         k::TYPE => [TYPE_NAMES, NONE_NAMES],
         k::SLICE => [&[n::index], NONE_NAMES],
         id if id >= k::DICT_KEYS && id < k::DICT_KEYS + 3 => [VIEW_NAMES, NONE_NAMES],
@@ -147,10 +186,10 @@ pub fn builtin_class_attr(c: &Class, name: u32) -> Option<V> {
     let id = c.id();
     let known = names_of(id).iter().any(|list| list.contains(&name));
     if !known {
-        if id == k::BYTEARRAY && SEQUENCE_NAMES.contains(&name) {
-            return builtin_function(k::BYTEARRAY, name);
-        }
         return None;
+    }
+    if name == n::__hash__ && has_no_hash(id) {
+        return Some(V::None);
     }
     builtin_function(id, name)
 }
@@ -187,12 +226,15 @@ fn make_builtin_function(id: u32, name: u32) -> V {
             return Err(type_error(&format!(
                 "unbound method {}.{}() needs an argument", builtin_class(id).name().as_str(), name_text(name).as_str())));
         }
+        if id == k::OBJECT && name == n::__str__ {
+            return Ok(V::Str(repr(&args[0])?));
+        }
         match builtin_method(id, name, args, kw)? {
             Some(out) => Ok(out),
             None => Err(no_attribute(builtin_class(id).name().as_str(), name_text(name).as_str())),
         }
     }));
-    if name == n::__new__ || (id == k::STR && name == n::maketrans) {
+    if name == n::__new__ || name == n::maketrans {
         V::Static(Rc::new(f))
     } else if is_static(id, name) || name == n::__init_subclass__ || name == n::__prepare__ {
         V::ClassMethod(Rc::new(f))
@@ -203,7 +245,7 @@ fn make_builtin_function(id: u32, name: u32) -> V {
 
 // Methods that belong to the class
 fn is_static(id: u32, name: u32) -> bool {
-    matches!((id, name), (k::DICT, n::fromkeys) | (k::INT, n::from_bytes) | (k::STR, n::maketrans) | (_, n::fromhex))
+    matches!((id, name), (k::DICT | k::ORDERED_DICT | k::DEFAULTDICT, n::fromkeys) | (k::INT, n::from_bytes) | (_, n::maketrans) | (_, n::fromhex))
 }
 
 pub fn at<'a>(args: &'a [V], i: usize) -> R<&'a V> {
@@ -254,41 +296,133 @@ fn strs(items: List<Str>) -> V {
 }
 
 // Calls a method of the builtin class `id`. `all` starts with the object. None means that there is no such method.
-// How many arguments the methods of texts, lists, dicts and sets take at most
+// How many arguments the methods of the builtin types take at most
 fn most_args(me: &V, name: u32) -> usize {
     match name {
         n::pop => match me {
-            V::List(_) => 1,
-            V::Set(_) => 0,
+            V::List(_) | V::ByteArray(_) => 1,
+            V::Set(_) | V::Deque(_) => 0,
             _ => 2,
         },
+        n::popitem => if let V::Dict(d) = me { (d.kind() == k::ORDERED_DICT) as usize } else { 0 },
+        n::popleft => 0,
+        n::appendleft | n::extendleft | n::rotate => 1,
+        n::count => if let V::List(_) | V::Tuple(_) | V::Range(_) | V::Deque(_) = me { 1 } else { 3 },
+        n::to_bytes | n::translate if !matches!(me, V::Str(_)) => 2,
+        n::hex if !matches!(me, V::Float(_)) => 2,
+        n::__len__ | n::__iter__ | n::__repr__ | n::__str__ | n::__bool__ | n::__int__ | n::__float__ | n::__index__ | n::__neg__ | n::__pos__
+        | n::__abs__ | n::__invert__ | n::__hash__ | n::__reversed__ | n::__ceil__ | n::__floor__ | n::__trunc__ | n::conjugate
+        | n::bit_length | n::bit_count | n::as_integer_ratio | n::is_integer | n::hex => 0,
+        n::__add__ | n::__radd__ | n::__sub__ | n::__rsub__ | n::__mul__ | n::__rmul__ | n::__truediv__ | n::__rtruediv__ | n::__floordiv__
+        | n::__rfloordiv__ | n::__mod__ | n::__rmod__ | n::__divmod__ | n::__rdivmod__ | n::__and__ | n::__rand__ | n::__or__ | n::__ror__
+        | n::__xor__ | n::__rxor__ | n::__lshift__ | n::__rlshift__ | n::__rshift__ | n::__rrshift__ | n::__iadd__ | n::__imul__ | n::__ior__
+        | n::__iand__ | n::__isub__ | n::__ixor__ | n::__eq__ | n::__ne__ | n::__lt__ | n::__le__ | n::__gt__ | n::__ge__ | n::__contains__
+        | n::__getitem__ | n::__delitem__ | n::__format__ | n::__round__ | n::translate => 1,
+        n::__setitem__ | n::__pow__ | n::__rpow__ => 2,
         n::upper | n::lower | n::capitalize | n::casefold | n::title | n::swapcase | n::isalnum | n::isalpha | n::isascii | n::isdecimal
         | n::isdigit | n::isidentifier | n::islower | n::isnumeric | n::isprintable | n::isspace | n::istitle | n::isupper
-        | n::keys | n::values | n::items | n::popitem | n::clear | n::copy | n::reverse | n::sort => 0,
+        | n::keys | n::values | n::items | n::clear | n::copy | n::reverse | n::sort => 0,
         n::append | n::extend | n::remove | n::add | n::discard | n::join | n::strip | n::lstrip | n::rstrip | n::partition
-        | n::rpartition | n::zfill | n::removeprefix | n::removesuffix | n::format_map | n::translate | n::splitlines
+        | n::rpartition | n::zfill | n::removeprefix | n::removesuffix | n::format_map | n::splitlines
         | n::expandtabs | n::isdisjoint | n::issubset | n::issuperset | n::symmetric_difference | n::symmetric_difference_update => 1,
         n::insert | n::get | n::setdefault | n::split | n::rsplit | n::ljust | n::rjust | n::center | n::encode | n::decode => 2,
-        n::index | n::find | n::rfind | n::rindex | n::count | n::startswith | n::endswith | n::replace => 3,
+        n::index | n::find | n::rfind | n::rindex | n::startswith | n::endswith | n::replace => 3,
         _ => usize::MAX,
     }
 }
 
+// The arguments that a method of the builtin types takes by name
+fn named_args(me: &V, name: u32) -> Option<&'static [&'static str]> {
+    Some(match name {
+        n::split | n::rsplit => &["sep", "maxsplit"],
+        n::splitlines => &["keepends"],
+        n::encode | n::decode => &["encoding", "errors"],
+        n::expandtabs => &["tabsize"],
+        n::sort => &["key", "reverse"],
+        n::to_bytes => &["length", "byteorder", "signed"],
+        n::hex => &["sep", "bytes_per_sep"],
+        n::translate if !matches!(me, V::Str(_)) => &["delete"],
+        n::replace if matches!(me, V::Str(_)) => &["count"],
+        n::pop | n::popitem | n::setdefault | n::move_to_end => match me {
+            V::Dict(d) if d.kind() == k::ORDERED_DICT => &["key", "default", "last"],
+            _ => &[],
+        },
+        n::update if matches!(me, V::Dict(_)) => return None,
+        n::format | n::__init__ | n::__new__ | n::__init_subclass__ | n::__reduce_ex__ | n::__setattr__ => return None,
+        _ => &[],
+    })
+}
+
+#[cold]
+#[inline(never)]
+fn too_many(me: &V, name: u32, count: usize) -> Exc {
+    let (most, text) = (most_args(me, name), name_text(name).as_str().to_string());
+    type_error(&if text.starts_with("__") {
+        format!("expected {} argument{}, got {}", most, if most == 1 { "" } else { "s" }, count)
+    } else {
+        match most {
+            0 => format!("{}.{}() takes no arguments ({} given)", type_name(me), text, count),
+            1 if name == n::rotate => format!("rotate expected at most 1 argument, got {}", count),
+            1 => format!("{}.{}() takes exactly one argument ({} given)", type_name(me), text, count),
+            2 if name == n::insert => format!("insert expected 2 arguments, got {}", count),
+            _ => format!("{} expected at most {} arguments, got {}", text, most, count),
+        }
+    })
+}
+
+#[inline(never)]
+fn check_named(me: &V, name: u32, kw: &[Kw]) -> R<()> {
+    let known = match named_args(me, name) {
+        Some(known) => known,
+        None => return Ok(()),
+    };
+    let text = name_text(name);
+    for (own, _) in kw.iter() {
+        if known.is_empty() {
+            return Err(type_error(&if text.as_str().starts_with("__") {
+                format!("wrapper {}() takes no keyword arguments", text.as_str())
+            } else {
+                format!("{}.{}() takes no keyword arguments", type_name(me), text.as_str())
+            }));
+        }
+        if !known.contains(&own.as_str()) {
+            return Err(type_error(&format!("{}() got an unexpected keyword argument '{}'", text.as_str(), own.as_str())));
+        }
+    }
+    Ok(())
+}
+
+fn is_plain_kind(me: &V) -> bool {
+    matches!(me, V::Str(_) | V::List(_) | V::Dict(_) | V::Set(_) | V::Frozen(_) | V::Tuple(_) | V::Bytes(_) | V::ByteArray(_) | V::Int(_)
+        | V::Big(_) | V::Bool(_) | V::Float(_) | V::Complex(_) | V::Range(_) | V::Deque(_))
+}
+
 // Methods that need the instance around the builtin object
 fn instance_method(i: &Rc<Instance>, name: u32, args: &[V]) -> R<Option<V>> {
-    if i.class().is_builtin(k::MEMORYVIEW) {
-        return view_method(i, name_text(name).as_str(), args);
-    }
     let V::Property(p) = i.base() else { return Ok(None) };
     // A copy has the class of the property.
     let (get, set, del) = (p.get.clone(), p.set.clone(), p.del.clone());
-    let parts = match name {
-        n::getter => [at(args, 0)?.clone(), set, del],
-        n::setter => [get, at(args, 0)?.clone(), del],
-        n::deleter => [get, set, at(args, 0)?.clone()],
+    let or = |old: V| -> R<V> {
+        Ok(match at(args, 0)? {
+            V::None => old,
+            f => f.clone(),
+        })
+    };
+    let mut parts = match name {
+        n::getter => vec![or(get)?, set, del],
+        n::setter => vec![get, or(set)?, del],
+        n::deleter => vec![get, set, or(del)?],
         _ => return Ok(None),
     };
-    Ok(Some(call(&V::Class(i.class()), &parts, &[])?))
+    // The text that the program gave stays.
+    if let Some(doc) = &*p.doc.borrow() {
+        parts.push(doc.clone());
+    }
+    let made = call(&V::Class(i.class()), &parts, &[])?;
+    if let (V::Property(q), name @ Some(_)) = (plain(&made), p.name.borrow().clone()) {
+        *q.name.borrow_mut() = name;
+    }
+    Ok(Some(made))
 }
 
 pub fn builtin_method(id: u32, name: u32, all: &[V], kw: &[Kw]) -> R<Option<V>> {
@@ -300,29 +434,49 @@ pub fn builtin_method(id: u32, name: u32, all: &[V], kw: &[Kw]) -> R<Option<V>> 
             Some(V::Bytes(_)) if name == n::fromhex => &all[1..],
             _ => all,
         };
-        return Ok(Some(static_method(id, name, args, kw)?));
+        // Another class than the one that has the method makes the object itself.
+        return Ok(Some(match all.get(0) {
+            Some(V::Class(c)) if c.id() != id || matches!(id, k::ORDERED_DICT | k::DEFAULTDICT) => match (id, name) {
+                (_, n::fromkeys) => {
+                    let default = args.get(1).cloned().or_else(|| keyword(kw, "value")).unwrap_or(V::None);
+                    let out = call(&all[0], &[], &[])?;
+                    for x in collect(at(args, 0)?)? {
+                        setitem(&out, &x, &default)?;
+                    }
+                    out
+                }
+                (k::STR, _) | (_, n::maketrans) => static_method(id, name, args, kw)?,
+                _ => call(&all[0], &[static_method(id, name, args, kw)?], &[])?,
+            },
+            _ => static_method(id, name, args, kw)?,
+        }));
     }
     if let V::Class(c) = &all[0] {
         if id == k::TYPE || (id == k::OBJECT && !matches!(name, n::__new__ | n::__init_subclass__)) {
             return type_method(c, name, all, kw);
         }
     }
-    if let (k::MEMORYVIEW | k::PROPERTY, V::Inst(i)) = (id, &all[0]) {
+    match (id, name) {
+        (k::FUNCTION | k::METHOD | k::BUILTIN_FUNCTION, n::__call__) => return Ok(Some(call(&all[0], &all[1..], kw)?)),
+        (k::FUNCTION | k::METHOD, n::__get__) => return Ok(Some(call(&getattr(&all[0], name)?, &all[1..], kw)?)),
+        (k::BYTES | k::BYTEARRAY | k::MEMORYVIEW, n::__buffer__) => return Ok(Some(view(&all[0])?)),
+        _ => {}
+    }
+    if let (k::MEMORYVIEW, V::Obj(o)) = (id, &all[0]) {
+        return o.call(name, all, kw);
+    }
+    if let (k::PROPERTY, V::Inst(i)) = (id, &all[0]) {
         if let Some(out) = instance_method(i, name, &all[1..])? {
             return Ok(Some(out));
         }
     }
     let me = plain(&all[0]);
     let args = &all[1..];
-    if !args.is_empty() && args.len() > most_args(&me, name) && hasattr(&me, name)? {
-        if let V::Str(_) | V::List(_) | V::Dict(_) | V::Set(_) | V::Frozen(_) | V::Tuple(_) | V::Bytes(_) = &me {
-            let (count, name) = (most_args(&me, name), name_text(name).as_str().to_string());
-            return Err(type_error(&format!("{}.{}() takes {} ({} given)", type_name(&me), name, match count {
-                0 => "no arguments".to_string(),
-                1 => "exactly one argument".to_string(),
-                _ => format!("at most {} arguments", count),
-            }, args.len())));
-        }
+    if !args.is_empty() && args.len() > most_args(&me, name) && is_plain_kind(&me) && hasattr(&me, name)? {
+        return Err(too_many(&me, name, args.len()));
+    }
+    if !kw.is_empty() && is_plain_kind(&me) && hasattr(&me, name)? {
+        check_named(&me, name, kw)?;
     }
     match &me {
         V::Str(s) => if let Some(out) = str_method(s, name, args, kw)? {
@@ -334,6 +488,14 @@ pub fn builtin_method(id: u32, name: u32, all: &[V], kw: &[Kw]) -> R<Option<V>> 
         V::Dict(d) => if let Some(out) = dict_method(&all[0], d, name, args, kw)? {
             return Ok(Some(out));
         },
+        // A copy has the class of the deque.
+        V::Deque(d) if matches!((name, &all[0]), (n::copy | n::__copy__, V::Inst(_))) => {
+            let mut parts = vec![all[0].clone()];
+            if let Some(most) = d.most {
+                parts.push(V::Int(most as i64));
+            }
+            return Ok(Some(call(&V::Class(class_of(&all[0])), &parts, &[])?));
+        }
         V::Deque(d) => if let Some(out) = Deque::call(d, name, args, kw)? {
             return Ok(Some(out));
         },
@@ -365,11 +527,20 @@ pub fn builtin_method(id: u32, name: u32, all: &[V], kw: &[Kw]) -> R<Option<V>> 
         V::Iter(it) => match name {
             n::__iter__ | n::__await__ => return Ok(Some(me.clone())),
             n::__next__ => return Ok(Some(it.take()?)),
+            n::__length_hint__ if !is_generator(it.0.kind()) => return Ok(Some(match it.0.left()? {
+                Some(count) => V::Int(count),
+                None => V::NotImplemented,
+            })),
+            // An iterator over an object with only __getitem__() has where it is as its state.
+            n::__setstate__ if !is_generator(it.0.kind()) => {
+                it.0.jump(to_index(at(args, 0)?)?)?;
+                return Ok(Some(V::None));
+            }
             n::__aiter__ if it.0.kind() == k::ASYNC_GENERATOR => return Ok(Some(me.clone())),
             n::__anext__ | n::asend | n::athrow | n::aclose => if let Some(out) = it.0.run_async(name, args)? {
                 return Ok(Some(out));
             },
-            n::send | n::throw if it.0.kind() != k::ITERATOR => {
+            n::send | n::throw if is_generator(it.0.kind()) => {
                 let step = if name == n::send {
                     it.0.send(at(args, 0)?.clone())?
                 } else {
@@ -383,9 +554,10 @@ pub fn builtin_method(id: u32, name: u32, all: &[V], kw: &[Kw]) -> R<Option<V>> 
                     }),
                 };
             }
-            n::close if it.0.kind() != k::ITERATOR => {
+            n::close if is_generator(it.0.kind()) => {
+                drop(it.0.result());
                 it.0.close()?;
-                return Ok(Some(V::None));
+                return Ok(Some(it.0.result()));
             }
             _ => {}
         },
@@ -433,12 +605,31 @@ pub fn builtin_method(id: u32, name: u32, all: &[V], kw: &[Kw]) -> R<Option<V>> 
                 Some(f) => f.clone(),
                 None => V::None,
             };
+            let copy = |get: &V, set: &V, del: &V| V::Property(Rc::new(Property {
+                get: get.clone(), set: set.clone(), del: del.clone(), doc: RefCell::new(p.doc.borrow().clone()),
+                name: RefCell::new(p.name.borrow().clone()), slot: None,
+            }));
             match name {
-                n::getter => return Ok(Some(property(&f, &p.set, &p.del))),
-                n::setter => return Ok(Some(property(&p.get, &f, &p.del))),
-                n::deleter => return Ok(Some(property(&p.get, &p.set, &f))),
-                n::__get__ => return Ok(Some(if let V::None = f { me.clone() } else { call(&p.get, &[f], &[])? })),
-                n::__set__ => return Ok(Some(call(&p.set, args, &[])?)),
+                // None leaves the function as it is.
+                n::getter => return Ok(Some(copy(if let V::None = f { &p.get } else { &f }, &p.set, &p.del))),
+                n::setter => return Ok(Some(copy(&p.get, if let V::None = f { &p.set } else { &f }, &p.del))),
+                n::deleter => return Ok(Some(copy(&p.get, &p.set, if let V::None = f { &p.del } else { &f }))),
+                n::__get__ => return Ok(Some(if let V::None = f { all[0].clone() } else { bind_attr(&me, &f)? })),
+                n::__set__ => {
+                    set_property(p, &f, at(args, 1)?)?;
+                    return Ok(Some(V::None));
+                }
+                n::__delete__ => {
+                    delete_property(p, &f)?;
+                    return Ok(Some(V::None));
+                }
+                n::__set_name__ => {
+                    if args.len() != 2 {
+                        return Err(type_error(&format!("__set_name__() takes 2 positional arguments but {} were given", args.len())));
+                    }
+                    *p.name.borrow_mut() = Some(args[1].clone());
+                    return Ok(Some(V::None));
+                }
                 _ => {}
             }
         }
@@ -456,13 +647,28 @@ pub fn builtin_method(id: u32, name: u32, all: &[V], kw: &[Kw]) -> R<Option<V>> 
         }
         V::Inst(i) if i.class().is_builtin(k::BASE_EXCEPTION) => match name {
             n::with_traceback => {
-                match at(args, 0)? {
-                    V::None => drop(i.take(n::__traceback__)),
-                    v => i.set(n::__traceback__, v.clone()),
-                }
+                set_checked(&me, n::__traceback__, at(args, 0)?)?;
                 return Ok(Some(me.clone()));
             }
+            n::__setstate__ => match at(args, 0)? {
+                V::None => return Ok(Some(V::None)),
+                V::Dict(state) => {
+                    for (name, x) in state.pairs() {
+                        setattr(&me, intern_str(&str_of(&name)?), &x)?;
+                    }
+                    return Ok(Some(V::None));
+                }
+                _ => return Err(type_error("state is not a dictionary")),
+            },
             n::add_note => {
+                if !matches!(plain(at(args, 0)?), V::Str(_)) {
+                    return Err(type_error(&format!("note must be a str, not '{}'", type_name(&args[0]))));
+                }
+                if let Some(x) = i.get(n::__notes__) {
+                    if !matches!(x, V::List(_)) {
+                        return Err(type_error("Cannot add note: __notes__ is not a list"));
+                    }
+                }
                 if i.get(n::__notes__).is_none() {
                     i.set(n::__notes__, V::List(List::new()));
                 }
@@ -479,7 +685,7 @@ pub fn builtin_method(id: u32, name: u32, all: &[V], kw: &[Kw]) -> R<Option<V>> 
 }
 
 pub fn property(get: &V, set: &V, del: &V) -> V {
-    V::Property(Rc::new(Property { get: get.clone(), set: set.clone(), del: del.clone(), doc: RefCell::new(None) }))
+    V::Property(Rc::new(Property { get: get.clone(), set: set.clone(), del: del.clone(), doc: RefCell::new(None), name: RefCell::new(None), slot: None }))
 }
 
 fn type_method(c: &Class, name: u32, all: &[V], kw: &[Kw]) -> R<Option<V>> {
@@ -527,7 +733,13 @@ fn shared_method(v: &V, me: &V, name: u32, args: &[V], kw: &[Kw]) -> R<Option<V>
         if object {
             return Ok(Some(V::NotImplemented));
         }
-        let out = if back { binary_builtin(op, &other, me)? } else { binary_builtin(op, me, &other)? };
+        let mut out = if back { binary_builtin(op, &other, me)? } else { binary_builtin(op, me, &other)? };
+        if let (None, Op::Mul, V::Inst(_) | V::Obj(_), V::Str(_) | V::Bytes(_) | V::ByteArray(_) | V::List(_) | V::Tuple(_)) = (&out, op, &other, me) {
+            out = match index_value(&other)? {
+                Some(n) => binary_builtin(op, me, &n)?,
+                None => return Err(type_error(&format!("'{}' object cannot be interpreted as an integer", type_name(&other)))),
+            };
+        }
         Ok(Some(match out {
             Some(v) => v,
             None => V::NotImplemented,
@@ -554,13 +766,21 @@ fn shared_method(v: &V, me: &V, name: u32, args: &[V], kw: &[Kw]) -> R<Option<V>
         },
         n::__init_subclass__ => V::None,
         n::__reduce__ => reduce_plain(v)?,
-        n::__reduce_ex__ => match call_special(v, n::__reduce__, &[])? {
-            Some(out) => out,
-            None => reduce_plain(v)?,
-        },
+        n::__getstate__ => plain_state(v)?,
+        n::__reduce_ex__ => {
+            // An object may have a function of its own for this.
+            let own = if let V::Inst(i) = v { i.get(n::__reduce__) } else { None };
+            match own {
+                Some(f) => call(&f, &[], &[])?,
+                None => match call_special(v, n::__reduce__, &[])? {
+                    Some(out) => out,
+                    None => reduce_plain(v)?,
+                },
+            }
+        }
         n::__repr__ => {
             let mut out = String::new();
-            repr_plain(if object || is_exception(v) { v } else { me }, &mut out)?;
+            repr_plain(if object || is_exception(v) || names_class(me) { v } else { me }, &mut out)?;
             V::Str(Str::from(out))
         }
         n::__str__ => {
@@ -603,11 +823,13 @@ fn shared_method(v: &V, me: &V, name: u32, args: &[V], kw: &[Kw]) -> R<Option<V>
                     return Err(type_error(&format!("unsupported format string passed to {}.__format__", type_name(v))));
                 }
                 V::Str(str_of(v)?)
+            } else if spec.is_empty() {
+                V::Str(str_of(v)?)
             } else {
                 V::Str(format_v(me, spec.as_str())?)
             }
         }
-        n::__dir__ => dir(v)?,
+        n::__dir__ => own_dir(v)?,
         n::__sizeof__ => V::Int(64),
         n::__setstate__ => V::None,
         n::__len__ if !object => V::Int(length(me)?),
@@ -759,14 +981,21 @@ fn static_method(id: u32, name: u32, args: &[V], kw: &[Kw]) -> R<V> {
         }
         (k::STR, _) => {
             let out = Dict::new();
+            if args.is_empty() || args.len() > 3 {
+                let (least, most) = if args.is_empty() { ("least", "1 argument") } else { ("most", "3 arguments") };
+                return Err(type_error(&format!("maketrans expected at {} {}, got {}", least, most, args.len())));
+            }
             if args.len() == 1 {
-                if let V::Dict(d) = &args[0] {
-                    for (key, v) in d.pairs() {
-                        out.set(match &key {
-                            V::Str(s) => V::Int(s.ord()?),
-                            _ => key.clone(),
-                        }, v)?;
-                    }
+                let V::Dict(d) = plain(&args[0]) else {
+                    return Err(type_error("if you give only one argument to maketrans it must be a dict"));
+                };
+                for (key, v) in d.pairs() {
+                    out.set(match plain(&key) {
+                        V::Str(s) if s.len() == 1 => V::Int(s.ord()?),
+                        V::Str(_) => return Err(value_error("string keys in translate table must be of length 1")),
+                        V::Int(_) | V::Bool(_) => key.clone(),
+                        _ => return Err(type_error("keys in translate table must be strings or integers")),
+                    }, v)?;
                 }
                 return Ok(V::Dict(out));
             }
@@ -788,67 +1017,98 @@ fn static_method(id: u32, name: u32, args: &[V], kw: &[Kw]) -> R<V> {
             Ok(V::Dict(out))
         }
         (k::FLOAT, _) => parse_hex_float(text_at(args, 0)?.as_str()),
+        (_, n::maketrans) => byte_table(args),
         _ => {
-            let text = text_at(args, 0)?;
-            let mut out = Vec::new();
-            let mut high = None;
-            for c in text.as_str().chars() {
-                if is_space(c) && high.is_none() {
-                    continue;
-                }
-                match (c.to_digit(16), high) {
-                    (Some(d), None) => high = Some(d),
-                    (Some(d), Some(h)) => {
-                        out.push((h * 16 + d) as u8);
-                        high = None;
-                    }
-                    _ => return Err(value_error("non-hexadecimal number found in fromhex() arg")),
-                }
-            }
-            if high.is_some() {
-                return Err(value_error("non-hexadecimal number found in fromhex() arg"));
-            }
-            Ok(if id == k::BYTEARRAY { V::ByteArray(Rc::new(std::cell::RefCell::new(out))) } else { V::Bytes(Rc::new(out)) })
+            let out = from_hex(at(args, 0)?)?;
+            Ok(if id == k::BYTEARRAY { V::ByteArray(Rc::new(RefCell::new(out))) } else { V::Bytes(Rc::new(out)) })
         }
     }
 }
 
 fn parse_hex_float(text: &str) -> R<V> {
     let bad = || value_error("invalid hexadecimal floating-point string");
+    let large = || raise(k::OVERFLOW_ERROR, "hexadecimal value too large to represent as a float");
     let text = text.trim().to_lowercase();
-    let (negative, rest) = match text.strip_prefix('-') {
-        Some(r) => (true, r),
-        None => (false, text.trim_start_matches('+')),
+    let (negative, rest) = match (text.strip_prefix('-'), text.strip_prefix('+')) {
+        (Some(rest), _) => (true, rest),
+        (_, Some(rest)) => (false, rest),
+        _ => (false, text.as_str()),
     };
-    let rest = rest.trim_start_matches("0x");
-    let mut parts = rest.split('p');
-    let digits = match parts.next() {
-        Some(d) => d,
-        None => return Err(bad()),
+    let signed = |x: f64| Ok(V::Float(if negative { -x } else { x }));
+    match rest {
+        "inf" | "infinity" => return signed(f64::INFINITY),
+        "nan" => return signed(f64::NAN),
+        _ => {}
+    }
+    let rest = rest.strip_prefix("0x").unwrap_or(rest);
+    let (digits, power) = match rest.split_once('p') {
+        Some((digits, power)) => (digits, Some(power)),
+        None => (rest, None),
     };
-    let mut e = match parts.next() {
-        Some(e) => match e.parse::<i64>() {
-            Ok(e) => e,
-            Err(_) => return Err(bad()),
-        },
-        None => 0,
-    };
-    let mut out = 0.0;
+    let mut e: i64 = 0;
+    if let Some(power) = power {
+        let (below, count) = match (power.strip_prefix('-'), power.strip_prefix('+')) {
+            (Some(count), _) => (true, count),
+            (_, Some(count)) => (false, count),
+            _ => (false, power),
+        };
+        if count.is_empty() || !count.bytes().all(|c| c.is_ascii_digit()) {
+            return Err(bad());
+        }
+        let count = std::cmp::min(count.parse::<i64>().unwrap_or(1 << 40), 1 << 40);
+        e = if below { -count } else { count };
+    }
+    // The first bits, of which the last stands for all those after it, times two to the power of e
+    let mut bits: u64 = 0;
     let mut after = false;
+    let mut any = false;
     for c in digits.chars() {
-        if c == '.' {
+        if c == '.' && !after {
             after = true;
             continue;
         }
-        match c.to_digit(16) {
-            Some(d) => out = out * 16.0 + d as f64,
+        let digit = match c.to_digit(16) {
+            Some(digit) => digit as u64,
             None => return Err(bad()),
-        }
-        if after {
-            e -= 4;
+        };
+        any = true;
+        if bits >> 58 == 0 {
+            bits = bits << 4 | digit;
+            if after {
+                e -= 4;
+            }
+        } else {
+            bits |= (digit != 0) as u64;
+            if !after {
+                e += 4;
+            }
         }
     }
-    Ok(V::Float(ldexp(if negative { -out } else { out }, e)?))
+    if !any {
+        return Err(bad());
+    }
+    if bits == 0 {
+        return signed(0.0);
+    }
+    let count = 64 - bits.leading_zeros() as i64;
+    let top = count + e;
+    if top > 1024 {
+        return Err(large());
+    }
+    // A number close to zero has fewer bits.
+    let kept = std::cmp::min(53, top + 1074);
+    if kept < 0 {
+        return signed(0.0);
+    }
+    if count > kept {
+        let gone = (count - kept) as u32;
+        let wide = bits as u128;
+        let (whole, rest, half) = (wide >> gone, wide & ((1u128 << gone) - 1), 1u128 << (gone - 1));
+        bits = (whole + (rest > half || rest == half && whole & 1 == 1) as u128) as u64;
+        e += gone as i64;
+    }
+    let out = ldexp(bits as f64, e).map_err(|_| large())?;
+    if out.is_infinite() { Err(large()) } else { signed(out) }
 }
 
 fn number_method(v: &V, name: u32, args: &[V], kw: &[Kw]) -> R<Option<V>> {
@@ -1053,16 +1313,7 @@ fn str_method(s: &Str, name: u32, args: &[V], kw: &[Kw]) -> R<Option<V>> {
         n::count => Ok(Some(V::Int(s.count(&text_at(args, 0)?, part(args, 1)?, part(args, 2)?)))),
         n::format => text(format_text(s.as_str(), args, kw)?),
         n::format_map => {
-            let mut named = Vec::new();
-            match plain(at(args, 0)?) {
-                V::Dict(d) => for (key, v) in d.pairs() {
-                    if let V::Str(s) = key {
-                        named.push((s, v));
-                    }
-                },
-                _ => return Err(type_error("format_map() argument must be a dict")),
-            }
-            text(format_text(s.as_str(), &[], &named)?)
+            text(format_from(s.as_str(), at(args, 0)?)?)
         }
         n::upper => text(s.upper()),
         n::lower => text(s.lower()),
@@ -1276,7 +1527,18 @@ fn dict_method(v: &V, d: &Dict<V, V>, name: u32, args: &[V], kw: &[Kw]) -> R<Opt
         Some(v) => v.clone(),
         None => V::None,
     };
-    let _ = v;
+    if !kw.is_empty() && d.kind() == k::ORDERED_DICT && matches!(name, n::pop | n::setdefault) {
+        let mut args = args.to_vec();
+        for (i, own) in ["key", "default"].iter().enumerate() {
+            if let Some(v) = keyword(kw, own) {
+                if args.len() != i {
+                    return Err(type_error(&format!("argument for {}() given by name ('{}') and position ({})", name_text(name).as_str(), own, i + 1)));
+                }
+                args.push(v);
+            }
+        }
+        return dict_method(v, d, name, &args, &[]);
+    }
     Ok(Some(match name {
         n::get => match d.find(at(args, 0)?)? {
             Some(v) => v,
@@ -1294,6 +1556,9 @@ fn dict_method(v: &V, d: &Dict<V, V>, name: u32, args: &[V], kw: &[Kw]) -> R<Opt
         },
         n::setdefault => d.set_default(at(args, 0)?.clone(), default(1))?,
         n::update => {
+            if args.len() > 1 {
+                return Err(type_error(&format!("update expected at most 1 argument, got {}", args.len())));
+            }
             update_dict(d, args, kw)?;
             V::None
         }
@@ -1312,7 +1577,27 @@ fn dict_method(v: &V, d: &Dict<V, V>, name: u32, args: &[V], kw: &[Kw]) -> R<Opt
             d.clear();
             V::None
         }
-        n::copy | n::__copy__ => V::Dict(d.copy()),
+        n::copy | n::__copy__ => match v {
+            V::Inst(i) if d.kind() != k::DICT => {
+                let class = V::Class(i.class());
+                match d.factory() {
+                    Some(f) => call(&class, &[f, v.clone()], &[])?,
+                    None => {
+                        let out = call(&class, &[], &[])?;
+                        let keys = d.key_list();
+                        for key in keys.iter() {
+                            let x = getitem(v, key)?;
+                            if d.len() as usize != keys.len() {
+                                return Err(raise(k::RUNTIME_ERROR, "OrderedDict mutated during iteration"));
+                            }
+                            setitem(&out, key, &x)?;
+                        }
+                        out
+                    }
+                }
+            }
+            _ => V::Dict(d.copy()),
+        },
         n::move_to_end => {
             let last = match args.get(1) {
                 Some(v) => truth(v)?,
@@ -1340,6 +1625,10 @@ fn set_method(me: &V, s: &Set<V>, name: u32, args: &[V]) -> R<Option<V>> {
     let like = |out: Set<V>| if let V::Frozen(_) = me { V::Frozen(out) } else { V::Set(out) };
     let frozen = |v: &V| match v {
         V::Set(inner) => V::Frozen(inner.clone()),
+        V::Inst(_) => match plain(v) {
+            V::Set(inner) if !has_special(v, n::__hash__) => V::Frozen(inner),
+            _ => v.clone(),
+        },
         _ => v.clone(),
     };
     match name {
@@ -1399,199 +1688,6 @@ fn set_method(me: &V, s: &Set<V>, name: u32, args: &[V]) -> R<Option<V>> {
     Ok(Some(V::None))
 }
 
-fn bytes_method(me: &V, name: u32, args: &[V], kw: &[Kw]) -> R<Option<V>> {
-    if let V::ByteArray(b) = me {
-        match name {
-            n::append => {
-                b.borrow_mut().push(to_index(at(args, 0)?)? as u8);
-                return Ok(Some(V::None));
-            }
-            n::extend => {
-                let more = match at(args, 0)? {
-                    v @ (V::Bytes(_) | V::ByteArray(_)) => bytes_of(v)?,
-                    v => {
-                        let mut out = Vec::new();
-                        for x in collect(v)? {
-                            out.push(to_index(&x)? as u8);
-                        }
-                        out
-                    }
-                };
-                b.borrow_mut().extend(more);
-                return Ok(Some(V::None));
-            }
-            n::pop => {
-                let i = int_or(args, 0, -1)?;
-                let mut b = b.borrow_mut();
-                let i = place(i, b.len());
-                if i >= b.len() {
-                    return Err(index_error("pop index out of range"));
-                }
-                return Ok(Some(V::Int(b.remove(i) as i64)));
-            }
-            n::clear => {
-                b.borrow_mut().clear();
-                return Ok(Some(V::None));
-            }
-            n::reverse => {
-                b.borrow_mut().reverse();
-                return Ok(Some(V::None));
-            }
-            n::insert => {
-                let mut b = b.borrow_mut();
-                let i = clamp(Some(to_index(at(args, 0)?)?), 0, b.len() as i64);
-                b.insert(i as usize, to_index(at(args, 1)?)? as u8);
-                return Ok(Some(V::None));
-            }
-            n::copy => return Ok(Some(like_bytes(me, b.borrow().clone()))),
-            _ => {}
-        }
-    }
-    let held = held_bytes(me)?;
-    let bytes: &Vec<u8> = &held;
-    match name {
-        n::decode => {
-            let encoding = match args.get(0) {
-                Some(v) => str_of(v)?,
-                None => match keyword(kw, "encoding") {
-                    Some(v) => str_of(&v)?,
-                    None => Str::new("utf-8"),
-                },
-            };
-            let errors = match args.get(1) {
-                Some(v) => str_of(v)?,
-                None => match keyword(kw, "errors") {
-                    Some(v) => str_of(&v)?,
-                    None => Str::new("strict"),
-                },
-            };
-            return Ok(Some(V::Str(decode(&bytes, encoding.as_str(), errors.as_str())?)));
-        }
-        n::hex => {
-            let or_named = |i: usize, name: &str| match args.get(i) {
-                Some(v) => Some(v.clone()),
-                None => keyword(kw, name),
-            };
-            let every = match or_named(1, "bytes_per_sep") {
-                Some(v) => to_index(&v)?,
-                None => 1,
-            };
-            return Ok(Some(hex_text(&bytes, &or_named(0, "sep").unwrap_or(V::None), every)?));
-        }
-        n::find | n::index | n::rfind | n::rindex | n::count => {
-            let want = match at(args, 0)? {
-                V::Int(i) => vec![*i as u8],
-                v => held_bytes(v)?.to_vec(),
-            };
-            let len = bytes.len() as i64;
-            let (a, b) = (clamp(part(args, 1)?, 0, len) as usize, clamp(part(args, 2)?, len, len) as usize);
-            let window = if a < b { &bytes[..b] } else { &bytes[..0] };
-            if name == n::count {
-                let mut count = 0;
-                let mut from = a;
-                while let Some(i) = find_bytes(window, &want, from) {
-                    count += 1;
-                    from = i + if want.is_empty() { 1 } else { want.len() };
-                }
-                return Ok(Some(V::Int(count)));
-            }
-            let mut found = find_bytes(window, &want, a);
-            if name == n::rfind || name == n::rindex {
-                let mut last = None;
-                while let Some(i) = found {
-                    last = Some(i);
-                    found = find_bytes(window, &want, i + 1);
-                }
-                found = last;
-            }
-            return match found {
-                Some(i) => Ok(Some(V::Int(i as i64))),
-                None => if name == n::index || name == n::rindex { Err(value_error("subsection not found")) } else { Ok(Some(V::Int(-1))) },
-            };
-        }
-        n::join => {
-            let mut out = Vec::new();
-            let mut first = true;
-            for x in collect(at(args, 0)?)? {
-                if !first {
-                    out.extend_from_slice(&bytes);
-                }
-                first = false;
-                out.extend(bytes_of(&x)?);
-            }
-            return Ok(Some(like_bytes(me, out)));
-        }
-        n::startswith | n::endswith => {
-            let options = match at(args, 0)? {
-                V::Tuple(items) => items.to_vec(),
-                v => vec![v.clone()],
-            };
-            let len = bytes.len() as i64;
-            let (a, b) = (clamp(part(args, 1)?, 0, len) as usize, clamp(part(args, 2)?, len, len) as usize);
-            let window = if a < b { &bytes[a..b] } else { &bytes[..0] };
-            for v in options.iter() {
-                let p = held_bytes(v)?;
-                if if name == n::startswith { window.starts_with(&p) } else { window.ends_with(&p) } {
-                    return Ok(Some(V::Bool(true)));
-                }
-            }
-            return Ok(Some(V::Bool(false)));
-        }
-        n::isdigit | n::isalpha | n::isalnum | n::isspace | n::islower | n::isupper | n::upper | n::lower | n::strip | n::lstrip
-        | n::rstrip | n::split | n::rsplit | n::splitlines | n::replace | n::partition | n::rpartition | n::center | n::ljust | n::rjust
-        | n::zfill | n::title | n::removeprefix | n::removesuffix => {
-            // These work on text with the same codes, and on ASCII letters only.
-            let as_text = |v: &V| -> V {
-                match v {
-                    V::Bytes(_) | V::ByteArray(_) => match bytes_of(v) {
-                        Ok(b) => V::Str(Str::from(b.iter().map(|b| *b as char).collect())),
-                        Err(_) => v.clone(),
-                    },
-                    _ => v.clone(),
-                }
-            };
-            let text = Str::from(bytes.iter().map(|b| *b as char).collect());
-            if name == n::upper || name == n::lower {
-                let out = bytes.iter().map(|b| if name == n::upper { b.to_ascii_uppercase() } else { b.to_ascii_lowercase() }).collect();
-                return Ok(Some(like_bytes(me, out)));
-            }
-            let args: Vec<V> = args.iter().map(|v| as_text(v)).collect();
-            let back = |v: &V| -> V {
-                match v {
-                    V::Str(s) => like_bytes(me, s.as_str().chars().map(|c| c as u32 as u8).collect()),
-                    _ => v.clone(),
-                }
-            };
-            return Ok(match str_method(&text, name, &args, kw)? {
-                Some(V::List(l)) => Some(V::List(List::of(l.0.borrow().iter().map(|v| back(v)).collect()))),
-                Some(V::Tuple(t)) => Some(tuple(t.iter().map(|v| back(v)).collect())),
-                Some(v) => Some(back(&v)),
-                None => None,
-            });
-        }
-        n::translate => {
-            let table = match at(args, 0)? {
-                V::None => (0..=255u8).collect(),
-                v => bytes_of(v)?,
-            };
-            let gone = match args.get(1) {
-                Some(v) => bytes_of(v)?,
-                None => match keyword(kw, "delete") {
-                    Some(v) => bytes_of(&v)?,
-                    None => Vec::new(),
-                },
-            };
-            if table.len() != 256 {
-                return Err(value_error("translation table must be 256 characters long"));
-            }
-            let out = bytes.iter().filter(|b| !gone.contains(b)).map(|b| table[*b as usize]).collect();
-            return Ok(Some(like_bytes(me, out)));
-        }
-        _ => {}
-    }
-    Ok(None)
-}
-
 // Attributes of builtin values that aren't methods
 pub fn builtin_data(v: &V, name: u32) -> R<Option<V>> {
     Ok(match (v, name) {
@@ -1609,6 +1705,7 @@ pub fn builtin_data(v: &V, name: u32) -> R<Option<V>> {
         (V::Slice(s), n::stop) => Some(s.1.clone()),
         (V::Slice(s), n::step) => Some(s.2.clone()),
         (V::File(f), _) => f.data(name),
+        (V::Iter(it), _) if is_generator(it.0.kind()) => gen_part(it, name_text(name).as_str()),
         (V::Dict(d), n::default_factory) => d.factory(),
         (V::Deque(d), n::maxlen) => Some(match d.most {
             Some(n) => V::Int(n as i64),

@@ -2,7 +2,7 @@
 // no value yet, arguments, patterns, and the classes and modules of the program as values.
 
 use crate::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 // Variables
@@ -311,7 +311,14 @@ pub fn dict_of_pairs(items: Vec<V>) -> R<Dict<V, V>> {
     Ok(out)
 }
 
-pub fn str_test(name: &str, s: &Str) -> R<bool> {
+impl Str {
+    // isdigit() and the like
+    pub fn test(&self, name: &str) -> R<bool> {
+        str_test(name, self)
+    }
+}
+
+fn str_test(name: &str, s: &Str) -> R<bool> {
     if name == "isidentifier" {
         return Ok(s.isidentifier());
     }
@@ -354,6 +361,45 @@ impl<U, I: Steps, F: Fn(I::Item) -> R<U>> Steps for MapSteps<I, F> {
 
 pub fn map_steps<U, I: Steps, F: Fn(I::Item) -> R<U>>(items: I, change: F) -> MapSteps<I, F> {
     MapSteps { items, change }
+}
+
+// The same items as values of another type
+pub struct SameSteps<I, F> {
+    items: I,
+    change: F,
+}
+
+impl<U, I: Steps, F: Fn(I::Item) -> R<U>> Steps for SameSteps<I, F> {
+    type Item = U;
+    fn class_id() -> u32 {
+        I::class_id()
+    }
+    #[inline]
+    fn step(&mut self) -> R<Option<U>> {
+        match self.items.step()? {
+            Some(x) => Ok(Some((self.change)(x)?)),
+            None => Ok(None),
+        }
+    }
+    fn rest(&self) -> R<Option<Vec<V>>> {
+        self.items.rest()
+    }
+    fn left(&self) -> R<Option<i64>> {
+        self.items.left()
+    }
+    fn again(&self) -> R<Option<V>> {
+        self.items.again()
+    }
+    fn jump(&mut self, state: i64) -> R<()> {
+        self.items.jump(state)
+    }
+    fn remake(&self) -> R<Option<V>> {
+        self.items.remake()
+    }
+}
+
+pub fn same_steps<U, I: Steps, F: Fn(I::Item) -> R<U>>(items: I, change: F) -> SameSteps<I, F> {
+    SameSteps { items, change }
 }
 
 pub struct NextSteps<F> {
@@ -426,13 +472,66 @@ pub async fn give_from(co: &Co<V>, v: V) -> R<V> {
 // `await v`
 pub async fn wait_for(co: &Co<V>, v: V) -> R<V> {
     if let V::Iter(it) = v {
+        if it.0.kind() == k::COROUTINE && it.0.stage() == Stage::Waits {
+            return Err(raise(k::RUNTIME_ERROR, "coroutine is being awaited already"));
+        }
         return co.give_all(it).await;
     }
     match call_special(&v, n::__await__, &[])? {
-        Some(V::Iter(it)) => co.give_all(it).await,
-        Some(it) => give_object(co, it).await,
-        None => Err(type_error(&format!("'{}' object can't be awaited", type_name(&v)))),
+        Some(V::Iter(it)) => {
+            if it.0.kind() == k::COROUTINE {
+                return Err(type_error("__await__() returned a coroutine"));
+            }
+            co.give_all(it).await
+        }
+        Some(it) => {
+            if class_of(&it).special(n::__next__).is_none() {
+                return Err(type_error(&format!("__await__() returned non-iterator of type '{}'", type_name(&it))));
+            }
+            give_object(co, it).await
+        }
+        None => Err(type_error(&format!("object {} can't be used in 'await' expression", type_name(&v)))),
     }
+}
+
+pub fn is_awaitable(v: &V) -> bool {
+    matches!(v, V::Iter(_)) || class_of(v).special(n::__await__).is_some()
+}
+
+// What `async with` awaits
+pub fn awaitable(v: V, from: &str) -> R<V> {
+    if is_awaitable(&v) {
+        return Ok(v);
+    }
+    Err(type_error(&format!("'async with' received an object from {} that does not implement __await__: {}", from, type_name(&v))))
+}
+
+// The start of a `with`
+pub fn enter_with(manager: &V, is_async: bool) -> R<V> {
+    let (enter, exit) = if is_async { (n::__aenter__, n::__aexit__) } else { (n::__enter__, n::__exit__) };
+    let out = match manager {
+        V::Inst(_) | V::Obj(_) | V::Class(_) => {
+            let class = class_of(manager);
+            match (class.special(enter), class.special(exit)) {
+                (None, _) if matches!(manager, V::Obj(_)) && hasattr(manager, enter)? || payload(manager).is_some_and(|base| hasattr(&base, enter).is_ok_and(|has| has)) => Some(call_method(enter, &[manager.clone()], &[])?),
+                (None, _) => None,
+                (Some(_), None) => {
+                    return Err(type_error(&format!("'{}' object does not support the {}context manager protocol (missed {} method)",
+                        type_name(manager), if is_async { "asynchronous " } else { "" }, name_text(exit).as_str())));
+                }
+                _ => call_special(manager, enter, &[])?,
+            }
+        }
+        V::Int(_) | V::Big(_) | V::Str(_) | V::Float(_) | V::Bool(_) | V::None | V::List(_) | V::Dict(_) | V::Tuple(_) | V::Func(_) => None,
+        _ if is_async => None,
+        _ => Some(call_method(enter, &[manager.clone()], &[])?),
+    };
+    let out = match out {
+        Some(out) => out,
+        None => return Err(type_error(&format!("'{}' object does not support the {}context manager protocol", type_name(manager),
+            if is_async { "asynchronous " } else { "" }))),
+    };
+    if is_async { awaitable(out, "__aenter__") } else { Ok(out) }
 }
 
 // Patterns
@@ -541,6 +640,15 @@ pub fn set_in_body(ns: &V, name: &str, v: V) -> R<V> {
     }
 }
 
+pub fn only_item(v: &V) -> R<V> {
+    let mut items = collect(v)?;
+    match (items.pop(), items.len()) {
+        (Some(item), 0) => Ok(item),
+        (None, _) => Err(value_error("not enough values to unpack (expected 1, got 0)")),
+        _ => Err(value_error("too many values to unpack (expected 1)")),
+    }
+}
+
 pub fn hints_dict(hints: &[(&str, V)]) -> R<V> {
     let out: Dict<V, V> = Dict::new();
     for (name, hint) in hints.iter() {
@@ -558,7 +666,7 @@ pub fn super_of(class: &V, v: &V) -> R<V> {
         V::Class(c) => {
             let fits = is_instance(v, c) || matches!(v, V::Class(own) if own.is_a(c));
             if !fits {
-                return Err(type_error("super(type, obj): obj must be an instance or subtype of type"));
+                return Err(not_below(v, c));
             }
             Ok(V::Super(Rc::new((c.clone(), v.clone()))))
         }
@@ -627,6 +735,19 @@ pub fn names_dict(items: Vec<(&str, Option<V>)>) -> R<V> {
         }
     }
     Ok(V::Dict(out))
+}
+
+thread_local! {
+    // The module whose code runs at the start of the program or for an import, in programs that ask for it
+    static RUNNING: Cell<&'static str> = const { Cell::new("__main__") };
+}
+
+pub fn enter_module(name: &'static str) -> &'static str {
+    RUNNING.with(|at| at.replace(name))
+}
+
+pub fn running_module() -> V {
+    V::Str(Str::new(RUNNING.with(|at| at.get())))
 }
 
 // `from m import name` where the module works out the name

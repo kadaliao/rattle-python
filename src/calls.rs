@@ -412,6 +412,10 @@ impl Gen {
     // Functions of the runtime, by the table in modules.rs
 
     pub fn call_native(&mut self, i: usize, args: &Args) -> C<Val> {
+        if native_name(i) == "running_module" && !self.asks_module {
+            self.asks_module = true;
+            self.change("a question for the running module");
+        }
         let (name, path, params, ret) = NATIVES[i];
         if let Some(id) = native_class(i) {
             let (a, k) = self.dynamic_args(Vec::new(), args)?;
@@ -636,10 +640,20 @@ impl Gen {
             let (c, me) = (self.dynamic_ref(&c)?, self.dynamic_ref(&me)?);
             return Ok(own(self.q(&format!("super_of({}, {})", c, me)), Ty::Dyn));
         }
+        if sargs.len() > 2 {
+            return Ok(self.throw(&format!("type_error(\"super() expected at most 2 arguments, got {}\")", sargs.len())));
+        }
         match self.self_of_method() {
             Some((me, c)) => {
                 let class = self.class_value(c)?;
-                let (class, me) = (self.dynamic_ref(&class)?, self.dynamic_ref(&me)?);
+                let (mut class, me) = (self.dynamic_ref(&class)?, self.dynamic_ref(&me)?);
+                // A method may run while its class is being made.
+                let v = self.classes[c].value;
+                if class.contains("defined(") && self.vars[v].global && self.is_static(v) {
+                    let (g, code) = (self.g(), self.global_code(v));
+                    class = self.q(&format!("class_around({}.{}.get())", g, code));
+                }
+                let class = class.replace(&format!(".get({:?})?", crate::private::shown(self.classes[c].name).as_str()), ".get_class()?");
                 Ok(own(self.q(&format!("super_of({}, {})", class, me)), Ty::Dyn))
             }
             None => Ok(self.throw("raise(k::RUNTIME_ERROR, \"super(): no arguments\")")),
@@ -702,6 +716,12 @@ impl Gen {
         let text = name.text();
         let plain = args.iter().all(|a| a.kind == ArgKind::Pos);
         match (&v.ty, text.as_str()) {
+            (Ty::Int, "bit_length") if args.is_empty() => {
+                return Ok(Some(quiet(format!("(64 - {}.unsigned_abs().leading_zeros() as i64)", self.recv(v)), Ty::Int)));
+            }
+            (Ty::Int, "bit_count") if args.is_empty() => {
+                return Ok(Some(quiet(format!("({}.unsigned_abs().count_ones() as i64)", self.recv(v)), Ty::Int)));
+            }
             (Ty::Str, "join") if plain && args.len() == 1 => {
                 let sep = v.clone();
                 let out = self.temp("s");
@@ -771,6 +791,10 @@ impl Gen {
                 let mut key = String::new();
                 for a in args.iter() {
                     let is_key = matches!(a.kind, ArgKind::Kw(n) if n.is("key"));
+                    if is_key && self.may_be_method(sym("sort")) {
+                        // It may be an object with a sort() of its own.
+                        return self.keep_whole(a.value.line);
+                    }
                     if is_key {
                         key = self.key_function(&a.value, &Ty::Dyn)?;
                     } else {
@@ -878,7 +902,7 @@ impl Gen {
             }
             let x = vals[i].clone();
             if spec.is_empty() {
-                let show = self.show_into(&x, &out)?;
+                let show = self.plain_part(x, &out)?;
                 code.push_str(&show);
                 code.push(' ');
             } else {
@@ -1324,7 +1348,7 @@ impl Gen {
             ("isupper", 0) => Some(quiet(format!("{}.is_case(true)", recv), Ty::Bool)),
             ("islower", 0) => Some(quiet(format!("{}.is_case(false)", recv), Ty::Bool)),
             ("isdigit" | "isalpha" | "isalnum" | "isspace" | "isidentifier", 0) => {
-                Some(own(self.q(&format!("str_test({}, &{})", quote(name), recv)), Ty::Bool))
+                Some(own(self.q(&format!("{}.test({})", recv, quote(name))), Ty::Bool))
             }
             ("zfill", 1) if args.pos[0].ty == Ty::Int => Some(quiet(format!("{}.zfill({})", recv, self.owned(&args.pos[0])), Ty::Str)),
             ("ljust" | "rjust" | "center", 1 | 2) if args.pos[0].ty == Ty::Int && (n == 1 || is_str(1)) => {
@@ -1581,6 +1605,11 @@ impl Gen {
                 Some(own(self.q(&format!("Str::from_v(&{})", code)), Ty::Str))
             }
             ("hasattr", 2) => {
+                if let (Ty::Module(m), Some(name)) = (&v.ty, crate::expr::literal_str(&args.pos[1])) {
+                    if let Some(has) = self.module_has(*m, sym(&name[1..name.len() - 1])) {
+                        return Ok(Some(quiet(has.to_string(), Ty::Bool)));
+                    }
+                }
                 self.note_named_attr(&args.pos[1]);
                 let (a, k) = self.dynamic_args(Vec::new(), args)?;
                 Some(own(self.q(&format!("truth(&{})", self.q(&format!("b_hasattr({}, {})", a, k)))), Ty::Bool))
@@ -1654,6 +1683,16 @@ impl Gen {
             "type" if plain && count == 1 => {
                 let v = self.expr(&args[0].value)?;
                 return self.type_of(v);
+            }
+            // The class is from the module that calls it.
+            "type" if plain && count == 3 && args.len() == 3 => {
+                let module = self.shown_module(self.units[self.fun.unit].module);
+                let mut parts = Vec::new();
+                for a in args.iter() {
+                    let v = self.expr(&a.value)?;
+                    parts.push(self.dynamic_ref(&v)?);
+                }
+                return Ok(own(self.q(&format!("type_in({}, {:?})", parts.join(", "), module)), Ty::Dyn));
             }
             "range" if plain => {
                 if let Some(code) = self.range(args)? {
@@ -1842,7 +1881,7 @@ impl Gen {
                         Ex::Name(n) => self.is_free(*n) && is_plain_builtin(&n.text()),
                         _ => false,
                     },
-                    "enumerate" => count <= 2,
+                    "enumerate" => count == 1 || count == 2 && self.counts_plainly(&args[1])?,
                     _ => false,
                 };
                 if fits {
@@ -1932,7 +1971,7 @@ impl Gen {
             "exec" | "eval" => {
                 self.note_any_attr();
                 // Without a dict of its own, the text sees and sets the names around the call.
-                let given = args.iter().any(|a| !matches!(a.kind, ArgKind::Pos)) || args.len() > 1;
+                let given = args.iter().any(|a| !matches!(a.kind, ArgKind::Pos)) || args.len() > 1 && args[1..].iter().any(|a| !matches!(a.value.k, Ex::None));
                 let own_names = matches!(args.get(1), Some(a) if a.kind == ArgKind::Pos && self.is_globals(&a.value));
                 let mut kept: Vec<(ArgKind, Val)> = Vec::new();
                 for (i, a) in args.iter().enumerate() {
@@ -1943,7 +1982,12 @@ impl Gen {
                 all.odd = true;
                 all.items = kept;
                 let (list, kw) = self.dynamic_args(Vec::new(), &all)?;
-                let (globals, locals) = if !given || own_names {
+                // With locals of its own but no globals, it sees the names of the module.
+                let module_only = given && !own_names && matches!(args.get(1), Some(a) if a.kind == ArgKind::Pos && matches!(a.value.k, Ex::None));
+                let (globals, locals) = if module_only {
+                    let module = self.open_module()?;
+                    (module.clone(), module)
+                } else if !given || own_names {
                     let module = self.open_module()?;
                     let is_module = self.units[self.fun.unit].kind == UnitKind::Module;
                     let locals = if is_module || own_names { module.clone() } else { self.locals_dict()? };
@@ -2039,7 +2083,7 @@ impl Gen {
             return Ok(steps);
         }
         let x = self.cast("x".to_string(), from, to)?;
-        Ok(format!("map_steps({}, |x| Ok({}))", steps, x))
+        Ok(format!("same_steps({}, |x| Ok({}))", steps, x))
     }
 
     fn sum(&mut self, e: &Expr, args: &Vec<Arg>) -> C<Val> {

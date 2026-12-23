@@ -3,7 +3,7 @@
 use crate::*;
 use std::fs;
 use std::io;
-use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
+use std::os::unix::fs::{chown, lchown, symlink, MetadataExt, PermissionsExt};
 use std::rc::Rc;
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -29,6 +29,11 @@ pub fn os_getcwd() -> R<V> {
     }
 }
 
+pub fn os_chdir(path: &V) -> R<()> {
+    let path = path_text(path)?;
+    done(std::env::set_current_dir(path.as_str()), &path)
+}
+
 pub fn os_listdir(path: &V) -> R<V> {
     let path = path_text(path)?;
     let entries = match fs::read_dir(path.as_str()) {
@@ -46,7 +51,7 @@ pub fn os_listdir(path: &V) -> R<V> {
 }
 
 // (kind, size, time of the last change, mode, inode, device, links, user, group, and three times in nanoseconds):
-// kind is f for a file, d for a folder, l for a link, o for other things
+// kind is f for a file, d for a folder, l for a link, o for other things. Then come the blocks, their size and the device.
 pub fn os_stat(path: &V, follow: bool) -> R<V> {
     let path = path_text(path)?;
     let found = if follow { fs::metadata(path.as_str()) } else { fs::symlink_metadata(path.as_str()) };
@@ -62,7 +67,7 @@ pub fn os_stat(path: &V, follow: bool) -> R<V> {
         V::Int(found.mode() as i64), V::Int(found.ino() as i64), V::Int(found.dev() as i64), V::Int(found.nlink() as i64),
         V::Int(found.uid() as i64), V::Int(found.gid() as i64),
         nanos(found.atime(), found.atime_nsec()), nanos(found.mtime(), found.mtime_nsec()),
-        nanos(found.ctime(), found.ctime_nsec()),
+        nanos(found.ctime(), found.ctime_nsec()), V::Int(found.blocks() as i64), V::Int(found.blksize() as i64), V::Int(found.rdev() as i64),
     ]))
 }
 
@@ -89,18 +94,37 @@ pub fn os_chmod(path: &V, mode: i64) -> R<()> {
     done(fs::set_permissions(path.as_str(), fs::Permissions::from_mode(mode as u32)), &path)
 }
 
-// Sets the time of the last change, given in nanoseconds
-pub fn os_utime(path: &V, time: i64) -> R<()> {
+// Sets the times of the last access and of the last change, given in nanoseconds
+pub fn os_utime(path: &V, read: i64, changed: i64) -> R<()> {
     let path = path_text(path)?;
+    let at = |time: i64| UNIX_EPOCH + Duration::from_nanos(time.max(0) as u64);
     match fs::File::open(path.as_str()) {
-        Ok(f) => done(f.set_modified(UNIX_EPOCH + Duration::from_nanos(time as u64)), &path),
+        Ok(f) => done(f.set_times(fs::FileTimes::new().set_accessed(at(read)).set_modified(at(changed))), &path),
         Err(e) => Err(os_error(&e, path.as_str())),
     }
 }
 
+// Gives a file to another user and group: -1 changes nothing.
+pub fn os_chown(path: &V, user: i64, group: i64, follow: bool) -> R<()> {
+    let path = path_text(path)?;
+    let mut ids = [None, None];
+    for (id, name, x) in [(0, "uid", user), (1, "gid", group)] {
+        if x < -1 {
+            return Err(raise(k::OVERFLOW_ERROR, &format!("{} is less than minimum", name)));
+        } else if x >= u32::MAX as i64 {
+            return Err(raise(k::OVERFLOW_ERROR, &format!("{} is greater than maximum", name)));
+        } else if x >= 0 {
+            ids[id] = Some(x as u32);
+        }
+    }
+    done(if follow { chown(path.as_str(), ids[0], ids[1]) } else { lchown(path.as_str(), ids[0], ids[1]) }, &path)
+}
+
 pub fn os_mkdir(path: &V) -> R<()> {
     let path = path_text(path)?;
-    done(fs::create_dir(path.as_str()), &path)
+    done(fs::create_dir(path.as_str()), &path)?;
+    apply_mask(path.as_str(), 0o777);
+    Ok(())
 }
 
 pub fn os_rmdir(path: &V) -> R<()> {
@@ -115,7 +139,16 @@ pub fn os_remove(path: &V) -> R<()> {
 
 pub fn os_rename(from: &V, to: &V) -> R<()> {
     let (from, to) = (path_text(from)?, path_text(to)?);
-    done(fs::rename(from.as_str(), to.as_str()), &from)
+    match fs::rename(from.as_str(), to.as_str()) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            let e = os_error(&e, from.as_str());
+            if let V::Inst(i) = e.value() {
+                i.set(intern("filename2"), V::Str(to.clone()));
+            }
+            Err(e)
+        }
+    }
 }
 
 pub fn os_getpid() -> i64 {

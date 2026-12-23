@@ -11,9 +11,112 @@ use std::task::{Context, Poll, Waker};
 pub trait Steps {
     type Item;
     fn step(&mut self) -> R<Option<Self::Item>>;
+    // The number of the class that it is an object of
+    fn class_id() -> u32 where Self: Sized {
+        k::ITERATOR
+    }
+    // The items that are left, which stay there, if this can tell
+    fn rest(&self) -> R<Option<Vec<V>>> {
+        Ok(None)
+    }
+    // How many items are left: what __length_hint__() gives
+    fn left(&self) -> R<Option<i64>> {
+        Ok(self.rest()?.map(|items| items.len() as i64))
+    }
+    // Another iterator of the items that are left
+    fn again(&self) -> R<Option<V>> {
+        Ok(self.rest()?.map(iter_of))
+    }
+    // Goes to where __setstate__() says
+    fn jump(&mut self, state: i64) -> R<()> {
+        let mut i = state;
+        while i > 0 && self.step()?.is_some() {
+            i -= 1;
+        }
+        Ok(())
+    }
+    // What __reduce__() gives
+    fn remake(&self) -> R<Option<V>> {
+        match self.rest()? {
+            Some(items) => Ok(Some(tuple(vec![builtin("iter")?, tuple(vec![V::List(List::of(items))])]))),
+            None => Ok(None),
+        }
+    }
+}
+
+// The items of a bytearray, which may change on the way
+struct LiveBytes {
+    items: Option<Rc<RefCell<Vec<u8>>>>,
+    at: usize,
+}
+
+impl Steps for LiveBytes {
+    type Item = V;
+    fn step(&mut self) -> R<Option<V>> {
+        let found = match &self.items {
+            Some(items) => items.borrow().get(self.at).copied(),
+            None => return Ok(None),
+        };
+        match found {
+            Some(b) => {
+                self.at += 1;
+                Ok(Some(V::Int(b as i64)))
+            }
+            None => {
+                self.items = None;
+                Ok(None)
+            }
+        }
+    }
+    fn left(&self) -> R<Option<i64>> {
+        Ok(Some(match &self.items {
+            Some(items) => items.borrow().len().saturating_sub(self.at) as i64,
+            None => 0,
+        }))
+    }
+    fn remake(&self) -> R<Option<V>> {
+        let made = match &self.items {
+            Some(items) => vec![builtin("iter")?, tuple(vec![V::ByteArray(items.clone())]), V::Int(self.at as i64)],
+            None => vec![builtin("iter")?, tuple(vec![tuple(Vec::new())])],
+        };
+        Ok(Some(tuple(made)))
+    }
+}
+
+pub fn iter_of(items: Vec<V>) -> V {
+    V::Iter(Iter::new(List::of(items).iter()))
+}
+
+pub fn rest_of<I: Steps>(mut steps: I) -> R<Option<Vec<V>>> where I::Item: Value {
+    let mut out = Vec::new();
+    while let Some(x) = steps.step()? {
+        out.push(x.to_v());
+    }
+    Ok(Some(out))
+}
+
+// What __reduce__() gives for enumerate() and the like: the class and its arguments, some of them iterators
+fn remade(class: u32, before: Vec<V>, items: Vec<Option<V>>, after: Vec<V>) -> R<Option<V>> {
+    let mut args = before;
+    for it in items {
+        match it {
+            Some(it) => args.push(it),
+            None => return Ok(None),
+        }
+    }
+    args.extend(after);
+    Ok(Some(tuple(vec![V::Class(builtin_class(class)), tuple(args)])))
 }
 
 // An iterator that may be shared
+#[derive(Clone, Copy, PartialEq)]
+pub enum Stage {
+    New,
+    Waits,
+    Runs,
+    Ended,
+}
+
 pub trait Source<T> {
     fn next(&self) -> R<Option<T>>;
     fn send(&self, _v: V) -> R<Option<T>> {
@@ -33,6 +136,15 @@ pub trait Source<T> {
     fn kind(&self) -> u32 {
         k::ITERATOR
     }
+    fn left(&self) -> R<Option<i64>> {
+        Ok(None)
+    }
+    fn remake(&self) -> R<Option<V>> {
+        Ok(None)
+    }
+    fn jump(&self, _state: i64) -> R<()> {
+        Ok(())
+    }
     // What asend() and the like of an async generator give
     fn run_async(&self, _name: u32, _args: &[V]) -> R<Option<V>> {
         Ok(None)
@@ -40,6 +152,10 @@ pub trait Source<T> {
     // The generator within an async generator
     fn inner(&self) -> Option<Iter<V>> {
         None
+    }
+    // How far a generator is
+    fn stage(&self) -> Stage {
+        Stage::Waits
     }
     fn address(&self) -> usize;
 }
@@ -60,6 +176,18 @@ impl<T, I: Steps<Item = T>> Source<T> for Shared<I> {
             Ok(mut steps) => steps.step(),
             Err(_) => Err(value_error("generator already executing")),
         }
+    }
+    fn kind(&self) -> u32 {
+        I::class_id()
+    }
+    fn left(&self) -> R<Option<i64>> {
+        self.0.borrow().left()
+    }
+    fn remake(&self) -> R<Option<V>> {
+        self.0.borrow().remake()
+    }
+    fn jump(&self, state: i64) -> R<()> {
+        self.0.borrow_mut().jump(state)
     }
     fn address(&self) -> usize {
         address(self)
@@ -95,6 +223,9 @@ impl<T> Steps for Iter<T> {
     #[inline]
     fn step(&mut self) -> R<Option<T>> {
         self.0.next()
+    }
+    fn left(&self) -> R<Option<i64>> {
+        self.0.left()
     }
 }
 
@@ -152,6 +283,18 @@ impl<T: Value> Source<V> for ToV<T> {
     fn kind(&self) -> u32 {
         self.0.0.kind()
     }
+    fn left(&self) -> R<Option<i64>> {
+        self.0.0.left()
+    }
+    fn remake(&self) -> R<Option<V>> {
+        self.0.0.remake()
+    }
+    fn jump(&self, state: i64) -> R<()> {
+        self.0.0.jump(state)
+    }
+    fn stage(&self) -> Stage {
+        self.0.0.stage()
+    }
     fn address(&self) -> usize {
         self.0.0.address()
     }
@@ -189,6 +332,18 @@ impl<T: Value, F: Fn(T) -> R<V> + 'static> Source<V> for ToVBy<T, F> {
     }
     fn kind(&self) -> u32 {
         self.0.0.kind()
+    }
+    fn left(&self) -> R<Option<i64>> {
+        self.0.0.left()
+    }
+    fn remake(&self) -> R<Option<V>> {
+        self.0.0.remake()
+    }
+    fn jump(&self, state: i64) -> R<()> {
+        self.0.0.jump(state)
+    }
+    fn stage(&self) -> Stage {
+        self.0.0.stage()
     }
     fn address(&self) -> usize {
         self.0.0.address()
@@ -300,7 +455,7 @@ impl<T> Drop for Gen<T> {
         *self.channel.sent.borrow_mut() = Err(raise(k::GENERATOR_EXIT, ""));
         let mut cx = Context::from_waker(Waker::noop());
         match body.as_mut().poll(&mut cx) {
-            Poll::Pending => ignored(&raise(k::RUNTIME_ERROR, "generator ignored GeneratorExit"), "a generator"),
+            Poll::Pending => ignored(&raise(k::RUNTIME_ERROR, &format!("{} ignored GeneratorExit", gen_name(self.kind))), "a generator"),
             Poll::Ready(Err(e)) => if !e.is(k::GENERATOR_EXIT) && !e.is(k::STOP_ITERATION) {
                 ignored(&e, "a generator");
             },
@@ -323,6 +478,43 @@ pub fn ended<T>(r: R<T>, kind: &str) -> R<T> {
         }
         r => r,
     }
+}
+
+fn gen_name(kind: u32) -> &'static str {
+    match kind {
+        k::COROUTINE => "coroutine",
+        k::ASYNC_GENERATOR => "async generator",
+        _ => "generator",
+    }
+}
+
+fn used_up() -> Exc {
+    raise(k::RUNTIME_ERROR, "cannot reuse already awaited coroutine")
+}
+
+// gi_running and the like of generators, coroutines and async generators
+pub fn gen_part(it: &Iter<V>, name: &str) -> Option<V> {
+    let (start, part) = name.split_once('_')?;
+    if start != match it.0.kind() {
+        k::GENERATOR => "gi",
+        k::COROUTINE => "cr",
+        k::ASYNC_GENERATOR => "ag",
+        _ => return None,
+    } {
+        return None;
+    }
+    let stage = it.0.stage();
+    Some(match part {
+        "running" => V::Bool(stage == Stage::Runs),
+        "suspended" => V::Bool(stage == Stage::Waits),
+        "yieldfrom" if start == "gi" => V::None,
+        "await" if start != "gi" => V::None,
+        "origin" if start == "cr" => V::None,
+        "frame" if stage == Stage::Ended => V::None,
+        "frame" => getattr(&traceback(), intern("tb_frame")).ok()?,
+        "code" => getattr(&getattr(&traceback(), intern("tb_frame")).ok()?, intern("f_code")).ok()?,
+        _ => return None,
+    })
 }
 
 pub fn tidy_generator<T: Value>(co: &Co<T>, body: Body) -> Iter<T> {
@@ -360,7 +552,7 @@ impl<T: Value> Source<T> for Gen<T> {
         }
         let mut slot = match self.body.try_borrow_mut() {
             Ok(slot) => slot,
-            Err(_) => return Err(value_error("generator already executing")),
+            Err(_) => return Err(value_error(&format!("{} already executing", gen_name(self.kind)))),
         };
         let done = match &mut *slot {
             Some(body) => {
@@ -381,6 +573,7 @@ impl<T: Value> Source<T> for Gen<T> {
                     Poll::Ready(done) => done,
                 }
             }
+            None if self.kind == k::COROUTINE => return Err(used_up()),
             None => return Ok(None),
         };
         *slot = None;
@@ -389,11 +582,7 @@ impl<T: Value> Source<T> for Gen<T> {
                 *self.result.borrow_mut() = v;
                 Ok(None)
             }
-            e => match ended(e, match self.kind {
-                k::COROUTINE => "coroutine",
-                k::ASYNC_GENERATOR => "async generator",
-                _ => "generator",
-            }) {
+            e => match ended(e, gen_name(self.kind)) {
                 Err(e) => Err(e),
                 Ok(_) => Ok(None),
             },
@@ -401,7 +590,7 @@ impl<T: Value> Source<T> for Gen<T> {
     }
     fn send(&self, v: V) -> R<Option<T>> {
         if !self.started.get() && !matches!(v, V::None) {
-            return Err(type_error("can't send non-None value to a just-started generator"));
+            return Err(type_error(&format!("can't send non-None value to a just-started {}", gen_name(self.kind))));
         }
         *self.channel.sent.borrow_mut() = Ok(v);
         self.next()
@@ -410,20 +599,30 @@ impl<T: Value> Source<T> for Gen<T> {
         if !self.started.get() {
             *self.body.borrow_mut() = None;
         }
-        if self.body.borrow().is_none() {
-            return Err(e);
+        match self.body.try_borrow() {
+            Ok(body) => if body.is_none() {
+                return Err(if self.kind == k::COROUTINE && self.started.get() { used_up() } else { e });
+            },
+            Err(_) => return Err(value_error(&format!("{} already executing", gen_name(self.kind)))),
         }
         *self.channel.sent.borrow_mut() = Err(e);
         self.next()
     }
     fn close(&self) -> R<()> {
-        if !self.started.get() || self.body.borrow().is_none() {
-            *self.body.borrow_mut() = None;
-            return Ok(());
+        match self.body.try_borrow() {
+            Ok(body) => if body.is_some() && self.started.get() {
+                drop(body);
+            } else {
+                drop(body);
+                let old = self.body.replace(None);
+                drop(old);
+                return Ok(());
+            },
+            Err(_) => return Err(value_error(&format!("{} already executing", gen_name(self.kind)))),
         }
         match self.throw(raise(k::GENERATOR_EXIT, "")) {
             Ok(None) => Ok(()),
-            Ok(Some(_)) => Err(raise(k::RUNTIME_ERROR, "generator ignored GeneratorExit")),
+            Ok(Some(_)) => Err(raise(k::RUNTIME_ERROR, &format!("{} ignored GeneratorExit", gen_name(self.kind)))),
             Err(e) => if e.is(k::GENERATOR_EXIT) || e.is(k::STOP_ITERATION) { Ok(()) } else { Err(e) },
         }
     }
@@ -432,6 +631,12 @@ impl<T: Value> Source<T> for Gen<T> {
     }
     fn kind(&self) -> u32 {
         self.kind
+    }
+    fn stage(&self) -> Stage {
+        match self.body.try_borrow() {
+            Err(_) => Stage::Runs,
+            Ok(body) => if body.is_none() { Stage::Ended } else if self.started.get() { Stage::Waits } else { Stage::New },
+        }
     }
     fn address(&self) -> usize {
         address(self)
@@ -469,6 +674,9 @@ impl Source<V> for AsyncGen {
     }
     fn inner(&self) -> Option<Iter<V>> {
         Some(self.0.clone())
+    }
+    fn stage(&self) -> Stage {
+        self.0.0.stage()
     }
     fn run_async(&self, name: u32, args: &[V]) -> R<Option<V>> {
         let first = match name {
@@ -586,7 +794,13 @@ pub fn async_iter(v: &V) -> R<V> {
         }
     }
     match call_special(v, n::__aiter__, &[])? {
-        Some(it) => Ok(it),
+        Some(it) => {
+            let known = matches!(&it, V::Iter(it) if it.0.inner().is_some()) || class_of(&it).special(n::__anext__).is_some();
+            if !known {
+                return Err(type_error(&format!("'async for' received an object from __aiter__ that does not implement __anext__: {}", type_name(&it))));
+            }
+            Ok(it)
+        }
         None => Err(type_error(&format!(
             "'async for' requires an object with __aiter__ method, got {}", type_name(v)
         ))),
@@ -620,6 +834,9 @@ pub async fn next_async(co: &Co<V>, v: &V) -> R<Option<V>> {
         Some(step) => step,
         None => return Err(no_attribute(&type_name(v), "__anext__")),
     };
+    if !is_awaitable(&step) {
+        return Err(type_error(&format!("'async for' received an invalid object from __anext__: {}", type_name(&step))));
+    }
     match wait_for(co, step).await {
         Ok(v) => Ok(Some(v)),
         Err(e) => if e.is(k::STOP_ASYNC_ITERATION) { Ok(None) } else { Err(e) },
@@ -720,6 +937,7 @@ impl Value for Range {
     }
 }
 
+#[derive(Clone)]
 pub struct Count {
     next: i64,
     step: i64,
@@ -738,6 +956,17 @@ impl Steps for Count {
         self.next = i.wrapping_add(self.step);
         Ok(Some(i))
     }
+    fn left(&self) -> R<Option<i64>> {
+        Ok(Some(self.left as i64))
+    }
+    fn again(&self) -> R<Option<V>> {
+        Ok(Some(V::Iter(Iter::new(Each::Range(self.clone())))))
+    }
+    fn remake(&self) -> R<Option<V>> {
+        let stop = self.next as i128 + self.left as i128 * self.step as i128;
+        let range = Range { start: self.next, stop: stop.clamp(i64::MIN as i128, i64::MAX as i128) as i64, step: self.step };
+        Ok(Some(tuple(vec![builtin("iter")?, tuple(vec![V::Range(Rc::new(range))])])))
+    }
 }
 
 pub struct Enumerate<I> {
@@ -752,6 +981,9 @@ pub fn enumerate<I: Steps>(items: I, from: i64) -> Enumerate<I> {
 
 impl<I: Steps> Steps for Enumerate<I> {
     type Item = (i64, I::Item);
+    fn class_id() -> u32 {
+        k::ENUMERATE
+    }
     #[inline]
     fn step(&mut self) -> R<Option<(i64, I::Item)>> {
         match self.items.step()? {
@@ -762,6 +994,9 @@ impl<I: Steps> Steps for Enumerate<I> {
             }
             None => Ok(None),
         }
+    }
+    fn remake(&self) -> R<Option<V>> {
+        remade(k::ENUMERATE, Vec::new(), vec![self.items.again()?], vec![V::Int(self.at)])
     }
 }
 
@@ -777,6 +1012,9 @@ pub fn zip<A: Steps, B: Steps>(left: A, right: B) -> Zip<A, B> {
 
 impl<A: Steps, B: Steps> Steps for Zip<A, B> {
     type Item = (A::Item, B::Item);
+    fn class_id() -> u32 {
+        k::ZIP
+    }
     #[inline]
     fn step(&mut self) -> R<Option<(A::Item, B::Item)>> {
         let a = match self.left.step()? {
@@ -787,6 +1025,9 @@ impl<A: Steps, B: Steps> Steps for Zip<A, B> {
             Some(b) => Ok(Some((a, b))),
             None => Ok(None),
         }
+    }
+    fn remake(&self) -> R<Option<V>> {
+        remade(k::ZIP, Vec::new(), vec![self.left.again()?, self.right.again()?], Vec::new())
     }
 }
 
@@ -800,6 +1041,9 @@ pub fn zip3<A: Steps, B: Steps, C: Steps>(a: A, b: B, c: C) -> Zip3<A, B, C> {
 
 impl<A: Steps, B: Steps, C: Steps> Steps for Zip3<A, B, C> {
     type Item = (A::Item, B::Item, C::Item);
+    fn class_id() -> u32 {
+        k::ZIP
+    }
     #[inline]
     fn step(&mut self) -> R<Option<(A::Item, B::Item, C::Item)>> {
         match self.items.step()? {
@@ -807,9 +1051,14 @@ impl<A: Steps, B: Steps, C: Steps> Steps for Zip3<A, B, C> {
             None => Ok(None),
         }
     }
+    fn remake(&self) -> R<Option<V>> {
+        let first = &self.items.left;
+        remade(k::ZIP, Vec::new(), vec![first.left.again()?, first.right.again()?, self.items.right.again()?], Vec::new())
+    }
 }
 
 // The items of a tuple
+#[derive(Clone)]
 pub struct Tuples {
     items: Rc<[V]>,
     at: usize,
@@ -826,8 +1075,12 @@ impl Steps for Tuples {
             None => Ok(None),
         }
     }
+    fn rest(&self) -> R<Option<Vec<V>>> {
+        rest_of(self.clone())
+    }
 }
 
+#[derive(Clone)]
 pub struct Bytes {
     items: Rc<Vec<u8>>,
     at: usize,
@@ -843,6 +1096,9 @@ impl Steps for Bytes {
             }
             None => Ok(None),
         }
+    }
+    fn rest(&self) -> R<Option<Vec<V>>> {
+        rest_of(self.clone())
     }
 }
 
@@ -879,6 +1135,72 @@ impl Steps for Each {
             other => other.step_rare(),
         }
     }
+    fn rest(&self) -> R<Option<Vec<V>>> {
+        match self {
+            Each::List(it) => it.rest(),
+            Each::Tuple(it) => it.rest(),
+            Each::Str(it) => it.rest(),
+            Each::Keys(it) => it.rest(),
+            Each::Values(it) => it.rest(),
+            Each::Pairs(it) => it.rest(),
+            Each::Set(it) => it.rest(),
+            Each::Bytes(it) => it.rest(),
+            _ => Ok(None),
+        }
+    }
+    fn left(&self) -> R<Option<i64>> {
+        match self {
+            Each::Range(it) => it.left(),
+            Each::Iter(it) => it.0.left(),
+            Each::Sequence(v, at) => Ok(Some(if *at < 0 || !has_special(v, n::__len__) { 0 } else { std::cmp::max(length(v)? - *at, 0) })),
+            other => Ok(other.rest()?.map(|items| items.len() as i64)),
+        }
+    }
+    fn again(&self) -> R<Option<V>> {
+        match self {
+            Each::Range(it) => it.again(),
+            Each::Iter(it) => Ok(Some(V::Iter(it.clone()))),
+            Each::Object(v) => Ok(Some(v.clone())),
+            Each::Sequence(v, at) => Ok(Some(V::Iter(Iter::new(Each::Sequence(v.clone(), *at))))),
+            other => Ok(other.rest()?.map(iter_of)),
+        }
+    }
+    fn jump(&mut self, state: i64) -> R<()> {
+        match self {
+            Each::Iter(it) => it.0.jump(state),
+            Each::List(it) => it.jump(state),
+            Each::Sequence(_, at) => {
+                if *at >= 0 {
+                    *at = std::cmp::max(state, 0);
+                }
+                Ok(())
+            }
+            other => {
+                let mut i = state;
+                while i > 0 && other.step()?.is_some() {
+                    i -= 1;
+                }
+                Ok(())
+            }
+        }
+    }
+    fn remake(&self) -> R<Option<V>> {
+        match self {
+            Each::Range(it) => it.remake(),
+            Each::Iter(it) => it.0.remake(),
+            Each::List(it) => it.remake(),
+            Each::Sequence(v, at) => {
+                if *at < 0 {
+                    return Ok(Some(tuple(vec![builtin("iter")?, tuple(vec![tuple(Vec::new())])])));
+                }
+                Ok(Some(tuple(vec![builtin("iter")?, tuple(vec![v.clone()]), V::Int(*at)])))
+            }
+            other => match other.rest()? {
+                Some(items) => Ok(Some(tuple(vec![builtin("iter")?, tuple(vec![V::List(List::of(items))])]))),
+                None => Ok(None),
+            },
+        }
+    }
 }
 
 impl Each {
@@ -902,10 +1224,18 @@ impl Each {
             Each::Object(v) => step_object(v),
             Each::Sequence(v, at) => {
                 let i = *at;
+                if i < 0 {
+                    return Ok(None);
+                }
                 *at += 1;
                 match getitem(v, &V::Int(i)) {
                     Ok(x) => Ok(Some(x)),
-                    Err(e) => if e.is(k::INDEX_ERROR) || e.is(k::STOP_ITERATION) { Ok(None) } else { Err(e) },
+                    Err(e) => if e.is(k::INDEX_ERROR) || e.is(k::STOP_ITERATION) {
+                        *at = -1;
+                        Ok(None)
+                    } else {
+                        Err(e)
+                    },
                 }
             }
             _ => Ok(None),
@@ -919,7 +1249,11 @@ fn step_object(v: &V) -> R<Option<V>> {
     }
     match call_special(v, n::__next__, &[]) {
         Ok(Some(x)) => Ok(Some(x)),
-        Ok(None) => Err(type_error(&format!("'{}' object is not an iterator", type_name(v)))),
+        Ok(None) => if let V::Iter(it) = plain(v) {
+            it.0.next()
+        } else {
+            Err(type_error(&format!("'{}' object is not an iterator", type_name(v))))
+        },
         Err(e) => if e.is(k::STOP_ITERATION) { Ok(None) } else { Err(e) },
     }
 }
@@ -946,15 +1280,19 @@ pub fn each(v: &V) -> R<Each> {
             _ => Each::Pairs(view.1.items()),
         },
         V::Bytes(b) => Each::Bytes(Bytes { items: b.clone(), at: 0 }),
-        V::ByteArray(b) => Each::Bytes(Bytes { items: Rc::new(b.borrow().clone()), at: 0 }),
+        V::ByteArray(b) => Each::Iter(Iter::new(LiveBytes { items: Some(b.clone()), at: 0 })),
         V::File(_) => Each::Object(v.clone()),
         V::Inst(_) | V::Obj(_) | V::Class(_) => {
             if let Some(it) = call_special(v, n::__iter__, &[])? {
                 return match &it {
-                    V::Inst(_) | V::Obj(_) => Ok(Each::Object(it)),
-                    V::Iter(_) => each(&it),
+                    V::Inst(_) | V::Obj(_) if has_special(&it, n::__next__) => Ok(Each::Object(it)),
+                    V::Inst(_) if matches!(plain(&it), V::Iter(_)) => Ok(Each::Object(it)),
+                    V::Iter(_) | V::File(_) => each(&it),
                     _ => Err(type_error(&format!("iter() returned non-iterator of type '{}'", type_name(&it)))),
                 };
+            }
+            if let (V::Inst(_), Some(V::None)) = (v, class_of(v).lookup(n::__iter__)) {
+                return Err(not_iterable(v));
             }
             if let Some(base) = payload(v) {
                 if !matches!(base, V::None) {
@@ -1022,7 +1360,10 @@ pub fn next_or_stop(v: &V) -> R<V> {
     if let V::Inst(_) | V::Obj(_) = v {
         return match call_special(v, n::__next__, &[])? {
             Some(x) => Ok(x),
-            None => Err(type_error(&format!("'{}' object is not an iterator", type_name(v)))),
+            None => match plain(v) {
+                V::Iter(it) => it.take(),
+                _ => Err(type_error(&format!("'{}' object is not an iterator", type_name(v)))),
+            },
         };
     }
     if let V::Iter(it) = v {
@@ -1154,6 +1495,9 @@ pub struct Mapped {
 
 impl Steps for Mapped {
     type Item = V;
+    fn class_id() -> u32 {
+        k::MAP
+    }
     fn step(&mut self) -> R<Option<V>> {
         if self.items.len() == 1 {
             return match self.items[0].step()? {
@@ -1170,6 +1514,10 @@ impl Steps for Mapped {
         }
         Ok(Some(call(&self.f, &args, &[])?))
     }
+    fn remake(&self) -> R<Option<V>> {
+        let items: R<Vec<Option<V>>> = self.items.iter().map(|it| it.again()).collect();
+        remade(k::MAP, vec![self.f.clone()], items?, Vec::new())
+    }
 }
 
 pub fn map(f: &V, items: Vec<Each>) -> Iter<V> {
@@ -1183,6 +1531,9 @@ pub struct Filtered {
 
 impl Steps for Filtered {
     type Item = V;
+    fn class_id() -> u32 {
+        k::FILTER
+    }
     fn step(&mut self) -> R<Option<V>> {
         while let Some(x) = self.items.step()? {
             let keep = match &self.f {
@@ -1194,6 +1545,9 @@ impl Steps for Filtered {
             }
         }
         Ok(None)
+    }
+    fn remake(&self) -> R<Option<V>> {
+        remade(k::FILTER, vec![self.f.clone()], vec![self.items.again()?], Vec::new())
     }
 }
 
@@ -1208,6 +1562,9 @@ pub struct ZipAll {
 
 impl Steps for ZipAll {
     type Item = V;
+    fn class_id() -> u32 {
+        k::ZIP
+    }
     fn step(&mut self) -> R<Option<V>> {
         if self.items.is_empty() {
             return Ok(None);
@@ -1234,6 +1591,10 @@ impl Steps for ZipAll {
         }
         Ok(Some(tuple(out)))
     }
+    fn remake(&self) -> R<Option<V>> {
+        let items: R<Vec<Option<V>>> = self.items.iter().map(|it| it.again()).collect();
+        remade(k::ZIP, Vec::new(), items?, Vec::new())
+    }
 }
 
 pub fn zip_all(items: Vec<Each>, strict: bool) -> Iter<V> {
@@ -1244,11 +1605,42 @@ pub struct Numbered(Enumerate<Each>);
 
 impl Steps for Numbered {
     type Item = V;
+    fn class_id() -> u32 {
+        k::ENUMERATE
+    }
     fn step(&mut self) -> R<Option<V>> {
         match self.0.step()? {
             Some((i, x)) => Ok(Some(tuple(vec![V::Int(i), x]))),
             None => Ok(None),
         }
+    }
+    fn remake(&self) -> R<Option<V>> {
+        self.0.remake()
+    }
+}
+
+// enumerate() from a number that may need more than 64 bits
+pub struct Counted {
+    pub items: Each,
+    pub at: V,
+}
+
+impl Steps for Counted {
+    type Item = V;
+    fn class_id() -> u32 {
+        k::ENUMERATE
+    }
+    fn step(&mut self) -> R<Option<V>> {
+        let x = match self.items.step()? {
+            Some(x) => x,
+            None => return Ok(None),
+        };
+        let next = add_v(&self.at, &V::Int(1))?;
+        let i = std::mem::replace(&mut self.at, next);
+        Ok(Some(tuple(vec![i, x])))
+    }
+    fn remake(&self) -> R<Option<V>> {
+        remade(k::ENUMERATE, Vec::new(), vec![self.items.again()?], vec![self.at.clone()])
     }
 }
 

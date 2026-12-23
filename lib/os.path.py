@@ -1,2 +1,2 @@
 from posixpath import *
-from posixpath import _text
+from posixpath import genericpath

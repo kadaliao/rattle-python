@@ -1,6 +1,5 @@
 // The encoding punycode (RFC 3492), which domain names use
 
-use crate::*;
 
 fn adapt(delta: u64, count: u64, first: bool) -> u64 {
     let mut d = if first { delta / 700 } else { delta / 2 };

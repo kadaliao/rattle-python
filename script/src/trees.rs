@@ -291,6 +291,7 @@ fn lambda(v: &V, line: usize) -> R<Ex> {
     let body = vec![Stmt { line, k: St::Return(Some(expr_field(v, "body")?)) }];
     Ok(Ex::Lambda(Rc::new(Def {
         name: sym("<lambda>"), line, id: next(), params: params(&field(v, "args")?)?, returns: None, decorators: Vec::new(), body, is_async: false,
+        types: Vec::new(),
     })))
 }
 
@@ -382,7 +383,7 @@ fn pattern(v: &V) -> R<Pattern> {
 fn cases(v: &V) -> R<Vec<Case>> {
     let mut out = Vec::new();
     for x in items(v, "cases")? {
-        out.push(Case { pattern: pattern(&field(&x, "pattern")?)?, guard: optional_expr(&x, "guard")?, body: stmts(&x, "body")? });
+        out.push(Case { line: 1, pattern: pattern(&field(&x, "pattern")?)?, guard: optional_expr(&x, "guard")?, body: stmts(&x, "body")? });
     }
     Ok(out)
 }
@@ -414,7 +415,7 @@ pub fn stmts(v: &V, name: &str) -> R<Vec<Stmt>> {
 fn function(v: &V, line: usize, is_async: bool) -> R<St> {
     Ok(St::Def(Rc::new(Def {
         name: name(v, "name")?, line, id: next(), params: params(&field(v, "args")?)?, returns: optional_expr(v, "returns")?,
-        decorators: exprs(v, "decorator_list")?, body: stmts(v, "body")?, is_async,
+        decorators: exprs(v, "decorator_list")?, body: stmts(v, "body")?, is_async, types: Vec::new(),
     })))
 }
 

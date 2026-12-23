@@ -12,18 +12,22 @@
 
 mod ast;
 mod calls;
+mod check;
 mod classes;
 mod expr;
 mod compiler;
 mod lexer;
+mod marks;
 mod modules;
 mod names;
 mod parser;
+mod private;
 mod scope;
 mod split;
 mod stmt;
 mod typed;
 mod types;
+mod written;
 
 use std::env;
 use std::fs;
@@ -140,6 +144,8 @@ fn run(args: Vec<String>) -> i32 {
     let mut unions = Vec::new();
     let (mut typed_names, mut typed_rounds) = (Vec::new(), 0);
     let mut guesses = Vec::new();
+    let mut whole_keys = Vec::new();
+    let mut live_classes = Vec::new();
     let mut reasons: Vec<String> = Vec::new();
     loop {
         let mut g = compiler::Gen::new(search.clone(), library.clone(), modules.clone());
@@ -151,6 +157,8 @@ fn run(args: Vec<String>) -> i32 {
         g.typed_names = typed_names.clone();
         g.typed_rounds = typed_rounds;
         g.guesses = guesses.clone();
+        g.whole_keys = whole_keys.clone();
+        g.live_classes = live_classes.clone();
         let done = match g.add_module("__main__", &src, &file, false, false) {
             Ok(m) => match g.load_late(&include) {
                 Ok(()) => {
@@ -183,6 +191,8 @@ fn run(args: Vec<String>) -> i32 {
                     typed_names = g.typed_names.clone();
                     typed_rounds = g.typed_rounds;
                     guesses = g.guesses.clone();
+                    whole_keys = g.whole_keys.clone();
+                    live_classes = g.live_classes.clone();
                     reasons.extend(g.reasons.iter().filter(|r| r.ends_with("are made when the program runs")).cloned());
                     continue;
                 }

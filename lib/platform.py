@@ -60,3 +60,9 @@ def win32_ver(release="", version="", csd="", ptype=""):
 
 def libc_ver(executable=None, lib="", version="", chunksize=16384):
     return ("glibc", "2.35")
+
+def win32_edition():
+    return None
+
+def win32_is_iot():
+    return False

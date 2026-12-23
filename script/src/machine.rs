@@ -599,6 +599,7 @@ impl Frame {
             I::CallNames(_, _) | I::NewArgs | I::AddArg | I::AddArgs | I::AddKeyword(_) | I::AddKeywords | I::CallArgs | I::CallHere(_, _)
                 | I::Super => self.calling(i, code)?,
             I::Func(n, defaults, hints) => {
+                let types = self.pop();
                 let hints = if hints { Some(self.pop()) } else { None };
                 let defaults = self.pops(defaults);
                 let (inner, given) = self.closure(n, code);
@@ -606,6 +607,11 @@ impl Frame {
                     (n::__qualname__, V::Str(inner.qualname.clone())), (n::__module__, self.env.module_name()?), (n::__doc__, inner.doc.clone()),
                     (n::__globals__, self.env.globals.clone()),
                 ];
+                if let V::Tuple(all) = &types {
+                    if !all.is_empty() {
+                        attrs.push((n::__type_params__, types));
+                    }
+                }
                 if let Some(hints) = hints {
                     attrs.push((n::__annotations__, hints));
                 }
@@ -621,6 +627,10 @@ impl Frame {
                 let ns = class_namespace(inner.sig.name, module.as_str(), inner.qualname.as_str(), &bases, &kw)?;
                 let mut frame = Frame::new(inner.clone(), self.env.clone(), &given, Some(ns.clone()), &[]);
                 frame.finish()?;
+                if inner.own > 0 {
+                    let cell = frame.cells[0].clone();
+                    setitem(&ns, &V::Str(Str::new("__classcell__")), &class_cell(Rc::new(move |made: V| *cell.borrow_mut() = Some(made))))?;
+                }
                 let class = make_class(inner.sig.name, &bases, &ns, &kw)?;
                 if inner.own > 0 {
                     *frame.cells[0].borrow_mut() = Some(class.clone());
@@ -680,19 +690,7 @@ impl Frame {
             }
             I::Enter(slot, is_async) => {
                 let manager = self.manager(slot);
-                let (enter, exit) = if is_async { (n::__aenter__, n::__aexit__) } else { (n::__enter__, n::__exit__) };
-                let class = V::Class(class_of(&manager));
-                let missing = getattr_or(&class, exit, None)?.is_none();
-                let out = match &manager {
-                    V::File(_) | V::Iter(_) => Some(call_method(enter, &[manager.clone()], &[])?),
-                    _ if missing => None,
-                    _ => call_special(&manager, enter, &[])?,
-                };
-                match out {
-                    Some(v) => self.stack.push(v),
-                    None => return Err(type_error(&format!(
-                        "'{}' object does not support the {}context manager protocol", type_name(&manager), if is_async { "asynchronous " } else { "" }))),
-                }
+                self.stack.push(enter_with(&manager, is_async)?);
             }
             I::Exit(slot, is_async, is_caught) => {
                 let manager = self.manager(slot);
@@ -704,12 +702,12 @@ impl Frame {
                     _ => call_special(&manager, exit, &[a, b, c])?,
                 };
                 match out {
-                    Some(v) => self.stack.push(v),
+                    Some(v) => self.stack.push(if is_async { awaitable(v, "__aexit__")? } else { v }),
                     None => return Err(no_attribute(&type_name(&manager), "__exit__")),
                 }
             }
             I::Import(_) | I::ImportTop(_) | I::ImportFrom(_, _) | I::ImportName(_) | I::ImportAll => self.import(i, code)?,
-            I::MatchItems(_, _, _, _) | I::MatchMap(_, _, _) | I::MatchRest(_) | I::MatchClass(_, _, _) | I::MatchAttr(_, _) => self.matching(i, code)?,
+            I::MatchItems(_, _, _, _) | I::MatchMap(_, _) | I::MatchRest(_) | I::MatchClass(_, _, _) | I::MatchAttr(_, _) => self.matching(i, code)?,
             I::Annotations => {
                 let name = V::Str(Str::new("__annotations__"));
                 let names = self.names();
@@ -1042,7 +1040,7 @@ impl Frame {
                 }
                 (first, None)
             }
-            I::MatchMap(first, _, fail) => {
+            I::MatchMap(first, fail) => {
                 let keys = collect(&self.pop())?;
                 let v = self.pop();
                 let mut out = Some(fail);

@@ -1,19 +1,21 @@
-from _rt import io_class
+from _rt import io_class, file_class
 from abc import ABCMeta
 
 TextIOWrapper = io_class("TextIOWrapper")
 StringIO = io_class("StringIO")
 BytesIO = io_class("BytesIO")
-BufferedReader = io_class("BufferedReader")
-BufferedWriter = BufferedReader
 UnsupportedOperation = io_class("UnsupportedOperation")
 DEFAULT_BUFFER_SIZE = 131072
 SEEK_SET = 0
 SEEK_CUR = 1
 SEEK_END = 2
 open = io_class("open")
-FileIO = BufferedReader
-BufferedRandom = BufferedReader
+
+__all__ = ["BlockingIOError", "open", "open_code", "IOBase", "RawIOBase", "FileIO", "BytesIO", "StringIO", "BufferedIOBase",
+           "BufferedReader", "BufferedWriter", "BufferedRWPair", "BufferedRandom", "TextIOBase", "TextIOWrapper",
+           "UnsupportedOperation", "SEEK_SET", "SEEK_CUR", "SEEK_END", "DEFAULT_BUFFER_SIZE", "IncrementalNewlineDecoder"]
+
+BlockingIOError = BlockingIOError
 
 def open_code(path):
     return open(path, "rb")
@@ -70,6 +72,15 @@ class IOBase(metaclass=ABCMeta):
 
     def __exit__(self, *args):
         self.close()
+
+    def __del__(self):
+        try:
+            closed = self.closed
+        except AttributeError:
+            # The object never came to be.
+            return
+        if not closed:
+            self.close()
 
     def fileno(self):
         self._unsupported("fileno")
@@ -182,6 +193,72 @@ class TextIOBase(IOBase):
         self._unsupported("detach")
 
 BufferedIOBase.register(BytesIO)
-BufferedIOBase.register(BufferedReader)
 TextIOBase.register(StringIO)
 TextIOBase.register(TextIOWrapper)
+
+# Files that are open are objects of the runtime. Those around any other object are of the classes that _pyio has.
+import _pyio
+from _pyio import IncrementalNewlineDecoder, BufferedRWPair
+
+_Reader = io_class("BufferedReader")
+_Writer = io_class("BufferedWriter")
+_Random = io_class("BufferedRandom")
+_Raw = io_class("FileIO")
+_Text = TextIOWrapper
+
+class _PyReader(_pyio.BufferedReader, _Reader):
+    __module__ = "_io"
+
+class _PyWriter(_pyio.BufferedWriter, _Writer):
+    __module__ = "_io"
+
+class _PyText(_pyio.TextIOWrapper, _Text):
+    __module__ = "_io"
+
+    @property
+    def buffer(self):
+        if self._buffer is None:
+            raise ValueError("underlying buffer has been detached")
+        return self._buffer
+
+    def __del__(self):
+        if self._buffer is not None:
+            super().__del__()
+
+class _PyRandom(_pyio.BufferedRandom, _Random):
+    __module__ = "_io"
+
+class _PyRaw(_pyio.FileIO, _Raw):
+    __module__ = "_io"
+
+    def __new__(cls, *args, **kwargs):
+        if cls is _PyRaw:
+            return _raw_file(*args, **kwargs)
+        return _Raw.__new__(cls)
+
+def _raw_file(file, mode="r", closefd=True, opener=None):
+    if isinstance(file, float):
+        raise TypeError("integer argument expected, got float")
+    if not isinstance(mode, str):
+        raise TypeError(f"FileIO() argument 2 must be str, not {type(mode).__name__}")
+    if mode.strip("rwaxb+"):
+        raise ValueError(f"invalid mode: {mode}")
+    if sum(map(mode.count, "rwax")) != 1 or mode.count("+") > 1:
+        raise ValueError("Must have exactly one of create/read/write/append mode and at most one plus")
+    if "b" not in mode:
+        mode += "b"
+    return open(file, mode, 0, None, None, None, closefd, opener)
+
+def _named(cls, own):
+    cls.__name__ = cls.__qualname__ = own.__name__
+    return file_class(own, cls)
+
+BufferedReader = _named(_PyReader, _Reader)
+BufferedWriter = _named(_PyWriter, _Writer)
+BufferedRandom = _named(_PyRandom, _Random)
+FileIO = _named(_PyRaw, _Raw)
+TextIOWrapper = _named(_PyText, _Text)
+BufferedIOBase.register(_Reader)
+BufferedIOBase.register(_Writer)
+BufferedIOBase.register(_Random)
+RawIOBase.register(_Raw)

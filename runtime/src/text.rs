@@ -384,16 +384,34 @@ impl Str {
     }
 
     pub fn casefold(&self) -> Str {
-        Str::from(self.as_str().to_lowercase().replace('ß', "ss").replace('ς', "σ"))
+        if self.is_ascii() {
+            return self.lower();
+        }
+        let mut out = String::new();
+        for c in self.as_str().chars() {
+            match c {
+                // Without a capital that it stands for, or folded to the capital
+                'ı' | '\u{13a0}'..='\u{13f5}' => out.push(c),
+                '\u{13f8}'..='\u{13fd}' | '\u{ab70}'..='\u{abbf}' => out.extend(c.to_uppercase()),
+                _ => for low in c.to_lowercase() {
+                    for up in low.to_uppercase() {
+                        out.extend(up.to_lowercase());
+                    }
+                },
+            }
+        }
+        Str::from(out)
     }
 
     pub fn swapcase(&self) -> Str {
         let mut out = String::new();
-        for c in self.as_str().chars() {
+        for (i, c) in self.as_str().char_indices() {
             if c.is_uppercase() {
-                out.extend(c.to_lowercase());
-            } else {
+                lower_into(self.as_str(), i, c, &mut out);
+            } else if c.is_lowercase() {
                 out.extend(c.to_uppercase());
+            } else {
+                out.push(c);
             }
         }
         Str::from(out)
@@ -401,14 +419,12 @@ impl Str {
 
     pub fn capitalize(&self) -> Str {
         let mut out = String::new();
-        let mut first = true;
-        for c in self.as_str().chars() {
-            if first {
-                out.extend(c.to_uppercase());
+        for (i, c) in self.as_str().char_indices() {
+            if i == 0 {
+                title_into(c, &mut out);
             } else {
-                out.extend(c.to_lowercase());
+                lower_into(self.as_str(), i, c, &mut out);
             }
-            first = false;
         }
         Str::from(out)
     }
@@ -416,13 +432,13 @@ impl Str {
     pub fn title(&self) -> Str {
         let mut out = String::new();
         let mut inside = false;
-        for c in self.as_str().chars() {
+        for (i, c) in self.as_str().char_indices() {
             if inside {
-                out.extend(c.to_lowercase());
+                lower_into(self.as_str(), i, c, &mut out);
             } else {
-                out.extend(c.to_uppercase());
+                title_into(c, &mut out);
             }
-            inside = c.is_alphabetic();
+            inside = is_cased(c);
         }
         Str::from(out)
     }
@@ -784,7 +800,7 @@ impl Str {
         let mut any = false;
         let mut inside = false;
         for c in self.as_str().chars() {
-            if c.is_uppercase() {
+            if c.is_uppercase() || is_title(c) {
                 if inside {
                     return false;
                 }
@@ -805,7 +821,7 @@ impl Str {
     pub fn isidentifier(&self) -> bool {
         let mut first = true;
         for c in self.as_str().chars() {
-            if !(c == '_' || c.is_alphabetic() || (!first && c.is_alphanumeric())) {
+            if !(c == '_' || c.is_alphabetic() || (!first && crate::marks::in_name(c))) {
                 return false;
             }
             first = false;
@@ -1249,6 +1265,7 @@ pub fn slice_span(len: usize, from: Option<i64>, to: Option<i64>, step: i64) -> 
     Ok((a, if a > b { if step == i64::MIN { 1 } else { (a - b - 1) / -step + 1 } } else { 0 }))
 }
 
+#[derive(Clone)]
 pub struct Chars {
     text: Str,
     at: usize,
@@ -1274,6 +1291,9 @@ impl Steps for Chars {
         }
         Ok(None)
     }
+    fn rest(&self) -> R<Option<Vec<V>>> {
+        rest_of(self.clone())
+    }
 }
 
 pub fn fill_with(out: &mut String, c: char, n: i64) {
@@ -1282,4 +1302,65 @@ pub fn fill_with(out: &mut String, c: char, n: i64) {
         out.push(c);
         i += 1;
     }
+}
+
+// Letters that are capitals only in their first part
+fn is_title(c: char) -> bool {
+    matches!(c, 'ǅ' | 'ǈ' | 'ǋ' | 'ǲ' | '\u{1f88}'..='\u{1f8f}' | '\u{1f98}'..='\u{1f9f}' | '\u{1fa8}'..='\u{1faf}' | '\u{1fbc}' | '\u{1fcc}' | '\u{1ffc}')
+}
+
+fn is_cased(c: char) -> bool {
+    c.is_lowercase() || c.is_uppercase() || is_title(c)
+}
+
+// The character as the first of a title
+fn title_into(c: char, out: &mut String) {
+    if c.is_ascii() {
+        out.push(c.to_ascii_uppercase());
+        return;
+    }
+    let code = c as u32;
+    match c {
+        'Ǆ'..='ǆ' => out.push('ǅ'),
+        'Ǉ'..='ǉ' => out.push('ǈ'),
+        'Ǌ'..='ǌ' => out.push('ǋ'),
+        'Ǳ'..='ǳ' => out.push('ǲ'),
+        '\u{10d0}'..='\u{10ff}' => out.push(c),
+        '\u{1f80}'..='\u{1faf}' => out.push(char::from_u32(code | 8).unwrap_or(c)),
+        '\u{1fb3}' | '\u{1fbc}' => out.push('\u{1fbc}'),
+        '\u{1fc3}' | '\u{1fcc}' => out.push('\u{1fcc}'),
+        '\u{1ff3}' | '\u{1ffc}' => out.push('\u{1ffc}'),
+        _ => {
+            let mut first = true;
+            for up in c.to_uppercase() {
+                if first {
+                    out.push(up);
+                } else if up == '\u{399}' {
+                    out.push('\u{345}');
+                } else {
+                    out.extend(up.to_lowercase());
+                }
+                first = c == 'ŉ' && first;
+            }
+        }
+    }
+}
+
+// The character at `i` of the text in lower case: a sigma at the end of a word has a form of its own.
+fn lower_into(text: &str, i: usize, c: char, out: &mut String) {
+    if c != 'Σ' {
+        out.extend(c.to_lowercase());
+        return;
+    }
+    let skipped = |c: &char| !c.is_alphanumeric() && matches!(*c, '\'' | '.' | ':' | '^' | '`' | '\u{a8}' | '\u{ad}' | '\u{af}' | '\u{b4}' | '\u{b7}' | '\u{b8}'
+        | '\u{300}'..='\u{36f}' | '\u{2018}' | '\u{2019}' | '\u{200b}'..='\u{200f}');
+    let before = match text.get(..i) {
+        Some(part) => part.chars().rev().find(|c| !skipped(c)),
+        None => None,
+    };
+    let after = match text.get(i + 2..) {
+        Some(part) => part.chars().find(|c| !skipped(c)),
+        None => None,
+    };
+    out.push(if before.is_some_and(is_cased) && !after.is_some_and(is_cased) { 'ς' } else { 'σ' });
 }

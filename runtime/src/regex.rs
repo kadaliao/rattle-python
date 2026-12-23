@@ -875,6 +875,7 @@ fn subject(v: &V) -> R<Subject> {
             V::Inst(_) => Err(not_text(v)),
             inner => subject(&inner),
         },
+        V::Obj(o) if o.as_view().is_some() || o.as_array().is_some() => Ok(Subject::Bytes(Rc::new(bytes_of(v)?))),
         _ => Err(not_text(v)),
     }
 }
@@ -1240,6 +1241,7 @@ fn template(pattern: &Pattern, source: &V) -> R<Rc<Template>> {
     let p = &pattern.program;
     let source = match plain(source) {
         V::ByteArray(b) => V::Bytes(Rc::new(b.borrow().clone())),
+        V::Obj(o) if o.as_view().is_some() || o.as_array().is_some() => V::Bytes(Rc::new(bytes_of(source)?)),
         v => v,
     };
     match (&source, p.is_text) {

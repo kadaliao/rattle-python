@@ -47,14 +47,79 @@ fn state_of(v: &V) -> R<V> {
     if let Some(state) = call_special(v, n::__getstate__, &[])? {
         return Ok(state);
     }
-    let names = getattr(v, n::__dict__)?;
-    Ok(match names {
-        V::Dict(d) if d.len() > 0 => V::Dict(d.plain_copy()),
+    plain_state(v)
+}
+
+// object.__getstate__()
+pub fn plain_state(v: &V) -> R<V> {
+    let mut slots: Vec<(u32, V)> = Vec::new();
+    let names = slot_names(&class_of(v));
+    for name in names.iter() {
+        if let Some(x) = getattr_or(v, *name, None)? {
+            slots.push((*name, x));
+        }
+    }
+    let own = match getattr_or(v, n::__dict__, None)? {
+        Some(V::Dict(d)) if d.len() > 0 => {
+            let d = d.plain_copy();
+            for name in names.iter() {
+                let name = V::Str(name_text(*name));
+                if d.find(&name)?.is_some() {
+                    d.pop(&name)?;
+                }
+            }
+            if d.len() > 0 { V::Dict(d) } else { V::None }
+        }
         _ => V::None,
-    })
+    };
+    if slots.is_empty() {
+        return Ok(own);
+    }
+    let all = Dict::new();
+    for (name, x) in slots {
+        all.set(V::Str(name_text(name)), x)?;
+    }
+    Ok(tuple(vec![own, V::Dict(all)]))
+}
+
+// The names in `__slots__` of a class and those above it
+fn slot_names(class: &Class) -> Vec<u32> {
+    let mut out = Vec::new();
+    for c in class.mro().iter() {
+        let own = match c.own(n::__slots__) {
+            Some(V::Str(s)) => vec![V::Str(s)],
+            Some(V::Tuple(t)) => t.to_vec(),
+            Some(V::List(l)) => l.items(),
+            Some(V::Dict(d)) => d.pairs().into_iter().map(|(k, _)| k).collect(),
+            _ => continue,
+        };
+        for name in own.iter() {
+            if let V::Str(s) = name {
+                if s.is("__dict__") || s.is("__weakref__") {
+                    continue;
+                }
+                let text = s.as_str();
+                let class = c.name();
+                let class = class.as_str().trim_start_matches('_');
+                out.push(if text.starts_with("__") && !text.ends_with("__") && class != "" {
+                    intern(&format!("_{}{}", class, text))
+                } else {
+                    intern(text)
+                });
+            }
+        }
+    }
+    out
 }
 
 fn set_state(v: &V, state: &V) -> R<()> {
+    if let (V::Iter(it), V::Int(at)) = (v, state) {
+        return it.0.jump(*at);
+    }
+    if let V::File(f) = v {
+        f.method(n::__setstate__, &[state.clone()])?;
+        return Ok(());
+    }
     if matches!(state, V::None) || call_special(v, n::__setstate__, &[state.clone()])?.is_some() {
         return Ok(());
     }
@@ -67,6 +132,7 @@ fn set_state(v: &V, state: &V) -> R<()> {
             for (name, x) in d.pairs() {
                 let name = attr_name(&name)?;
                 match v {
+                    V::Inst(i) if i.class().is_slotted() => set_checked(v, name, &x)?,
                     V::Inst(i) => i.set(name, x),
                     _ => setattr(v, name, &x)?,
                 }
@@ -93,6 +159,11 @@ fn items_of(v: &V) -> (V, V) {
 
 // object.__reduce_ex__
 pub fn reduce_plain(v: &V) -> R<V> {
+    match v {
+        V::Ellipsis => return Ok(V::Str(Str::new("Ellipsis"))),
+        V::NotImplemented => return Ok(V::Str(Str::new("NotImplemented"))),
+        _ => {}
+    }
     let class = V::Class(class_of(v));
     let list = |items: Vec<V>| V::Iter(Iter::new(List::of(items).iter()));
     let whole = |i: i64| V::Int(i);
@@ -105,7 +176,11 @@ pub fn reduce_plain(v: &V) -> R<V> {
                 None => Vec::new(),
             };
             let pairs = d.pairs().iter().map(|(k, x)| tuple(vec![k.clone(), x.clone()])).collect();
-            return Ok(tuple(vec![class, tuple(args), V::None, V::None, list(pairs)]));
+            let state = match d.attrs() {
+                Some(attrs) if attrs.len() > 0 => V::Dict(attrs),
+                _ => V::None,
+            };
+            return Ok(tuple(vec![class, tuple(args), state, V::None, list(pairs)]));
         }
         V::Deque(d) => {
             let args = match d.most {
@@ -117,28 +192,116 @@ pub fn reduce_plain(v: &V) -> R<V> {
         V::Bytes(b) => return Ok(tuple(vec![class, tuple(vec![list(b.iter().map(|x| V::Int(*x as i64)).collect())])])),
         V::Complex(c) => return Ok(tuple(vec![class, tuple(vec![V::Float(c.0), V::Float(c.1)])])),
         V::Func(f) => return Ok(V::Str(f.qualname())),
+        V::Iter(it) => if let Some(out) = it.0.remake()? {
+            return Ok(out);
+        },
         V::Bound(b) => return Ok(tuple(vec![builtin("getattr")?, tuple(vec![b.1.clone(), getattr(&b.0, n::__name__)?])])),
         _ => {}
     }
     if let V::Inst(i) = v {
+        if let V::Dict(d) = i.base() {
+            if d.kind() != k::DICT {
+                let args = match d.factory() {
+                    Some(f) => vec![f],
+                    None => Vec::new(),
+                };
+                let pairs = d.pairs().iter().map(|(k, x)| tuple(vec![k.clone(), x.clone()])).collect();
+                let state = call_method(n::__getstate__, &[v.clone()], &[])?;
+                return Ok(tuple(vec![class, tuple(args), state, V::None, list(pairs)]));
+            }
+        }
         if i.class().is_builtin(k::BASE_EXCEPTION) {
             let args = i.get(n::args).unwrap_or(tuple(Vec::new()));
             let state = Dict::new();
             for (name, x) in i.items() {
-                if name != n::args && !matches!(name, n::__cause__ | n::__context__ | n::__traceback__ | n::__suppress_context__) {
+                let is_own = is_exception_part(name) || name == n::obj && i.class().is_builtin(k::ATTRIBUTE_ERROR);
+                if !is_own {
                     state.set(V::Str(name_text(name)), x)?;
                 }
             }
             return Ok(tuple(vec![V::Class(i.class()), args, V::Dict(state)]));
         }
     }
+    if let V::File(f) = v {
+        if let Some(state) = f.state()? {
+            let binary = f.is_binary();
+            let make = native("__newobj__", Rc::new(move |args: &[V], _kw: &[Kw]| match args.first() {
+                Some(V::Class(c)) if c.is_program() => new_object(c, &args[1..], &[]),
+                _ => memory(&V::None, binary),
+            }));
+            return Ok(tuple(vec![make, tuple(vec![class]), state]));
+        }
+    }
     if !matches!(v, V::Inst(_) | V::Obj(_)) {
         return Err(type_error(&format!("cannot pickle '{}' object", type_name(v))));
     }
     let class = class_of(v);
+    if let V::Inst(i) = v {
+        // These builtin classes have a __reduce__ of their own.
+        let items = match i.base() {
+            V::Set(s) => Some(s.items()),
+            V::Frozen(s) => Some(s.items()),
+            _ => None,
+        };
+        if let Some(items) = items {
+            return Ok(tuple(vec![V::Class(class), tuple(vec![V::List(List::of(items))]), state_of(v)?]));
+        }
+        if let V::Deque(d) = i.base() {
+            let args = match d.most {
+                Some(most) => vec![tuple(Vec::new()), V::Int(most as i64)],
+                None => Vec::new(),
+            };
+            return Ok(tuple(vec![V::Class(class), tuple(args), state_of(v)?, V::List(List::of(d.list()))]));
+        }
+        if let V::ByteArray(b) = i.base() {
+            let text: String = b.borrow().iter().map(|x| *x as char).collect();
+            return Ok(tuple(vec![V::Class(class), tuple(vec![V::Str(Str::from(text)), V::Str(Str::new("latin-1"))]), state_of(v)?]));
+        }
+    }
     let mut args = vec![V::Class(class)];
-    if let Some(more) = call_special(v, intern("__getnewargs__"), &[])? {
+    if let Some(more) = call_special(v, n::__getnewargs_ex__, &[])? {
+        let (given, kw) = match &more {
+            V::Tuple(parts) if parts.len() == 2 => (parts[0].clone(), parts[1].clone()),
+            V::Tuple(parts) => return Err(raise(k::VALUE_ERROR, &format!("__getnewargs_ex__ should return a tuple of length 2, not {}", parts.len()))),
+            other => return Err(type_error(&format!("__getnewargs_ex__ should return a tuple, not '{}'", type_name(other)))),
+        };
+        if !matches!(given, V::Tuple(_)) {
+            return Err(type_error(&format!("first item of the tuple returned by __getnewargs_ex__ must be a tuple, not '{}'", type_name(&given))));
+        }
+        let named = match plain(&kw) {
+            V::Dict(d) => d.len() > 0,
+            _ => return Err(type_error(&format!("second item of the tuple returned by __getnewargs_ex__ must be a dict, not '{}'", type_name(&kw)))),
+        };
+        if named {
+            let make = native("__newobj_ex__", Rc::new(|args: &[V], _kw: &[Kw]| {
+                let mut kw = Vec::new();
+                if let V::Dict(d) = plain(at(args, 2)?) {
+                    for (name, x) in d.pairs() {
+                        kw.push((text(&name)?, x));
+                    }
+                }
+                let mut all = vec![at(args, 0)?.clone()];
+                all.extend(collect(at(args, 1)?)?);
+                call(&getattr(&args[0], n::__new__)?, &all, &kw)
+            }));
+            args.push(given);
+            args.push(kw);
+            let (list, dict) = items_of(v);
+            return Ok(tuple(vec![make, tuple(args), state_of(v)?, list, dict]));
+        }
+        args.extend(collect(&given)?);
+    } else if let Some(more) = call_special(v, n::__getnewargs__, &[])? {
+        if !matches!(more, V::Tuple(_)) {
+            return Err(type_error(&format!("__getnewargs__ should return a tuple, not '{}'", type_name(&more))));
+        }
         args.extend(collect(&more)?);
+    } else if let V::Inst(i) = v {
+        // int.__getnewargs__() and the like
+        match i.base() {
+            V::Complex(c) => args.extend([V::Float(c.0), V::Float(c.1)]),
+            base @ (V::Int(_) | V::Big(_) | V::Float(_) | V::Str(_) | V::Bytes(_) | V::Tuple(_)) => args.push(base),
+            _ => {}
+        }
     }
     let me = v.clone();
     // Calls __new__ if the class has one, and otherwise makes an object like the one at hand.
@@ -147,6 +310,7 @@ pub fn reduce_plain(v: &V) -> R<V> {
             let f = getattr(&args[0], n::__new__)?;
             call(&f, args, &[])
         }
+        Some(V::Class(c)) if args.len() > 1 || c.is_program() && !c.same(&class_of(&me)) => new_object(c, &args[1..], &[]),
         _ => blank(&me),
     }));
     let (list, dict) = items_of(v);
@@ -220,16 +384,26 @@ fn rebuild(v: &V, how: &V, memo: Option<&Memo>) -> R<V> {
 pub fn copy_shallow(v: &V) -> R<V> {
     match v {
         V::List(l) => return Ok(V::List(l.copy())),
-        V::Dict(d) => return Ok(V::Dict(d.copy())),
+        V::Dict(d) => {
+            let out = d.copy();
+            if let (Some(own), Some(new)) = (d.attrs(), out.attrs()) {
+                new.update(&own)?;
+            }
+            return Ok(V::Dict(out));
+        }
         V::Set(s) => return Ok(V::Set(s.copy()?)),
         V::ByteArray(b) => return Ok(V::ByteArray(Rc::new(RefCell::new(b.borrow().clone())))),
         V::Deque(_) => return call_method(n::copy, &[v.clone()], &[]),
         V::Inst(_) | V::Obj(_) => {}
-        V::Module(_) | V::Iter(_) | V::File(_) => return Err(type_error(&format!("cannot pickle '{}' object", type_name(v)))),
+        V::Iter(_) | V::File(_) => return rebuild(v, &reduce_plain(v)?, None),
+        V::Module(_) => return Err(type_error(&format!("cannot pickle '{}' object", type_name(v)))),
         _ => return Ok(v.clone()),
     }
     if let Some(out) = call_special(v, n::__copy__, &[])? {
         return Ok(out);
+    }
+    if let (V::Inst(_), V::Deque(_)) = (v, plain(v)) {
+        return call_method(n::__copy__, &[v.clone()], &[]);
     }
     let how = reduce(v)?;
     rebuild(v, &how, None)
@@ -280,6 +454,11 @@ impl Memo {
                 for (key, x) in d.pairs() {
                     let key = self.copy(&key)?;
                     out.set(key, self.copy(&x)?)?;
+                }
+                if let (Some(own), Some(new)) = (d.attrs(), out.attrs()) {
+                    for (name, x) in own.pairs() {
+                        new.set(name, self.copy(&x)?)?;
+                    }
                 }
                 Ok(V::Dict(out))
             }
@@ -361,7 +540,8 @@ impl Memo {
                 let how = reduce(v)?;
                 rebuild(v, &how, Some(self))
             }
-            V::Module(_) | V::Iter(_) | V::File(_) => Err(type_error(&format!("cannot pickle '{}' object", type_name(v)))),
+            V::Iter(_) | V::File(_) => rebuild(v, &reduce_plain(v)?, Some(self)),
+            V::Module(_) => Err(type_error(&format!("cannot pickle '{}' object", type_name(v)))),
             _ => Ok(v.clone()),
         }
     }

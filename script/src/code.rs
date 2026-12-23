@@ -125,7 +125,7 @@ pub enum I {
     ImportAll,
     // The first slot for the items, how many there are, where the starred one is, and where to go if it doesn't match
     MatchItems(u32, u32, bool, u32),
-    MatchMap(u32, u32, u32),
+    MatchMap(u32, u32),
     MatchRest(u32),
     MatchClass(u32, u32, u32),
     MatchAttr(u32, u32),

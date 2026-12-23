@@ -156,10 +156,13 @@ pub struct Def {
     pub decorators: Vec<Expr>,
     pub body: Vec<Stmt>,
     pub is_async: bool,
+    // The variables of the type parameters
+    pub types: Vec<Expr>,
 }
 
 pub struct Class {
     pub name: Sym,
+    #[allow(dead_code)]
     pub line: usize,
     pub id: usize,
     // The bases, and keywords such as metaclass=
@@ -189,6 +192,7 @@ pub enum Pattern {
 }
 
 pub struct Case {
+    pub line: usize,
     pub pattern: Pattern,
     pub guard: Option<Expr>,
     pub body: Vec<Stmt>,

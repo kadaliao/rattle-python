@@ -10,10 +10,21 @@ class GetPassWarning(UserWarning):
 
 def getpass(prompt="Password: ", stream=None, *, echo_char=None):
     _warnings.warn("Can not control echo on the terminal.", GetPassWarning, stacklevel=2)
-    stream = stream or _sys.stderr
-    stream.write(str(prompt))
-    stream.flush()
-    line = _sys.stdin.readline()
+    return _raw_input(prompt, stream)
+
+def _raw_input(prompt="", stream=None, input=None):
+    if not stream:
+        stream = _sys.stderr
+    if not input:
+        input = _sys.stdin
+    prompt = str(prompt)
+    if prompt:
+        try:
+            stream.write(prompt)
+        except UnicodeEncodeError:
+            stream.write(prompt.encode(stream.encoding, "replace").decode(stream.encoding))
+        stream.flush()
+    line = input.readline()
     if not line:
         raise EOFError
     return line.removesuffix("\n")

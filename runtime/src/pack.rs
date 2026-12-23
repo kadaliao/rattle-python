@@ -80,7 +80,7 @@ pub struct Format {
     items: Vec<Item>,
 }
 
-fn sizes(code: u8, native: bool) -> Option<usize> {
+pub(crate) fn sizes(code: u8, native: bool) -> Option<usize> {
     Some(match code {
         b'x' | b'c' | b'b' | b'B' | b'?' | b's' | b'p' => 1,
         b'h' | b'H' | b'e' => 2,
@@ -211,7 +211,7 @@ fn from_half(bits: u16) -> f64 {
     }
 }
 
-fn to_half(x: f64) -> Option<u16> {
+pub(crate) fn to_half(x: f64) -> Option<u16> {
     let sign = if x.is_sign_negative() { 0x8000 } else { 0 };
     if x.is_nan() {
         return Some(sign | 0x7e00);
@@ -256,7 +256,7 @@ fn whole(part: &[u8], big: bool) -> u64 {
 }
 
 #[inline]
-fn read_item(code: u8, part: &[u8], big: bool) -> V {
+pub(crate) fn read_item(code: u8, part: &[u8], big: bool) -> V {
     let bits = whole(part, big);
     match code {
         b'b' => V::Int(bits as i8 as i64),
@@ -376,7 +376,7 @@ pub fn struct_unpack_all(format: &V, data: &V) -> R<V> {
 
 // The bits of an int that fits into `size` bytes
 #[inline]
-fn int_bits(v: &V, code: u8, size: usize) -> R<u64> {
+pub(crate) fn int_bits(v: &V, code: u8, size: usize) -> R<u64> {
     if let V::Int(i) = v {
         let fits = match code {
             b'b' => *i == *i as i8 as i64,
@@ -549,6 +549,18 @@ pub fn struct_pack_into(format: &V, buffer: &V, offset: i64, values: &V) -> R<()
     }
     let to = match plain(buffer) {
         V::ByteArray(b) => b,
+        V::Obj(_) => {
+            // An array or a memoryview takes all of its bytes again.
+            let len = match buffer_size(buffer)? {
+                Some(len) => len as usize,
+                None => return Err(type_error("argument must be read-write bytes-like object, not memoryview")),
+            };
+            let from = place(offset, f.size, len, true)?;
+            let bytes = write_all(&f, &values, "pack_into")?;
+            let mut all = bytes_of(buffer)?;
+            put_text(&mut all, from, &bytes);
+            return fill_buffer(buffer, &all);
+        }
         _ => return Err(type_error(&format!("argument must be read-write bytes-like object, not {}", type_name(buffer)))),
     };
     let len = to.borrow().len();

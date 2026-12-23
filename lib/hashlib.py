@@ -33,6 +33,8 @@ class HASH:
         return f"<{self.name} _hashlib.HASH object @ 0x{id(self):x}>"
 
 def new(name, data=b"", *, usedforsecurity=True, **kwargs):
+    if not isinstance(name, str):
+        raise TypeError(f"name must be a string, not {type(name).__name__}")
     name = name.lower()
     if name in _MADE:
         return _MADE[name](data, **kwargs)
@@ -58,6 +60,9 @@ def sha512(data=b"", *, usedforsecurity=True):
     return HASH("sha512", hash_start("sha512", data))
 
 def file_digest(fileobj, digest, /):
+    if not (hasattr(fileobj, "readinto") and hasattr(fileobj, "readable") and fileobj.readable()
+            and "b" in getattr(fileobj, "mode", "b")):
+        raise ValueError(f"'{fileobj!r}' is not a file-like object in binary reading mode.")
     out = new(digest) if isinstance(digest, str) else digest()
     while True:
         data = fileobj.read(262144)
@@ -139,8 +144,7 @@ class _Sponge:
         self._pad = pad
         self._lanes = [0] * 25
         self._rest = b""
-        if data:
-            self.update(data)
+        self.update(data)
 
     @property
     def digest_size(self):
@@ -161,7 +165,23 @@ class _Sponge:
             _keccak(lanes)
         self._rest = data[whole:]
 
+    @property
+    def _capacity_bits(self):
+        return 1600 - 8 * self._rate
+
+    @property
+    def _rate_bits(self):
+        return 8 * self._rate
+
+    @property
+    def _suffix(self):
+        return bytes([self._pad])
+
     def _squeeze(self, n):
+        if n < 0:
+            raise ValueError("value must be positive")
+        if n >= 1 << 29:
+            raise ValueError("digest length is too large")
         rate = self._rate
         block = bytearray(self._rest)
         block.append(self._pad)
@@ -248,6 +268,12 @@ class _Blake2:
             digest_size = most
         if not 1 <= digest_size <= most:
             raise ValueError(f"digest_size must be between 1 and {most} bytes")
+        for given, name_of, least, top in ((fanout, "fanout", 0, 255), (depth, "depth", 1, 255), (node_depth, "node_depth", 0, 255),
+                                           (inner_size, "inner_size", 0, most)):
+            if not least <= given <= top:
+                raise ValueError(f"{name_of} must be between {least} and {top}")
+        if leaf_size < 0 or node_offset < 0:
+            raise ValueError("value must be positive")
         key, salt, person = _bytes_of(key), _bytes_of(salt), _bytes_of(person)
         if len(key) > most_key:
             raise ValueError(f"maximum key length is {most_key} bytes")
@@ -284,8 +310,7 @@ class _Blake2:
         self._rest = b""
         if key:
             self._rest = key + bytes(self._block - len(key))
-        if data:
-            self.update(data)
+        self.update(data)
 
     @property
     def digest_size(self):
@@ -380,3 +405,10 @@ class blake2s(_Blake2):
 
 _MADE = {"sha3_224": sha3_224, "sha3_256": sha3_256, "sha3_384": sha3_384, "sha3_512": sha3_512,
          "shake_128": shake_128, "shake_256": shake_256, "blake2b": blake2b, "blake2s": blake2s}
+_PLAIN = {"md5": md5, "sha1": sha1, "sha224": sha224, "sha256": sha256, "sha384": sha384, "sha512": sha512}
+
+def __get_builtin_constructor(name):
+    found = _PLAIN.get(name) or _PLAIN.get(name.lower() if name.isupper() else name) or _MADE.get(name)
+    if found is None:
+        raise ValueError("unsupported hash type " + name)
+    return found

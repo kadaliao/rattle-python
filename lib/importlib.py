@@ -3,6 +3,8 @@
 import sys
 from _rt import import_by_name
 
+__import__ = __import__
+
 def import_module(name, package=None):
     if name.startswith("."):
         if not package:

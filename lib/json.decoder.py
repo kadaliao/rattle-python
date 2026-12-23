@@ -13,6 +13,14 @@ class JSONDecodeError(ValueError):
 
 json_error_class(JSONDecodeError)
 
+# The string that starts before `end`, and the place after it
+def scanstring(s, end, strict=True, /):
+    if end < 1 or end > len(s):
+        raise ValueError("end is out of bounds")
+    # What is there may be past its quote.
+    text, at = json_scan('"' + s[end:], 0, (None, None, None, None, None), strict)
+    return text, at + end - 1
+
 class JSONDecoder:
     def __init__(self, *, object_hook=None, parse_float=None, parse_int=None, parse_constant=None, strict=True,
                  object_pairs_hook=None):

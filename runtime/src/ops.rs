@@ -140,6 +140,14 @@ pub fn mul_v(a: &V, b: &V) -> R<V> {
 #[inline(never)]
 pub fn binary(op: Op, a: &V, b: &V) -> R<V> {
     if is_object(a) || is_object(b) {
+        if let (Op::Add, V::Obj(o)) = (op, b) {
+            // Bytes take those of a memoryview or an array.
+            if (o.as_view().is_some() || o.as_array().is_some()) && matches!(plain(a), V::Bytes(_) | V::ByteArray(_)) {
+                let mut all = bytes_of(a)?;
+                all.extend_from_slice(&bytes_of(b)?);
+                return Ok(like_bytes(&plain(a), all));
+            }
+        }
         if let Some(out) = exact_binary(op, a, b)? {
             return Ok(out);
         }
@@ -150,7 +158,26 @@ pub fn binary(op: Op, a: &V, b: &V) -> R<V> {
     let out = binary_builtin(op, a, b)?;
     match out {
         Some(v) => Ok(v),
-        None => Err(bad_operands(op, a, b, false)),
+        None => match repeated(op, a, b)? {
+            Some(v) => Ok(v),
+            None => Err(bad_operands(op, a, b, false)),
+        },
+    }
+}
+
+// `items * n` and `n * items` where n is an object that has an __index__()
+fn repeated(op: Op, a: &V, b: &V) -> R<Option<V>> {
+    if op != Op::Mul {
+        return Ok(None);
+    }
+    let (x, y) = (plain(a), plain(b));
+    let (items, count) = if is_sequence(&x) { (x, b) } else if is_sequence(&y) { (y, a) } else { return Ok(None) };
+    match count {
+        V::Inst(_) | V::Obj(_) => match index_value(count)? {
+            Some(n) => binary_builtin(op, &items, &n),
+            None => Ok(None),
+        },
+        _ => Ok(None),
     }
 }
 
@@ -219,6 +246,9 @@ fn object_binary(op: Op, a: &V, b: &V) -> R<Option<V>> {
         }
     }
     let (x, y) = (plain(a), plain(b));
+    if let (Op::Or, V::Dict(_), V::Dict(_)) = (op, &x, &y) {
+        return merged_dicts(a, b);
+    }
     if (matches!(a, V::Inst(_)) && !matches!(x, V::Inst(_))) || (matches!(b, V::Inst(_)) && !matches!(y, V::Inst(_))) {
         return Ok(Some(binary(op, &x, &y)?));
     }
@@ -416,6 +446,35 @@ fn repeat(items: &[V], count: i64) -> Vec<V> {
     out
 }
 
+// `a | b` of dicts. An OrderedDict or a defaultdict, or an object of such a class, gives one of its own kind.
+fn merged_dicts(a: &V, b: &V) -> R<Option<V>> {
+    let (x, y) = match (plain(a), plain(b)) {
+        (V::Dict(x), V::Dict(y)) => (x, y),
+        _ => return Ok(None),
+    };
+    let (v, d) = if x.kind() != k::DICT { (a, &x) } else if y.kind() != k::DICT { (b, &y) } else {
+        return Ok(Some(V::Dict(x.merged(&y)?)));
+    };
+    let out = match v {
+        V::Inst(_) => {
+            let args = match d.factory() {
+                Some(f) => vec![f, a.clone()],
+                None => vec![a.clone()],
+            };
+            call(&V::Class(class_of(v)), &args, &[])?
+        }
+        _ => {
+            let out = d.like();
+            out.update(&x)?;
+            V::Dict(out)
+        }
+    };
+    if let V::Dict(d) = plain(&out) {
+        d.update(&y)?;
+    }
+    Ok(Some(out))
+}
+
 pub fn binary_builtin(op: Op, a: &V, b: &V) -> R<Option<V>> {
     if is_whole(a) && is_whole(b) {
         return whole_binary(op, a, b);
@@ -457,31 +516,35 @@ pub fn binary_builtin(op: Op, a: &V, b: &V) -> R<Option<V>> {
             out.extend(bytes_of(b)?);
             Some(like_bytes(a, out))
         }
+        (Op::Add, V::Bytes(_) | V::ByteArray(_), _) if is_buffer(b) => {
+            let mut out = bytes_of(a)?;
+            out.extend(bytes_of(b)?);
+            Some(like_bytes(a, out))
+        }
+        (Op::Add, V::Bytes(_) | V::ByteArray(_), V::Int(_) | V::Str(_) | V::None | V::List(_) | V::Tuple(_) | V::Float(_)) => {
+            return Err(type_error(&format!("can't concat {} to {}", type_name(b), type_name(a))));
+        }
         (Op::Add, V::Deque(d), _) => Some(d.add(b)?),
         (Op::Mul, V::Deque(d), _) if is_whole(b) => Some(d.times(clip(b))),
         (Op::Mul, _, V::Deque(d)) if is_whole(a) => Some(d.times(clip(a))),
         (Op::Mul, _, _) if is_sequence(a) && (is_whole(b)) => Some(times(a, clip(b))?),
         (Op::Mul, _, _) if is_sequence(b) && (is_whole(a)) => Some(times(b, clip(a))?),
         (Op::Mod, V::Str(x), _) => Some(V::Str(percent(x.as_str(), b)?)),
-        (Op::Mod, V::Bytes(x), _) => {
-            let text: String = x.iter().map(|b| *b as char).collect();
-            let args = match b {
-                V::Bytes(_) | V::ByteArray(_) => bytes_text(b)?,
-                V::Tuple(items) => {
-                    let mut out = Vec::new();
-                    for v in items.iter() {
-                        out.push(if let V::Bytes(_) | V::ByteArray(_) = v { bytes_text(v)? } else { v.clone() });
-                    }
-                    tuple(out)
-                }
-                other => other.clone(),
-            };
-            let out = percent(&text, &args)?;
-            Some(V::Bytes(Rc::new(out.as_str().chars().map(|c| c as u32 as u8).collect())))
+        (Op::Mod, V::Bytes(_) | V::ByteArray(_), _) => {
+            let text: String = held_bytes(a)?.iter().map(|b| *b as char).collect();
+            let out = percent_of(&text, b, true)?;
+            Some(like_bytes(a, out.as_str().chars().map(|c| c as u32 as u8).collect()))
         }
-        (Op::Or, V::Dict(x), V::Dict(y)) => Some(V::Dict(x.merged(y)?)),
+        (Op::Or, V::Dict(_), V::Dict(_)) => merged_dicts(a, b)?,
         (Op::Or, V::Class(_) | V::None, V::Class(_) | V::None) if !matches!((a, b), (V::None, V::None)) => {
             Some(make_union(&tuple(vec![a.clone(), b.clone()]))?)
+        }
+        // The keys and the items of a dict take any iterable.
+        (Op::And | Op::Or | Op::Sub | Op::Xor, V::View(view), _) if view.0 != 'v' && set_of(b).is_none() => {
+            binary_builtin(op, a, &V::Set(Set::of(collect(b)?)?))?
+        }
+        (Op::And | Op::Or | Op::Sub | Op::Xor, _, V::View(view)) if view.0 != 'v' && set_of(a).is_none() => {
+            binary_builtin(op, &V::Set(Set::of(collect(a)?)?), b)?
         }
         (Op::And | Op::Or | Op::Sub | Op::Xor, _, _) => match (set_of(a), set_of(b)) {
             (Some(x), Some(y)) => {
@@ -491,7 +554,8 @@ pub fn binary_builtin(op: Op, a: &V, b: &V) -> R<Option<V>> {
                     Op::Sub => x.difference(&y)?,
                     _ => x.symmetric_difference(&y)?,
                 };
-                Some(if let V::Frozen(_) = a { V::Frozen(out) } else { V::Set(out) })
+                // Any keys or items make it a set
+                Some(if matches!((a, b), (V::Frozen(_), V::Set(_) | V::Frozen(_))) { V::Frozen(out) } else { V::Set(out) })
             }
             _ => None,
         },
@@ -560,6 +624,7 @@ pub fn bytes_of(v: &V) -> R<Vec<u8>> {
         V::Inst(_) | V::Obj(_) => match plain(v) {
             V::Inst(_) | V::Obj(_) => match call_special(v, n::__bytes__, &[])? {
                 Some(out) => bytes_of(&out),
+                None if has_special(v, n::__buffer__) => bytes_of(&view(v)?),
                 None => Err(type_error(&format!("a bytes-like object is required, not '{}'", type_name(v)))),
             },
             base => bytes_of(&base),
@@ -570,12 +635,6 @@ pub fn bytes_of(v: &V) -> R<Vec<u8>> {
 
 pub fn like_bytes(v: &V, out: Vec<u8>) -> V {
     if let V::ByteArray(_) = v { V::ByteArray(Rc::new(std::cell::RefCell::new(out))) } else { V::Bytes(Rc::new(out)) }
-}
-
-// Bytes as text with the same codes
-fn bytes_text(v: &V) -> R<V> {
-    let text: String = bytes_of(v)?.iter().map(|b| *b as char).collect();
-    Ok(V::Str(Str::from(text)))
 }
 
 // `a op= b`
@@ -617,6 +676,11 @@ pub fn in_place_by(a: &mut V, n: i64) -> R<()> {
 
 #[inline(never)]
 fn in_place_slow(op: Op, a: &V, b: &V) -> R<V> {
+    if let (Op::Mul, V::List(_) | V::ByteArray(_), V::Inst(_) | V::Obj(_)) = (op, a, b) {
+        if let (Some(n), false) = (index_value(b)?, has_special(b, n::__rmul__)) {
+            return in_place_slow(op, a, &n);
+        }
+    }
     if let V::Obj(_) = a {
         if let Some(out) = exact_binary(op, a, b)? {
             return Ok(out);
@@ -644,7 +708,16 @@ fn in_place_slow(op: Op, a: &V, b: &V) -> R<V> {
             l.0.swap(&out.0);
             return Ok(a.clone());
         }
+        (Op::Mul, V::ByteArray(x)) if is_whole(b) => {
+            if let V::ByteArray(y) = times(a, clip(b))? {
+                x.swap(&y);
+            }
+            return Ok(a.clone());
+        }
         (Op::Add, V::ByteArray(x)) => {
+            if !is_buffer(b) {
+                return Err(type_error(&format!("can't concat {} to bytearray", type_name(b))));
+            }
             let more = bytes_of(b)?;
             x.borrow_mut().extend(more);
             return Ok(a.clone());
@@ -802,7 +875,10 @@ pub fn pos_v(v: &V) -> R<V> {
 pub fn invert_v(v: &V) -> R<V> {
     match v {
         V::Int(i) => Ok(V::Int(!*i)),
-        V::Bool(b) => Ok(V::Int(!(*b as i64))),
+        V::Bool(b) => {
+            deprecated("Bitwise inversion '~' on bool is deprecated and will be removed in Python 3.16. This returns the bitwise inversion of the underlying int object and is usually not what you expect from the negation of a bool object. Use the 'not' operator for boolean negation or ~int(x) for the bitwise inversion of the underlying int.")?;
+            Ok(V::Int(!(*b as i64)))
+        }
         V::Big(b) => Ok(b.neg().sub(&Big::from_i64(1)).into_v()),
         _ => unary(v, n::__invert__, "~", invert_v),
     }
@@ -848,6 +924,22 @@ pub fn truth(v: &V) -> R<bool> {
     }
 }
 
+// What __bool__() gave, and what __len__() gave where there is no __bool__()
+pub fn bool_of(out: &V) -> R<bool> {
+    match out {
+        V::Bool(b) => Ok(*b),
+        other => Err(type_error(&format!("__bool__ should return bool, returned {}", type_name(other)))),
+    }
+}
+
+pub fn has_len(out: &V) -> R<bool> {
+    let n = to_index(out)?;
+    if n < 0 {
+        return Err(value_error("__len__() should return >= 0"));
+    }
+    Ok(n > 0)
+}
+
 fn truth_slow(v: &V) -> R<bool> {
     Ok(match v {
         V::Complex(c) => c.0 != 0.0 || c.1 != 0.0,
@@ -862,13 +954,10 @@ fn truth_slow(v: &V) -> R<bool> {
         V::NotImplemented => return Err(type_error("NotImplemented should not be used in a boolean context")),
         V::Inst(_) | V::Obj(_) | V::Class(_) => {
             if let Some(out) = call_special(v, n::__bool__, &[])? {
-                return match out {
-                    V::Bool(b) => Ok(b),
-                    other => Err(type_error(&format!("__bool__ should return bool, returned {}", type_name(&other)))),
-                };
+                return bool_of(&out);
             }
             if let Some(out) = call_special(v, n::__len__, &[])? {
-                return truth(&out);
+                return has_len(&out);
             }
             match plain(v) {
                 V::Inst(_) | V::Obj(_) | V::Class(_) => true,
@@ -962,6 +1051,10 @@ pub fn eq_int(a: &V, n: i64) -> R<bool> {
 }
 
 fn eq_slow(a: &V, b: &V) -> R<bool> {
+    // A list can have itself in it.
+    if is_deep() {
+        return Err(too_deep());
+    }
     if let (V::Inst(x), V::Inst(y)) = (a, b) {
         if x.class().is_plainly_equal() && y.class().is_plainly_equal() {
             if same(a, b) {
@@ -1150,6 +1243,9 @@ fn holds(op: &str, order: f64) -> bool {
 }
 
 fn compare_slow(op: &str, a: &V, b: &V) -> R<bool> {
+    if is_deep() {
+        return Err(too_deep());
+    }
     if is_object(a) || is_object(b) {
         return match exact_order(op, a, b)? {
             Some(out) => Ok(out),
@@ -1279,6 +1375,7 @@ pub fn hash_v(v: &V) -> R<i64> {
         V::Frozen(s) => s.frozen_hash()?,
         V::Range(r) => r.hash()?,
         V::List(_) | V::Dict(_) | V::Set(_) | V::ByteArray(_) | V::Deque(_) => return Err(unhashable(&type_name(v))),
+        V::View(view) if view.0 != 'v' => return Err(unhashable(&type_name(v))),
         V::Bound(b) => hash_v(&b.0)? ^ (identity(&b.1) >> 4) as i64,
         V::Inst(_) | V::Obj(_) | V::Class(_) => {
             if let V::Inst(i) = v {
@@ -1318,18 +1415,51 @@ pub fn hash_v(v: &V) -> R<i64> {
 
 // Items
 
-fn index_of(v: &V) -> R<Option<i64>> {
+// operator.index()
+pub fn index_number(v: &V) -> R<V> {
+    match (v, plain(v)) {
+        (V::Int(_) | V::Big(_), _) | (V::Inst(_), V::Int(_) | V::Big(_)) => Ok(v.clone()),
+        (V::Bool(b), _) => Ok(V::Int(*b as i64)),
+        _ => match index_value(v)? {
+            Some(out) => Ok(out),
+            None => Err(type_error(&format!("'{}' object cannot be interpreted as an integer", type_name(v)))),
+        },
+    }
+}
+
+// What __index__() of an object gives, which must be an int
+pub fn index_value(v: &V) -> R<Option<V>> {
+    let out = match call_special(v, n::__index__, &[])? {
+        Some(out) => out,
+        None => return Ok(None),
+    };
+    match (&out, plain(&out)) {
+        (V::Int(_) | V::Big(_), _) => Ok(Some(out)),
+        (V::Bool(_), _) | (V::Inst(_), V::Int(_) | V::Big(_)) => {
+            deprecated(&format!("__index__ returned non-int (type {}).  The ability to return an instance of a strict subclass of int \
+is deprecated, and may not be allowed in a future version of Python.", type_name(&out)))?;
+            Ok(Some(pos_v(&plain(&out))?))
+        }
+        _ => Err(type_error(&format!("__index__ returned non-int (type {})", type_name(&out)))),
+    }
+}
+
+pub fn index_of(v: &V) -> R<Option<i64>> {
     match v {
         V::Int(i) => Ok(Some(*i)),
         V::Bool(b) => Ok(Some(*b as i64)),
         V::Big(_) => Err(index_error("cannot fit 'int' into an index-sized integer")),
         V::Inst(_) | V::Obj(_) => {
-            if let Some(out) = call_special(v, n::__index__, &[])? {
-                return index_of(&out);
-            }
+            // An int is its own index, whatever its class says.
             match plain(v) {
-                V::Inst(_) | V::Obj(_) => Ok(None),
-                base => index_of(&base),
+                V::Inst(_) | V::Obj(_) => {}
+                base => if let found @ Some(_) = index_of(&base)? {
+                    return Ok(found);
+                },
+            }
+            match index_value(v)? {
+                Some(out) => index_of(&out),
+                None => Ok(None),
             }
         }
         _ => Ok(None),
@@ -1487,10 +1617,6 @@ fn getitem_slow(v: &V, key: &V) -> R<V> {
             }
             match plain(v) {
                 V::Inst(_) | V::Obj(_) => Err(type_error(&format!("'{}' object is not subscriptable", type_name(v)))),
-                V::Bytes(_) | V::ByteArray(_) if class_of(v).is_builtin(k::MEMORYVIEW) => match v {
-                    V::Inst(i) => view_item(i, key),
-                    _ => Ok(V::None),
-                },
                 V::Dict(d) => match d.find(key)? {
                     Some(x) => Ok(x),
                     None => match call_special(v, n::__missing__, &[key.clone()])? {
@@ -1511,7 +1637,10 @@ fn getitem_slow(v: &V, key: &V) -> R<V> {
                 }
             }
             if c.id() == k::UNION {
-                return make_union(key);
+                if matches!(key, V::Tuple(items) if items.is_empty()) {
+                    return Err(type_error("Cannot take a Union of no types."));
+                }
+                return make_union(&if let V::Tuple(_) = key { key.clone() } else { tuple(vec![key.clone()]) });
             }
             // A class of the program inherits this from a builtin one.
             let id = if c.is_program() { c.layout() } else { c.id() };
@@ -1557,14 +1686,8 @@ pub fn setitem(v: &V, key: &V, x: &V) -> R<()> {
     }
 }
 
-fn byte_of(v: &V) -> R<u8> {
-    let i = to_index(v)?;
-    if i < 0 || i > 255 { Err(value_error("byte must be in range(0, 256)")) } else { Ok(i as u8) }
-}
-
 fn setitem_slow(v: &V, key: &V, x: &V) -> R<()> {
     match v {
-        V::Inst(i) if i.class().is_builtin(k::MEMORYVIEW) => set_view_item(i, key, x),
         V::List(l) => match key {
             V::Slice(s) => {
                 let (a, b, step) = slice_parts(s)?;
@@ -1602,8 +1725,11 @@ fn setitem_slow(v: &V, key: &V, x: &V) -> R<()> {
                 Ok(())
             }
             _ => {
+                let i = match index_of(key)? {
+                    Some(i) => i,
+                    None => return Err(type_error(&format!("bytearray indices must be integers or slices, not {}", type_name(key)))),
+                };
                 let b = byte_of(x)?;
-                let i = to_index(key)?;
                 let mut bytes = bytes.borrow_mut();
                 let at = place(i, bytes.len());
                 match bytes.get_mut(at) {
@@ -1651,7 +1777,10 @@ pub fn delitem(v: &V, key: &V) -> R<()> {
                     let (a, b, step) = slice_parts(s)?;
                     items.delete_slice(a, b, step)?;
                 }
-                _ => items.delete(to_index(key)?)?,
+                _ => match index_of(key)? {
+                    Some(i) => items.delete(i)?,
+                    None => return Err(type_error(&format!("bytearray indices must be integers or slices, not {}", type_name(key)))),
+                },
             }
             *bytes.borrow_mut() = items.0.borrow().iter().map(|b| *b as u8).collect();
             Ok(())
@@ -1689,6 +1818,11 @@ pub fn contains(v: &V, x: &V) -> R<bool> {
             if let V::Set(inner) = x {
                 return s.contains(&V::Frozen(inner.clone()));
             }
+            if let (V::Inst(_), V::Set(inner)) = (x, plain(x)) {
+                if !has_special(x, n::__hash__) {
+                    return s.contains(&V::Frozen(inner));
+                }
+            }
             s.contains(x)
         }
         V::Str(s) => match x {
@@ -1703,6 +1837,10 @@ pub fn contains(v: &V, x: &V) -> R<bool> {
             match x {
                 V::Int(_) | V::Bool(_) => {
                     let b = byte_of(x)?;
+                    with_bytes(v, |bytes| Ok(bytes.contains(&b)))
+                }
+                V::Inst(_) | V::Obj(_) if has_special(x, n::__index__) => {
+                    let b = byte_of(&V::Int(to_index(x)?))?;
                     with_bytes(v, |bytes| Ok(bytes.contains(&b)))
                 }
                 _ => {
@@ -1842,6 +1980,9 @@ pub fn repr_v(v: &V, out: &mut String) -> R<()> {
     let at = |v: &V| format!("0x{:x}", identity(v));
     match v {
         V::None => out.push_str("None"),
+        V::Property(p) if p.slot.is_some() => if let Some(slot) = &p.slot {
+            out.push_str(&format!("<member '{}' of '{}' objects>", name_text(slot.name).as_str(), slot.class.as_str()));
+        },
         V::Bool(b) => b.repr(out)?,
         V::Int(i) => i.repr(out)?,
         V::Float(x) => x.repr(out)?,
@@ -1879,12 +2020,21 @@ pub fn repr_v(v: &V, out: &mut String) -> R<()> {
             out.push(')');
         }
         V::View(view) => {
+            if enter(identity(v)) {
+                out.push_str("...");
+                return Ok(());
+            }
+            if view.1.kind() == k::ORDERED_DICT {
+                out.push('o');
+            }
             out.push_str(match view.0 {
                 'k' => "dict_keys([",
                 'v' => "dict_values([",
                 _ => "dict_items([",
             });
-            write_items(&collect(v)?, out)?;
+            let done = write_items(&collect(v)?, out);
+            leave();
+            done?;
             out.push_str("])");
         }
         V::Func(f) => out.push_str(&(if f.is_builtin() {
@@ -1933,10 +2083,6 @@ pub fn repr_v(v: &V, out: &mut String) -> R<()> {
                     },
                 };
             }
-            if class_of(v).is_builtin(k::MEMORYVIEW) {
-                out.push_str(&format!("<memory at 0x{:x}>", id(v)));
-                return Ok(());
-            }
             if class_of(v).is_builtin(k::MODULE) {
                 out.push_str(&format!("<module {}>", repr(&getattr(v, n::__name__)?)?.as_str()));
                 return Ok(());
@@ -1952,6 +2098,15 @@ pub fn repr_v(v: &V, out: &mut String) -> R<()> {
         _ => out.push_str(&format!("<{} object at {}>", type_name(v), at(v))),
     }
     Ok(())
+}
+
+// Whether repr() of a builtin value gives the name of its class
+pub fn names_class(v: &V) -> bool {
+    match v {
+        V::Set(_) | V::Frozen(_) | V::ByteArray(_) | V::Deque(_) => true,
+        V::Dict(d) => d.kind() != k::DICT,
+        _ => false,
+    }
 }
 
 // repr() of an object whose class has none of its own
@@ -1977,13 +2132,18 @@ pub fn repr_plain(v: &V, out: &mut String) -> R<()> {
             out.push_str(&format!("<{}{} object at 0x{:x}>", module, class.qualname().as_str(), identity(v)));
             Ok(())
         }
-        base @ (V::Set(_) | V::Frozen(_) | V::ByteArray(_)) => {
+        // These say which class they are of.
+        base if class.is_program() && names_class(&base) => {
             let text = repr(&base)?;
+            let text = text.as_str();
             let name = class.name();
-            if text.as_str().starts_with('{') {
-                out.push_str(&format!("{}({})", name.as_str(), text.as_str()));
+            if text.starts_with('{') {
+                out.push_str(&format!("{}({})", name.as_str(), text));
             } else {
-                out.push_str(&text.as_str().replacen("frozenset", name.as_str(), 1).replacen("set(", &format!("{}(", name.as_str()), 1));
+                match text.find('(') {
+                    Some(i) => out.push_str(&format!("{}{}", name.as_str(), &text[i..])),
+                    None => out.push_str(text),
+                }
             }
             Ok(())
         }
@@ -2028,6 +2188,13 @@ pub fn show_plain(v: &V, out: &mut String) -> R<()> {
                         Some(name) => {
                             out.push_str(": ");
                             repr_v(&name, out)?;
+                            match i.get(intern("filename2")) {
+                                Some(V::None) | None => {}
+                                Some(name) => {
+                                    out.push_str(" -> ");
+                                    repr_v(&name, out)?;
+                                }
+                            }
                         }
                     }
                     return Ok(());
@@ -2045,7 +2212,7 @@ pub fn show_plain(v: &V, out: &mut String) -> R<()> {
             }
         }
         let decoding = class.is_builtin(k::UNICODE_DECODE_ERROR);
-        if decoding || class.is_builtin(k::UNICODE_ENCODE_ERROR) {
+        if decoding || class.is_builtin(k::UNICODE_ENCODE_ERROR) || class.is_builtin(k::UNICODE_TRANSLATE_ERROR) {
             if let V::Inst(i) = v {
                 if let Some(text) = unicode_error_text(i, decoding)? {
                     out.push_str(&text);

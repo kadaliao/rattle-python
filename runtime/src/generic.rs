@@ -7,10 +7,12 @@ pub struct Generic {
     // None for a union
     origin: Option<V>,
     args: Rc<[V]>,
+    // Whether it is `*tuple[int]`
+    starred: bool,
 }
 
 fn made(origin: Option<V>, args: Vec<V>) -> V {
-    V::Obj(Rc::new(Generic { origin, args: args.into() }))
+    V::Obj(Rc::new(Generic { origin, args: args.into(), starred: false }))
 }
 
 pub fn generic_alias(origin: &V, args: &V) -> V {
@@ -105,7 +107,7 @@ impl Generic {
             } else if matches!(a, V::Class(_)) {
                 Vec::new()
             } else {
-                match getattr_or(a, intern("__parameters__"), None)? {
+                match getattr_or(a, n::__parameters__, None)? {
                     Some(V::Tuple(items)) => items.to_vec(),
                     _ => Vec::new(),
                 }
@@ -143,7 +145,7 @@ impl Generic {
                 args.push(find(a));
                 continue;
             }
-            match if matches!(a, V::Class(_)) { None } else { getattr_or(a, intern("__parameters__"), None)? } {
+            match if matches!(a, V::Class(_)) { None } else { getattr_or(a, n::__parameters__, None)? } {
                 Some(V::Tuple(own)) if !own.is_empty() => args.push(getitem(a, &tuple(own.iter().map(|p| find(p)).collect()))?),
                 _ => args.push(a.clone()),
             }
@@ -155,6 +157,10 @@ impl Generic {
     }
 
     fn text(&self) -> R<String> {
+        Ok(format!("{}{}", if self.starred { "*" } else { "" }, self.plain_text()?))
+    }
+
+    fn plain_text(&self) -> R<String> {
         let mut parts = Vec::new();
         for a in self.args.iter() {
             parts.push(type_text(a)?);
@@ -193,7 +199,8 @@ impl Object for Generic {
             })),
             "__args__" => return Ok(Some(V::Tuple(self.args.clone()))),
             "__parameters__" => return Ok(Some(tuple(self.parameters()?))),
-            "__unpacked__" => return Ok(Some(V::Bool(false))),
+            "__unpacked__" => return Ok(Some(V::Bool(self.starred))),
+            "__typing_unpacked_tuple_args__" => return Ok(Some(if self.starred { V::Tuple(self.args.clone()) } else { V::None })),
             "__class__" | "__reduce__" | "__reduce_ex__" | "__copy__" | "__deepcopy__" => return Ok(None),
             _ => {}
         }
@@ -233,13 +240,19 @@ impl Object for Generic {
                 None => return Err(type_error("cannot create 'typing.Union' instances")),
             },
             (n::__getitem__, [key]) => self.with(key)?,
+            // `*tuple[int]` in brackets
+            (n::__iter__, []) if self.origin.is_some() => {
+                let one = V::Obj(Rc::new(Generic { origin: self.origin.clone(), args: self.args.clone(), starred: true }));
+                V::Iter(Iter::new(List::of(vec![one]).iter()))
+            }
             (n::__repr__, []) => V::Str(Str::from(self.text()?)),
             (n::__eq__ | n::__ne__, [other]) => {
                 let equal = match other {
                     V::Obj(o) if o.class().id() == self.class().id() => {
                         let theirs = collect(&getattr(other, intern("__args__"))?)?;
                         match &self.origin {
-                            Some(origin) => eq(origin, &getattr(other, intern("__origin__"))?)? && eq(&V::Tuple(self.args.clone()), &tuple(theirs))?,
+                            Some(origin) => eq(origin, &getattr(other, intern("__origin__"))?)?
+                                && truth(&getattr(other, intern("__unpacked__"))?)? == self.starred && eq(&V::Tuple(self.args.clone()), &tuple(theirs))?,
                             None => {
                                 let mut all = theirs.len() == self.args.len();
                                 for x in self.args.iter() {
@@ -285,6 +298,9 @@ impl Object for Generic {
                 if self.origin.is_some() {
                     return Err(type_error(&format!("{}() argument 2 cannot be a parameterized generic", what)));
                 }
+                if self.args.iter().any(|a| matches!(a, V::Obj(o) if o.class().id() == k::GENERIC_ALIAS)) {
+                    return Err(type_error(&format!("{}() argument 2 cannot be a parameterized generic", what)));
+                }
                 for c in self.args.iter() {
                     if if name == n::__instancecheck__ { isinstance(v, c)? } else { issubclass(v, c)? } {
                         return Ok(Some(V::Bool(true)));
@@ -317,7 +333,7 @@ impl Object for Generic {
     fn give(&self) {}
 
     fn fields(&self) -> Vec<u32> {
-        vec![intern("__origin__"), intern("__args__"), intern("__parameters__")]
+        vec![intern("__origin__"), intern("__args__"), n::__parameters__]
     }
 
     // They never change, so a copy is the same.

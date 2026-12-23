@@ -1,4 +1,5 @@
 import types
+from _rt import give_slots as _give_slots, running_module as _running_module
 from reprlib import recursive_repr as _recursive_repr
 
 __all__ = ["dataclass", "field", "Field", "FrozenInstanceError", "InitVar", "KW_ONLY", "MISSING", "fields", "asdict", "astuple",
@@ -14,16 +15,27 @@ class _Marker:
     def __repr__(self):
         return self.name
 
-MISSING = _Marker("MISSING")
-KW_ONLY = _Marker("KW_ONLY")
+class _MISSING_TYPE:
+    pass
+
+class _KW_ONLY_TYPE:
+    pass
+
+MISSING = _MISSING_TYPE()
+KW_ONLY = _KW_ONLY_TYPE()
 _HAS_DEFAULT_FACTORY = _Marker("<factory>")
 _FIELD = _Marker("_FIELD")
 _FIELD_CLASSVAR = _Marker("_FIELD_CLASSVAR")
 _FIELD_INITVAR = _Marker("_FIELD_INITVAR")
 
 class InitVar:
+    __slots__ = ("type",)
+
     def __init__(self, type):
         self.type = type
+
+    def __repr__(self):
+        return f"dataclasses.InitVar[{self.type.__name__ if isinstance(self.type, type) else repr(self.type)}]"
 
     def __class_getitem__(cls, type):
         return InitVar(type)
@@ -41,10 +53,11 @@ class Field:
         self.repr = repr
         self.hash = hash
         self.compare = compare
-        self.metadata = {} if metadata is None else metadata
+        self.metadata = types.MappingProxyType({} if metadata is None else metadata)
         self.kw_only = kw_only
         self._field_type = None
 
+    @_recursive_repr()
     def __repr__(self):
         return (f"Field(name={self.name!r},type={self.type!r},default={self.default!r},default_factory={self.default_factory!r},"
                 f"init={self.init!r},repr={self.repr!r},hash={self.hash!r},compare={self.compare!r},metadata={self.metadata!r},"
@@ -69,6 +82,9 @@ class _DataclassParams:
         self.kw_only = kw_only
         self.slots = slots
         self.weakref_slot = weakref_slot
+
+    def __repr__(self):
+        return "_DataclassParams(" + ",".join([f"{n}={getattr(self, n)!r}" for n in self.__slots__]) + ")"
 
 def field(*, default=MISSING, default_factory=MISSING, init=True, repr=True, hash=None, compare=True, metadata=None, kw_only=MISSING):
     if default is not MISSING and default_factory is not MISSING:
@@ -105,11 +121,11 @@ def _get_field(cls, name, type, kw_only):
             f.kw_only = kw_only
     elif f.kw_only is not MISSING:
         raise TypeError(f"field {f.name} is a ClassVar but specifies kw_only")
-    if f._field_type is _FIELD and isinstance(f.default, (list, dict, set)):
+    if f._field_type is _FIELD and f.default.__class__.__hash__ is None:
         raise ValueError(f"mutable default {f.default.__class__} for field {f.name} is not allowed: use default_factory")
     return f
 
-def _make_init(cls, flds, frozen, has_post_init):
+def _make_init(cls, flds, frozen, has_post_init, slots):
     std = [f for f in flds if f.init and not f.kw_only]
     seen_default = None
     for f in std:
@@ -149,8 +165,8 @@ def _make_init(cls, flds, frozen, has_post_init):
                     continue
             elif factory is not MISSING:
                 value = factory()
-            elif default is not MISSING and stored:
-                continue
+            elif default is not MISSING and stored and slots:
+                value = default
             else:
                 continue
             if stored:
@@ -171,7 +187,42 @@ def _make_init(cls, flds, frozen, has_post_init):
             raise TypeError(f"{cls.__qualname__}.__init__() missing {len(shown)} required positional argument{s}: {text}")
         if has_post_init:
             self.__post_init__(*extra)
+    # What inspect.signature() shows: the name, whether it needs its name, whether it can be left out, and the default
+    __init__.__init_fields__ = [
+        (f.name, bool(f.kw_only), f.default is not MISSING or f.default_factory is not MISSING,
+         _HAS_DEFAULT_FACTORY if f.default is MISSING else f.default) for f in std + [f for f in flds if f.init and f.kw_only]]
+    __init__.__annotations__ = {f.name: f.type for f in flds if f.init} | {"return": None}
     return __init__
+
+def _shown_type(hint):
+    if getattr(hint, "__module__", None) == "typing":
+        return repr(hint).replace("typing.", "")
+    if isinstance(hint, type) and not isinstance(hint, types.GenericAlias):
+        return hint.__qualname__ if hint.__module__ == "builtins" else f"{hint.__module__}.{hint.__qualname__}"
+    return repr(hint)
+
+def _shown_field(f):
+    text = f"{f.name}: {_shown_type(f.type)}"
+    if f.default is not MISSING:
+        return f"{text} = {f.default!r}"
+    return text + " = <factory>" if f.default_factory is not MISSING else text
+
+def _slots_of(cls):
+    slots = cls.__dict__.get("__slots__")
+    if slots is None:
+        return ["__weakref__", "__dict__"] if cls.__module__ != "builtins" else []
+    if isinstance(slots, str):
+        return [slots]
+    if hasattr(slots, "__next__"):
+        raise TypeError(f"Slots of '{cls.__name__}' cannot be determined")
+    return list(slots)
+
+def _dataclass_getstate(self):
+    return [getattr(self, f.name) for f in fields(self)]
+
+def _dataclass_setstate(self, state):
+    for field, value in zip(fields(self), state):
+        object.__setattr__(self, field.name, value)
 
 def _values(self, names):
     return tuple([getattr(self, n) for n in names])
@@ -179,6 +230,7 @@ def _values(self, names):
 def _process_class(cls, init, repr, eq, order, unsafe_hash, frozen, match_args, kw_only, slots, weakref_slot):
     flds = {}
     any_frozen_base = False
+    all_frozen_bases = True
     has_dataclass_bases = False
     for b in cls.__mro__[-1:0:-1]:
         base_fields = getattr(b, "__dataclass_fields__", None)
@@ -188,6 +240,8 @@ def _process_class(cls, init, repr, eq, order, unsafe_hash, frozen, match_args, 
                 flds[f.name] = f
             if b.__dataclass_params__.frozen:
                 any_frozen_base = True
+            else:
+                all_frozen_bases = False
     cls.__dataclass_params__ = _DataclassParams(init, repr, eq, order, unsafe_hash, frozen, match_args, kw_only, slots, weakref_slot)
     own = []
     seen_kw_only = False
@@ -212,7 +266,7 @@ def _process_class(cls, init, repr, eq, order, unsafe_hash, frozen, match_args, 
     if has_dataclass_bases:
         if any_frozen_base and not frozen:
             raise TypeError("cannot inherit non-frozen dataclass from a frozen one")
-        if not any_frozen_base and frozen:
+        if not all_frozen_bases and frozen:
             raise TypeError("cannot inherit frozen dataclass from a non-frozen one")
     cls.__dataclass_fields__ = flds
     space = cls.__dict__
@@ -220,15 +274,15 @@ def _process_class(cls, init, repr, eq, order, unsafe_hash, frozen, match_args, 
     if order and not eq:
         raise ValueError("eq must be true if order is true")
     stored = [f for f in flds.values() if f._field_type is _FIELD]
+    inits = [f for f in flds.values() if f._field_type in (_FIELD, _FIELD_INITVAR)]
     if init:
-        inits = [f for f in flds.values() if f._field_type in (_FIELD, _FIELD_INITVAR)]
-        _set(cls, "__init__", _make_init(cls, inits, frozen, hasattr(cls, "__post_init__")), True)
+        _set(cls, "__init__", _make_init(cls, inits, frozen, hasattr(cls, "__post_init__"), slots))
     if repr:
         shown = [f.name for f in stored if f.repr]
 
         def __repr__(self):
             return self.__class__.__qualname__ + "(" + ", ".join([f"{n}={getattr(self, n)!r}" for n in shown]) + ")"
-        _set(cls, "__repr__", _recursive_repr()(__repr__), False)
+        _set(cls, "__repr__", _recursive_repr()(__repr__))
     compared = [f.name for f in stored if f.compare]
     if eq:
         def __eq__(self, other):
@@ -240,7 +294,7 @@ def _process_class(cls, init, repr, eq, order, unsafe_hash, frozen, match_args, 
                         return False
                 return True
             return NotImplemented
-        _set(cls, "__eq__", __eq__, False)
+        _set(cls, "__eq__", __eq__)
     if order:
         def __lt__(self, other):
             if other.__class__ is self.__class__:
@@ -262,9 +316,8 @@ def _process_class(cls, init, repr, eq, order, unsafe_hash, frozen, match_args, 
                 return _values(self, compared) >= _values(other, compared)
             return NotImplemented
         for name, f in (("__lt__", __lt__), ("__le__", __le__), ("__gt__", __gt__), ("__ge__", __ge__)):
-            if name in cls.__dict__:
+            if _set(cls, name, f):
                 raise TypeError(f"Cannot overwrite attribute {name} in class {cls.__name__}. Consider using functools.total_ordering")
-            _set(cls, name, f, True)
     if frozen:
         names = {f.name for f in stored}
 
@@ -277,8 +330,9 @@ def _process_class(cls, init, repr, eq, order, unsafe_hash, frozen, match_args, 
             if type(self) is cls or name in names:
                 raise FrozenInstanceError(f"cannot delete field {name!r}")
             super(cls, self).__delattr__(name)
-        _set(cls, "__setattr__", __setattr__, True)
-        _set(cls, "__delattr__", __delattr__, True)
+        for name, f in (("__setattr__", __setattr__), ("__delattr__", __delattr__)):
+            if _set(cls, name, f):
+                raise TypeError(f"Cannot overwrite attribute {name} in class {cls.__name__}")
     hashed = [f.name for f in stored if (f.compare if f.hash is None else f.hash)]
 
     def __hash__(self):
@@ -294,14 +348,34 @@ def _process_class(cls, init, repr, eq, order, unsafe_hash, frozen, match_args, 
     if match_args and "__match_args__" not in cls.__dict__:
         cls.__match_args__ = tuple([f.name for f in flds.values() if f.init and not f.kw_only and f._field_type is not _FIELD_CLASSVAR])
     if not getattr(cls, "__doc__"):
-        cls.__doc__ = cls.__name__
+        parts = []
+        if init and "__init__" not in space:
+            named = [_shown_field(f) for f in inits if f.init and f.kw_only]
+            parts = [_shown_field(f) for f in inits if f.init and not f.kw_only] + (["*"] if named else []) + named
+        cls.__doc__ = f"{cls.__name__}({', '.join(parts)})"
+    if slots:
+        if "__slots__" in space:
+            raise TypeError(f"{cls.__name__} already specifies __slots__")
+        above = set()
+        for b in cls.__mro__[1:-1]:
+            above.update(_slots_of(b))
+        _give_slots(cls, tuple([n for n in [f.name for f in stored] + (["__weakref__"] if weakref_slot else []) if n not in above]))
+        if frozen:
+            if "__getstate__" not in space:
+                cls.__getstate__ = _dataclass_getstate
+            if "__setstate__" not in space:
+                cls.__setstate__ = _dataclass_setstate
+    elif weakref_slot:
+        raise TypeError("weakref_slot is True but slots is False")
     return cls
 
-def _set(cls, name, value, always):
-    if name in cls.__dict__ and (not always or name == "__init__"):
-        return
+# Gives a class a method that it doesn't have. Says whether it has one.
+def _set(cls, name, value):
+    if name in cls.__dict__:
+        return True
     value.__qualname__ = f"{cls.__qualname__}.{name}"
     setattr(cls, name, value)
+    return False
 
 def dataclass(cls=None, /, *, init=True, repr=True, eq=True, order=False, unsafe_hash=False, frozen=False, match_args=True,
               kw_only=False, slots=False, weakref_slot=False):
@@ -373,28 +447,35 @@ def _astuple_inner(obj, tuple_factory):
     if isinstance(obj, (list, tuple)):
         return kind([_astuple_inner(v, tuple_factory) for v in obj])
     if isinstance(obj, dict):
-        return kind([(_astuple_inner(k, tuple_factory), _astuple_inner(v, tuple_factory)) for k, v in obj.items()])
+        items = [(_astuple_inner(k, tuple_factory), _astuple_inner(v, tuple_factory)) for k, v in obj.items()]
+        return kind(getattr(obj, "default_factory"), items) if hasattr(kind, "default_factory") else kind(items)
     import copy
     return copy.deepcopy(obj)
 
 def make_dataclass(cls_name, fields, *, bases=(), namespace=None, init=True, repr=True, eq=True, order=False, unsafe_hash=False,
                    frozen=False, match_args=True, kw_only=False, slots=False, weakref_slot=False, module=None):
+    from keyword import iskeyword
     space = dict(namespace or {})
     annotations = {}
     for item in fields:
         if isinstance(item, str):
-            annotations[item] = "typing.Any"
+            name, hint = item, "typing.Any"
         elif len(item) == 2:
-            annotations[item[0]] = item[1]
+            name, hint = item
         elif len(item) == 3:
-            annotations[item[0]] = item[1]
-            space[item[0]] = item[2]
+            name, hint, space[item[0]] = item
         else:
             raise TypeError(f"Invalid field: {item!r}")
+        if not isinstance(name, str) or not name.isidentifier():
+            raise TypeError(f"Field names must be valid identifiers: {name!r}")
+        if iskeyword(name):
+            raise TypeError(f"Field names must not be keywords: {name!r}")
+        if name in annotations:
+            raise TypeError(f"Field name duplicated: {name!r}")
+        annotations[name] = hint
     space["__annotations__"] = annotations
-    if module is not None:
-        space["__module__"] = module
-    cls = type(cls_name, tuple(bases), space)
+    space["__module__"] = _running_module() if module is None else module
+    cls = types.new_class(cls_name, tuple(bases), {}, lambda ns: ns.update(space))
     return _process_class(cls, init, repr, eq, order, unsafe_hash, frozen, match_args, kw_only, slots, weakref_slot)
 
 def replace(obj, /, **changes):

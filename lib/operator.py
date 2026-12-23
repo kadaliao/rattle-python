@@ -1,4 +1,4 @@
-from _rt import get_items, get_attrs, get_method
+from _rt import get_items, get_attrs, get_method, index_value
 from builtins import abs as _abs
 
 def itemgetter(item, /, *items):
@@ -59,7 +59,7 @@ def floordiv(a, b):
     return a // b
 
 def index(a):
-    return a.__index__()
+    return index_value(a)
 
 def inv(a):
     return ~a

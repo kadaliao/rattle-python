@@ -179,8 +179,18 @@ impl<T: Value> Value for Row<T> {
     fn is_plain() -> bool {
         T::is_plain()
     }
+    fn runs(&self) -> bool {
+        !T::is_plain() && self.0.iter().any(|x| x.runs())
+    }
+    fn equal_at_once(&self, other: &Row<T>) -> Option<bool> {
+        equal_items_at_once(&self.0, &other.0)
+    }
+    fn is(&self, other: &Row<T>) -> bool {
+        self.0.len() == other.0.len() && self.0.iter().zip(other.0.iter()).all(|(x, y)| x.is(y))
+    }
 }
 
+#[derive(Clone)]
 pub struct Cells<T> {
     row: Row<T>,
     at: usize,
@@ -197,6 +207,9 @@ impl<T: Value> Steps for Cells<T> {
             }
             None => Ok(None),
         }
+    }
+    fn rest(&self) -> R<Option<Vec<V>>> {
+        rest_of(self.clone())
     }
 }
 

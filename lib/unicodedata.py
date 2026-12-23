@@ -44,6 +44,29 @@ _NUMBERS = (
     '00 3r:n:1 1:n:2 1:n:10 1:n:20 1:n:100 5n::0 1::1 1::2 1::3 1::4 1::5 1::6 1::7 1::8 1::9 q7:n:1 1:n:2 1:n:3 1:n:10 1:n:20 1:n:100 1:n:1000 1:n:10000 q:n:1 1:n:2 1:n:3 1:n:4 1:n:5 1:n:10 1:n:20 14:n:1 1:n:2 1:n:3 1:n:4 1:n:4 1:n:5 1:n:10 1:n:20 1:n:100 24:n:1 1:n:5 1:n:10 1:n:20 1:n:100 n:n:1 1:n:10 1:n:20 1:n:100 1:n:2 1:n:3 4h:n:11/12 1:n:1/2 3:n:1 1:n:2 1:n:3 1:n:4 1:n:5 1:n:6 1:n:7 1:n:8 1:n:9 1:n:10 1:n:20 1:n:30 1:n:40 1:n:50 1:n:60 1:n:70 3:n:100 1:n:200 1:n:300 1:n:400 1:n:500 1:n:600 1:n:700 1:n:800 1:n:900 1:n:1000 1:n:2000 1:n:3000 1:n:4000 1:n:5000 1:n:6000 1:n:7000 1:n:8000 1:n:9000 1:n:10000 1:n:20000 1:n:30000 1:n:40000 1:n:50000 1:n:60000 1:n:70000 1:n:80000 1:n:90000 1:n:100000 1:n:200000 1:n:300000 1:n:400000 1:n:500000 1:n:600000 1:n:700000 1:n:800000 1:n:900000 1:n:1/12 1:n:1/6 1:n:1/4 1:n:1/3 1:n:5/12 1:n:1/2 1:n:7/12 1:n:2/3 1:n:3/4 1:n:5/6 1t:d:1 1:d:2 1:d:3 1:d:4 1:n:10 1:n:20 1:n:100 1:n:1000 1:n:1/2 1h:n:1 1:n:50 v:n:1 1:n:10 1:n:20 24:n:1 1:n:5 1:n:10 1:n:20 1:n:100 2x:n:1 1:n:2 1:n:3 1:n:4 1:n:10 1:n:20 1:n:100 1:n:1000 p:n:1 1:n:2 1:n:3 1:n:4 1:n:10 1:n:20 1:n:100 1:n:1000 16:n:1 1:n:2 1:n:3 1:n:4 1:n:10 1:n:20 1:n:100 97:n:1 1:n:5 1:n:10 1:n:50 1:n:100 1:n:1000 1d::0 1::1 1::2 1::3 1::4 1::5 1::6 1::7 1::8 1::9 87:d:1 1:d:2 1:d:3 1:d:4 1:d:5 1:d:6 1:d:7 1:d:8 1:d:9 1:n:10 1:n:20 1:n:30 1:n:40 1:n:50 1:n:60 1:n:70 1:n:80 1:n:90 1:n:100 1:n:200 1:n:300 1:n:400 1:n:500 1:n:600 1:n:700 1:n:800 1:n:900 1:n:1/2 1:n:1/4 1:n:1/3 1:n:2/3 4f:n:1 1:n:2 1:n:3 1:n:4 1:n:5 1:n:10 1:n:20 1:n:30 1:n:100 1:n:1/2 17:n:1 1:n:10 1:n:20 1:n:100 35:n:1 1:n:2 1:n:3 1:n:4 1:n:10 1:n:20 1:n:100 3r:d:1 1:d:2 1:d:3 1:d:4 1:d:5 1:d:6 1:d:7 1:d:8 1:d:9 1:n:10 1:n:20 1:n:30 1:n:40 1:n:50 1:n:60 1:n:70 1:n:80 1:n:90 1:n:100 1:n:1000 1::0 1::1 1::2 1::3 1::4 1::5 1::6 1::7 1::8 1::9 3l::0 1::1 1::2 1::3 1::4 1::5 1::6 1::7 1::8 1::9 1p::0 1::1 1::2 1::3 1::4 1::5 1::6 1::7 1::8 1::9 41::0 1::1 1::2 1::3 1::4 1::5 1::6 1::7 1::8 1::9 8:n:1 1:n:2 1:n:3 1:n:4 1:n:5 1:n:6 1:n:7 1:n:8 1:n:9 1:n:10 1:n:20 1:n:30 1:n:40 1:n:50 1:n:60 1:n:70 1:n:80 1:n:90 1:n:100 1:n:1000 70::0 1::1 1::2 1::3 1::4 1::5 1::6 1::7 1::8 1::9 9j::0 1::1 1::2 1::3 1::4 1::5 1::6 1::7 1::8 1::9 3b::0 1::1 1::2 1::3 1::4 1::5 1::6 1::7 1::8 1::9 af::0 1::1 1::2 1::3 1::4 1::5 1::6 1::7 1::8 1::9 2v::0 1::1 1::2 1::3 1::4 1::5 1::6 1::7 1::8 1::9 2v::0 1::1 1::2 1::3 1::4 1::5 1::6 1::7 1::8 1::9 1:n:10 1:n:20 bp::0 1::1 1::2 1::3 1::4 1::5 1::6 1::7 1::8 1::9 1:n:10 1:n:20 1:n:30 1:n:40 1:n:50 1:n:60 1:n:70 1:n:80 1:n:90 2m::0 1::1 1::2 1::3 1::4 1::5 1::6 1::7 1::8 1::9 l3::0 1::1 1::2 1::3 1::4 1::5 1::6 1::7 1::8 1::9 1:n:1 1:n:2 1:n:3 1:n:4 1:n:5 1:n:6 1:n:7 1:n:8 1:n:9 1:n:10 1:n:20 1:n:30 1:n:40 1:n:50 1:n:60 1:n:70 1:n:80 1:n:90 1:n:100 6c::0 1::1 1::2 1::3 1::4 1::5 1::6 1::7 1::8 1::9 1z::0 1::1 1::2 1::3 1::4 1::5 1::6 1::7 1::8 1::9 br::0 1::1 1::2 1::3 1::4 1::5 1::6 1::7 1::8 1::9 2v:n:1/320 1:n:1/160 1:n:1/80 1:n:1/64 1:n:1/40 1:n:1/32 1:n:3/80 1:n:3/64 1:n:1/20 1:n:1/16 1:n:1/16 1:n:1/10 1:n:1/8 1:n:3/20 1:n:3/16 1:n:1/5 1:n:1/4 1:n:1/2 1:n:1/2 1:n:3/4 1:n:1/320 to:n:2 1:n:3 1:n:4 1:n:5 1:n:6 1:n:7 1:n:8 1:n:9 1:n:3 1:n:4 1:n:5 1:n:6 1:n:7 1:n:8 1:n:9 1:n:4 1:n:5 1:n:6 1:n:7 1:n:8 1:n:9 1:n:1 1:n:2 1:n:3 1:n:4 1:n:5 1:n:6 1:n:7 1:n:8 1:n:9 1:n:1 1:n:2 1:n:3 1:n:4 1:n:5 1:n:2 1:n:3 1:n:3 1:n:4 1:n:5 1:n:6 1:n:7 1:n:8 1:n:9 1:n:1 1:n:2 1:n:3 1:n:3 1:n:4 1:n:5 1:n:216000 1:n:432000 1:n:1 1:n:2 1:n:3 1:n:3 1:n:4 1:n:5 1:n:3 1:n:3 1:n:4 1:n:4 1:n:4 1:n:4 1:n:6 1:n:7 1:n:7 1:n:7 1:n:8 1:n:8 1:n:9 1:n:9 1:n:9 1:n:9 1:n:2 1:n:3 1:n:4 1:n:5 1:n:6 1:n:1 1:n:2 1:n:3 1:n:4 1:n:4 1:n:5 1:n:5 1:n:2 1:n:3 1:n:1 1:n:2 1:n:1/3 1:n:2/3 1:n:5/6 1:n:1/3 1:n:2/3 1:n:1/8 1:n:1/4 1:n:1/6 1:n:1/4 1:n:1/4 1:n:1/2 1:n:1/3 1:n:2/3 1:n:40 1:n:50 1:n:4 1:n:5 1:n:6 1:n:7 1:n:8 1:n:9 dte::0 1::1 1::2 1::3 1::4 1::5 1::6 1::7 1::8 1::9 2f::0 1::1 1::2 1::3 1::4 1::5 1::6 1::7 1::8 1::9 3r::0 1::1 1::2 1::3 1::4 1::5 1::6 1::7 1::8 1::9 2:n:10 1:n:100 1:n:10000 1:n:1000000 1:n:100000000 1:n:10000000000 1:n:1000000000000 m7:n:0 1:n:1 1:n:2 1:n:3 1:n:4 1:n:5 1:n:6 1:n:7 1:n:8 1:n:9 1:n:10 1:n:11 1:n:12 1:n:13 1:n:14 1:n:15 1:n:16 1:n:17 1:n:18 1:n:19 1:n:1 1:n:2 1:n:3 jsa:n:0 1:n:1 1:n:2 1:n:3 1:n:4 1:n:5 1:n:6 1:n:7 1:n:8 1:n:9 1:n:10 1:n:11 1:n:12 1:n:13 1:n:14 1:n:15 1:n:16 1:n:17 1:n:18 1:n:19 d:n:0 1:n:1 1:n:2 1:n:3 1:n:4 1:n:5 1:n:6 1:n:7 1:n:8 1:n:9 1:n:10 1:n:11 1:n:12 1:n:13 1:n:14 1:n:15 1:n:16 1:n:17 1:n:18 1:n:19 31:n:1 1:n:2 1:n:3 1:n:4 1:n:5 1:n:6 1:n:7 1:n:8 1:n:9 1:n:10 1:n:20 1:n:30 1:n:40 1:n:50 1:n:60 1:n:70 1:n:80 1:n:90 1:n:1 1:n:2 1:n:3 1:n:4 1:n:5 1:n:1 1:n:5 uu::0 1::1 1::2 1::3 1::4 1::5 1::6 1::7 1::8 1::9 1::0 1::1 1::2 1::3 1::4 1::5 1::6 1::7 1::8 1::9 1::0 1::1 1::2 1::3 1::4 1::5 1::6 1::7 1::8 1::9 1::0 1::1 1::2 1::3 1::4 1::5 1::6 1::7 1::8 1::9 1::0 1::1 1::2 1::3 1::4 1::5 1::6 1::7 1::8 1::9 1tt::0 1::1 1::2 1::3 1::4 1::5 1::6 1::7 1::8 1::9 br::0 1::1 1::2 1::3 1::4 1::5 1::6 1::7 1::8 1::9 dz::0 1::1 1::2 1::3 1::4 1::5 1::6 1::7 1::8 1::9 r2:n:1 1:n:2 1:n:3 1:n:4 1:n:5 1:n:6 1:n:7 1:n:8 1:n:9 3l::0 1::1 1::2 1::3 1::4 1::5 1::6 1::7 1::8 1::9 m0:n:1 1:n:2 1:n:3 1:n:4 1:n:5 1:n:6 1:n:7 1:n:8 1:n:9 1:n:10 1:n:20 1:n:30 1:n:40 1:n:50 1:n:60 1:n:70 1:n:80 1:n:90 1:n:100 1:n:200 1:n:300 1:n:400 1:n:500 1:n:600 1:n:700 1:n:800 1:n:900 1:n:1000 1:n:2000 1:n:3000 1:n:4000 1:n:5000 1:n:6000 1:n:7000 1:n:8000 1:n:9000 1:n:10000 1:n:20000 1:n:30000 1:n:40000 1:n:50000 1:n:60000 1:n:70000 1:n:80000 1:n:90000 1:n:100000 1:n:200000 1:n:100000 1:n:10000000 1:n:20000000 1:n:1 1:n:2 1:n:3 1:n:4 1:n:5 1:n:6 1:n:7 1:n:8 1:n:9 2:n:1/4 1:n:1/2 1:n:3/4 2:n:1 1:n:2 1:n:10000 1:n:100000 25:n:1 1:n:2 1:n:3 1:n:4 1:n:5 1:n:6 1:n:7 1:n:8 1:n:9 1:n:10 1:n:20 1:n:30 1:n:40 1:n:50 1:n:60 1:n:70 1:n:80 1:n:90 1:n:100 1:n:200 1:n:300 1:n:400 1:n:500 1:n:600 1:n:700 1:n:800 1:n:900 1:n:1000 1:n:2000 1:n:3000 1:n:4000 1:n:5000 1:n:6000 1:n:7000 1:n:8000 1:n:9000 1:n:10000 1:n:20000 1:n:30000 1:n:40000 1:n:50000 1:n:60000 1:n:70000 1:n',
     ':80000 1:n:90000 2:n:2 1:n:3 1:n:4 1:n:5 1:n:6 1:n:7 1:n:8 1:n:9 1:n:10 1:n:400 1:n:600 1:n:2000 1:n:10000 1:n:1/2 1:n:1/6 qr:d:0 1:d:0 1:d:1 1:d:2 1:d:3 1:d:4 1:d:5 1:d:6 1:d:7 1:d:8 1:d:9 1:n:0 1:n:0 25g::0 1::1 1::2 1::3 1::4 1::5 1::6 1::7 1::8 1::9 so:n:7 2r:n:4 3i:n:4 1r:n:5 1l5:n:1 2h:n:30 9:n:40 g:n:40 9a:n:6 j:n:3 s:n:3 4tz:n:2 16w:n:3 3gj:n:3 7rm:n:4 tnn:n:9',
 )
+_OLD_CATEGORY = (
+    '4n.= 1.So 2.= 1.Ll 2.= 1.Pd 8.= 1.So 3.= 1.Ll 9y.= 1.Cn i.= s.Cn 1w.= 1.Ll p.= 2.Cn 9.= 2.Sk b.= a.Sk s.= 1.Sk 2.= h.Cn 28.= g.Cn g.= 4.Cn 1.Sk 1.= 2.Cn 3.= 3.Cn 1.= 1.Cn 27.= 1.Cn 13.= 9.Cn 3r.= 1.Cn 1z.= 1.Cn 12.= 2.Cn 2.= 6.Cn g.= w.Cn 1c.= 1.Cn 13.= 1.Cn 4.= 3.Cn i.= 1.Cn n.= 1.Cn 3.= 1.Po 6.= 3.Cn 13.= 1.Cn g.= c.Cn 1.= e.Cn 1.= 3.Cn 1.= 1.Cn q.= 5.Cn m.= a.Cn 3i.= 1.Me f.= 2.Cn f.= 1.Cn 19.= 3.Cn t.= 1f.Cn 1s.= 1n.Cn 2.= 1d.Cn 2.= f.Cn 1.= s.Cn 2.= 1.Cn 1.= b.Cn 5.= v.Cn 1.= 2.Cn 6.= 2x.Cn 3.= 1.Cn 1h.= 2.Cn i.= 2.Cn 5.= 3.Cn p.= g.Cn 1o.= 1.Cn g.= 1.Cn 18.= 4.Cn 2.= 1.Cn 1.= 1.Cn 25.= 1.Cn z.= 2.Cn l.= 1.Cn 2c.= 3.Cn c.= 2.Cn 7.= 7.Cn 1h.= 1.Cn e.= 1.Cn g.= 1.Cn c.= 2.Cn d.= 7.Cn 1q.= 1.Cn p.= 1.Cn l.= 1.Cn c.= 8.Cn 5.= 1.Cn 3.= 1.Cn 1b.= 1.Cn 7.= 2.Cn q.= 3.Cn 2.= 1.Cn 4.= 2.Cn j.= b.Cn 2.= 1.Cn 1j.= 2.Cn v.= 1.Cn 4.= 2.Cn d.= 3.Cn c.= 2.Cn 2.= 1.Cn 10.= 1.Cn g.= 4.Cn 6.= 1.Cn 9.= 2.Cn 4.= 3.Cn 1.= 8.Cn 2.= 2.Cn c.= g.Cn 1.= 1.Cn 2s.= a.Cn 46.= 1.Cn 2.= 1.Cn 2.= 1.Cn 1.= 6.Cn 4.= 1.Cn 7.= 1.Cn 7.= 2.Cn 2.= 1.Cn d.= 1.Cn j.= 1.Cn f.= 2.Cn 1g.= 1.So 2e.= 2.Cn v.= 4.Cn 1q.= 1.Cn 1.= b.Cn 1z.= 1.Cn 5.= 1.Cn 2.= 1.Cn 7.= 3.Cn 4.= 6.Cn q.= 1y.Cn 13.= 1.Cn 5.= 1.Cn 2.= 15.Lo 2.Cn 1.= 4.Cn 2i.= 5.Cn 1w.= 5.Cn 2a.= 6.Cn 7.= 1.Cn 1r.= 1.Cn 1r.= 1.Cn 13.= 1.Cn v.= 1.Cn v.= 1.Cn v.= 1.Cn f.= 1.Cn 13.= 1.Cn l.= 4.Cn 8.= 9.Nd e.= q.Cn 6.= 2d.Lo 1.Cn 2.= 6.Cn 2.= 1.Cn h8.= 1.Po 9.= 9.Cn 35.= 8.Cn k.= 1.Cn 7.= 1.Cn 9.= 1.Cn k.= 1.Mn 3j.= 2.Mc 13.= 1.Cn i.= a.Cn l.= 1.Cn 2w.= 1.Cn c.= 2.Lo z.= 1.Cn 5.= 1y.Cn a.= v.Cn 1.= c.Cn 4.= c.Cn 4.= 1.Cn 3.= 16.Cn 2.= 5.Cn b.= 18.Cn 4.= q.Cn 6.= b.Cn 3.= 1q.Cn 2.= 1t.Cn 1.= t.Cn 2.= b.Cn 6.= a.Cn 6.= e.Cn 2.= v.Cn 1d.= 25.Cn 3.= 1b.Cn 1.= 38.Cn 8.= 1o.Cn 3.= f.Cn 3.= 1o.Cn 7.= 17.Cn 2.= b.Cn 8.= 17.Cn 5.= 74.Cn 4c.= 4.Cn 2i.= 6.Cn 7f.= 1.Zs 1z.= 4.Cn 1.= 7.Cn 5.= 1.Cn 1.= 4.Cn 7.= 1.Ll d.= 1.Ll g.= d.Cn l.= f.Cn 16.= 6.Cn 13.= 1.So p.= 1.So 8.= 2.Cn f.= 7.Cn 1c.= 1.Nl 8.Cn ak.= 4.Sm 4o.= 1.Ps 1.Pe 1.Po o.= 1d.Cn 73.= 1.Cn 7o.= 2.Cn 2.= 1.Cn 2t.= 2.Cn a.= 3b.Cn 4.= 1.Cn 4.= 2.Cn s.= 1.Cn z.= 1.Cn 1.= 1.Cn 4.= 3.Cn 1.= 1.Cn 7.= 2.Cn 1g.= 3.Cn o.= 1.Cn e.= h.Cn s.= 4.Cn ls.= 38.Cn 2.= w.Cn 1.= 9p.Cn 5.= 19.Cn 1.= 1.Cn 5.= 1.Cn 2.= 1k.Cn 7.= 2.Cn e.= o.Cn 9.= 7.Cn 1.= 7.Cn 1.= 7.Cn 1.= 7.Cn 1.= 7.Cn 1.= 7.Cn 1.= 7.Cn 1.= 7.Cn 1.= 3i.Cn bi.= 4.Cn 1a.= 2.Mn 5n.= 1.Pc 1d.= 3.Cn 3s.= 18.Cn b.= 1.Cn 19.= 2.Cn 11.= d.Cn 17.= 3.Cn 25.= 4.Cn 1b.= 1.Cn 3b.= 4.Cn 2r.= 2.Cn v.= 1.Cn 52u.= 22.Cn g4m.= 2i.Cn l.= 1.Lo xm.= 9o.Cn k.= 54.Cn 8.= 5n.Cn 5.= 2.Cn 1.= 1.Cn 1.= 5.Cn o.= 1n.Cn 3.= a.Cn 6.= 1k.Cn 8.= 1y.Cn 8.= c.Cn 6.= 38.Cn b.= u.Cn 3.= 26.Cn 1.= b.Cn 4.= x.Cn 1.= 1j.Cn 9.= e.Cn 2.= a.Cn 2.= 2v.Cn o.= s.Cn a.= 6.Cn 2.= 6.Cn 2.= 6.Cn 9.= 7.Cn 1.= 7.Cn 1.= 1o.Cn 4.= 3i.Cn 2.= a.Cn 8mu.= n.Cn 4.= 1d.Cn 6r6.= 2.Cn 1n.= 3.Cn 2.= 2y.Cn 60.= h.Cn aj.= 1.Ps 1.Pe g.Cn 3j.= 1.Cn 19.= 3.Cn g.= a.Cn a.= c.Cn n.= 2.Cn 7w.= 1.Pc 4a.= c.Cn 1.= q.Cn 1.= j.Cn 1.= 2.Cn 1.= f.Cn 2.= e.Cn y.= 3f.Cn 5.= 3.Cn 4.= 19.Cn 3.= 2g.Cn 1.= d.Cn 3.= 1.Cn 1b.= 1a.Cn 3m.= t.Cn 3.= 1d.Cn f.= s.Cn z.= 1.Cn d.= 3.Cn h.= 1.Lo e.= 17.Cn 5.= u.Cn 1.= 11.Cn 4.= e.Cn 28.= 2.Cn 12.= 28.Cn 2.= a.Cn 6.= 10.Cn 4.= 10.Cn 4.= 14.Cn 8.= 1g.Cn b.= c.Cn 1.= f.Cn 1.= 7.Cn 1.= 2.Cn 1.= b.Cn 1.= f.Cn 1.= 7.Cn 1.= 2.Cn 1v.= 8n.Cn 9.= m.Cn a.= 8.Cn o.= 6.Cn 1.= 16.Cn 1.= 9.Cn 1x.= 6.Cn 2.= 1.Cn 1.= 18.Cn 1.= 2.Cn 3.= 1.Cn 2.= n.Cn 1.= 20.Cn 8.= 9.Cn 1c.= j.Cn 1.= 2.Cn 5.= x.Cn 3.= r.Cn 5.= 1.Cn 1s.= 1k.Cn 4.= k.Cn 2.= 1e.Cn 1.= 2.Cn 5.= 8.Cn 1.= 3.Cn 1.= t.Cn 2.= 3.Cn 4.= a.Cn 7.= 9.Cn 7.= 1s.Cn w.= 13.Cn 4.= c.Cn 9.= 1i.Cn 3.= t.Cn 2.= r.Cn 5.= q.Cn 7.= 4.Cn c.= 7.Cn 28.= 21.Cn 1j.= 1f.Cn d.= 1f.Cn 7.= 1a.Cn 8.= a.Cn 86.= v.Cn 1.= 16.Cn 1.= 3.Cn 2.= 2.Cn 23.= 17.Cn 8.= 16.Cn m.= q.Cn 12.= s.Cn k.= n.Cn 9.= 26.Cn 4.= 10.Cn 9.= 1w.Cn a.= 1.Cn 2.= p.Cn 7.= a.Cn 6.= 1h.Cn 1.= i.Cn 8.= 13.Cn 9.= 2o.Cn 1.= k.Cn b.= i.Cn 1.= 1b.Cn 1q.= 7.Cn 1.= 1.Cn 1.= 4.Cn 1.= f.Cn 1.= b.Cn 6.= 1n.Cn 5.= a.Cn 6.= 4.Cn 1.= 8.Cn 2.= 2.Cn 2.= m.Cn 1.= 7.Cn 1.= 2.Cn 1.= 5.Cn 1.= a.Cn 2.= 2.Cn 2.= 3.Cn 2.= 1.Cn 6.= 1.Cn 5.= 7.Cn 2.= 7.Cn 3.= 5.Cn 3v.= 2k.Cn 1.= 5.Cn u.= 20.Cn 8.= a.Cn 4m.= 1i.Cn 2.= 12.Cn y.= 1x.Cn b.= a.Cn 6.= d.Cn j.= 1m.Cn 6.= a.Cn 1i.= r.Cn 2.= f.Cn 4.= n.Cn 55.= 1o.Cn 2s.= 2b.Cn c.= 8.Cn 2.= 1.Cn 2.= 8.Cn 1.= 2.Cn 1.= u.Cn 1.= 2.Cn 2.= c.Cn 9.= a.Cn 1y.= 8.Cn 2.= 1a.Cn 2.= b.Cn r.= 20.Cn 8.= 2b.Cn d.= 21.Cn 7.= a.Cn 6u.= 9.Cn 1.= 19.Cn 1.= e.Cn a.= t.Cn 3.= w.Cn 2.= m.Cn 1.= e.Cn 21.= 7.Cn 1.= 2.Cn 1.= 18.Cn 3.= 1.Cn 1.= 2.Cn 1.= 9.Cn 8.= a.Cn 6.= 6.Cn 1.= 2.Cn 1.= 11.Cn 1.= 2.Cn 1.= 6.Cn 7.= a.Cn 8m.= p.Cn 7.= h.Cn 1.= 15.Cn 3.= s.Cn 2e.= 1.Cn f.= 1e.Cn d.= pn.Cn 2u.= 33.Cn 1.= 5.Cn b.= 5g.Cn 218.= 2r.Cn d.= uu.Cn 33e.= g7.Cn 6nt.= ft.Cn 7.= v.Cn 1.= a.Cn 4.= 29.Cn 1.= a.Cn 6.= u.Cn 2.= 6.Cn a.= 1y.Cn a.= a.Cn 1.= 7.Cn 1.= l.Cn 5.= j.Cn j4.= 2j.Cn 2t.= 23.Cn 4.= 1l.Cn 7.= h.Cn 1s.= 5.Cn b.= 2.Cn e.= 4qg.Cn 8.= ye.Cn 16.= 9.Cn 6w7.= 4.Cn 1.= 7.Cn 1.= 2.Cn 1.= 83.Cn f.= 1.Cn t.= 3.Cn 2.= 1.Cn e.= 4.Cn 8.= b0.Cn 1s4.= 2z.Cn 5.= d.Cn 3.= 9.Cn 7.= a.Cn 2.= 8.Cn 3mk.= 1a.Cn 2.= n.Cn 9.= 38.Cn 9x.= 1.Cn 50.= d.Cn l.= 1y.Cn 3e.= k.Cn c.= k.Cn c.= 2f.Cn 9.= p.Cn 94.= 1.Cn de.= 2.Cn 84.= 2.Cn 1g.= i4.Cn f.= 5.Cn 1.= f.Cn uo.= v.Cn 6.= 6.Cn 5x.= 7.Cn 1.= h.Cn 2.= 7.Cn 1.= 2.Cn 1.= 5.Cn 5.= 1q.Cn x.= 1.Cn 34.= 19.Cn 3.= e.Cn 2.= a.Cn 4.= 2.Cn 8w.= v.Cn h.= 1m.Cn 5.= 1.Cn cw.= 16.Cn km.= 7.Cn 1.= 4.Cn 1.= 2.Cn 1.= f.Cn 1.= 5h.Cn 2.= g.Cn 15.= 24.Cn 4.= a.Cn 4.= 2.Cn lt.= 1w.Cn 24.= 1p.Cn 5e.= 4.Cn 1.= r.Cn 1.= 2.Cn 1.= 1.Cn 2.= 1.Cn 1.= a.Cn 1.= 4.Cn 1.= 1.Cn 1.= 1.Cn 6.= 1.Cn 4.= 1.Cn 1.= 1.Cn 1.= 1.Cn 1.= 3.Cn 1.= 2.Cn 1.= 1.Cn 2.= 1.Cn 1.= 1.Cn 1.= 1.Cn 1.= 1.Cn 1.= 1.Cn 1.= 2.Cn 1.= 1.Cn 2.= 4.Cn 1.= 7.Cn 1.= 4.Cn 1.= 4.Cn 1.= 1.Cn 1.= a.Cn 1.= h.Cn 5.= 3.Cn 1.= 5.Cn 1.= h.Cn 1g.= 2.Cn 7i.= 18.Cn 4.= 2s.Cn c.= f.Cn 2.= f.Cn 1.= f.Cn 1.= 11.Cn a.= 4u.Cn 1k.= t.Cn d.= 18.Cn 4.= 9.Cn 7.= 2.Cn e.= 6.Cn 4a.= rc.Cn 4.= h.Cn 3.= d.Cn 3.= 3b.Cn 4.= 2n.Cn 6.= c.Cn 4.= 1.Cn f.= c.Cn 4.= 1k.Cn 8.= a.Cn 6.= 14.Cn 8.= u.Cn 2.= 2.Cn 26.= 9g.Cn c',
+    '.= e.Cn 2.= d.Cn 3.= 9.Cn 7.= 1a.Cn 1.= 7.Cn 8.= e.Cn 4.= 9.Cn 7.= 9.Cn 7.= 43.Cn 1.= 1j.Cn 11.= a.Cn xr1.= 9.Cn w.= 37e.Cn 6.= 66.Cn 2.= 4g2.Cn e.= 5rl.Cn f.= ha.Cn 3he.= 3t7.Cn 5.= 38g.Cn f9e8.= 6o.Cn 47bk.=',
+)
+_OLD_BIDIRECTIONAL = (
+    '17.= 1.ET 1.= 1.ET 1.= 1.ES 3h.= 1.ON ab.= 1. i.= s. 2m.= 2. 1r.= h. 28.= g. g.= 4. 2.= 2. 3.= 3. 1.= 1. 27.= 1. 13.= 9. 3r.= 1. 1z.= 1. 12.= 2. 2.= 6. g.= w. 1c.= 1. 13.= 1. 4.= 3. i.= 1. n.= 1. a.= 3. 13.= 1. g.= c. 1.= e. 1.= 3. 1.= 1. q.= 5. m.= a. 3h.= 1.AL 1.NSM f.= 2. f.= 1. f.= 1.BN t.= 3. t.= 1f. 1s.= 1n. 2.= 1d. 2.= f. 1.= s. 2.= 1. 1.= b. 5.= v. 1.= 2. 6.= 2x. 3.= 1. 1h.= 2. i.= 2. 5.= 3. p.= g. 1o.= 1. g.= 1. 18.= 4. 2.= 1. 1.= 1. 25.= 1. z.= 2. l.= 1. 2c.= 3. c.= 2. 7.= 7. 1h.= 1. e.= 1. g.= 1. c.= 2. d.= 7. 1q.= 1. p.= 1. l.= 1. c.= 8. 5.= 1. 3.= 1. 1b.= 1. 7.= 2. q.= 3. 2.= 1. 4.= 2. j.= b. 2.= 1. 1j.= 2. 1.= 1.NSM 6.= 1.NSM m.= 1. 4.= 2. d.= 3. c.= 2. 2.= 1. 10.= 1. g.= 4. 6.= 1. 9.= 2. 4.= 3. 1.= 8. 2.= 2. c.= g. 1.= 1. 2s.= a. 46.= 1. 2.= 1. 2.= 1. 1.= 6. 4.= 1. 7.= 1. 7.= 2. 2.= 1. d.= 1. j.= 1. f.= 2. 3v.= 2. v.= 4. 1q.= 1. 1.= b. 1z.= 1. 5.= 1. 2.= 1. 7.= 3. 4.= 6. q.= 1y. 13.= 1. 5.= 1. 17.= 2. 1.= 4. 2i.= 5. 1w.= 5. 2a.= 6. 7.= 1. 1r.= 1. 1r.= 1. 13.= 1. v.= 1. v.= 1. v.= 1. f.= 1. 13.= 1. l.= 4. v.= q. 2j.= 1. 2.= 6. 2.= 1. hi.= 9. 35.= 8. k.= 1. 7.= 1. 9.= 1. k.= 1.NSM 3j.= 2.L 13.= 1. i.= a. l.= 1. 2w.= 1. c.= 2.L z.= 1. 5.= 1y. a.= v. 1.= c. 4.= c. 4.= 1. 3.= 16. 2.= 5. b.= 18. 4.= q. 6.= b. 3.= 1q. 2.= 1t. 1.= t. 2.= b. 6.= a. 6.= e. 2.= v. 1d.= 25. 3.= 1b. 1.= 38. 8.= 1o. 3.= f. 3.= 1o. 7.= 17. 2.= b. 8.= 17. 5.= 74. 4c.= 4. 2i.= 6. 8f.= 1.WS k.= 1.ON e.= 4. 1.= 7. 5.= 1. 1.= 4. g.= 2.ET e.= 2.ET 4.= d. l.= f. 16.= 6. 1t.= 1.ON 8.= 2. f.= 7. 1d.= 8. 3q.= 1.ET cc.= 1d. 2o.= 14.EN 2q.= 1.EN k.= 1. 7o.= 2. 2.= 1. 2t.= 2. a.= 3b. 4.= 1. 4.= 2. s.= 1. z.= 1. 1.= 1. 4.= 3. 1.= 1. 7.= 2. 1g.= 3. o.= 1. e.= h. s.= 4. g.= 74.ON e8.= 38. 2.= w. 1.= 9p. 5.= 19. 1.= 1. 5.= 1. 2.= 1k. 7.= 2. e.= o. 9.= 7. 1.= 7. 1.= 7. 1.= 7. 1.= 7. 1.= 7. 1.= 7. 1.= 7. 1.= 3i. bi.= 4. 1a.= 2.NSM 71.= 3. 3s.= 18. b.= 1. 19.= 2. 11.= d. 17.= 3. 25.= 4. 1b.= 1. 3b.= 4. 2r.= 2. v.= 1. 52u.= 22. g4m.= 2i. y8.= 9o. k.= 54. 8.= 5n. 5.= 2. 1.= 1. 1.= 5. o.= 1n. 3.= a. 6.= 1k. 8.= 1y. 8.= c. 6.= 38. b.= u. 3.= 26. 1.= b. 4.= x. 1.= 1j. 9.= e. 2.= a. 2.= 2v. o.= s. a.= 6. 2.= 6. 2.= 6. 9.= 7. 1.= 7. 1.= 1o. 4.= 3i. 2.= a. 8mu.= n. 4.= 1d. 6r6.= 2. 1n.= 3. 2.= 2y. 27.= 1.ET 3s.= h. al.= g. 3j.= 1. 19.= 3. g.= a. a.= c. n.= 2. p.= 2.ET 4n.= 1.ET 1.= 1.ET 1.= 1.ES 6h.= 3.BN 4.= c. 1.= q. 1.= j. 1.= 2. 1.= f. 2.= e. y.= 3f. 5.= 3. 4.= 19. 3.= 2g. 1.= d. 3.= 1. 1b.= 1a. 3m.= t. 3.= 1d. f.= s. z.= 1. d.= 3. w.= 17. 5.= u. 1.= 11. 4.= e. 28.= 2. 12.= 28. 2.= a. 6.= 10. 4.= 10. 4.= 14. 8.= 1g. b.= c. 1.= f. 1.= 7. 1.= 2. 1.= b. 1.= f. 1.= 7. 1.= 2. 1v.= 8n. 9.= m. a.= 8. o.= 6. 1.= 16. 1.= 9. 1x.= 6. 2.= 1. 1.= 18. 1.= 2. 3.= 1. 2.= n. 1.= 20. 8.= 9. 1c.= j. 1.= 2. 5.= x. 3.= r. 5.= 1. 1s.= 1k. 4.= k. 2.= 1e. 1.= 2. 5.= 8. 1.= 3. 1.= t. 2.= 3. 4.= a. 7.= 9. 7.= 1s. w.= 13. 4.= c. 9.= 1i. 3.= t. 2.= r. 5.= q. 7.= 4. c.= 7. 28.= 21. 1j.= 1f. d.= 1f. 7.= 1a. 8.= a. 86.= v. 1.= 16. 1.= 3. 2.= 2. 23.= 17. 8.= 16. m.= q. 12.= s. k.= n. 9.= 26. 4.= 10. 9.= 1w. a.= 1. 2.= p. 7.= a. 6.= 1h. 1.= i. 8.= 13. 9.= 2o. 1.= k. b.= i. 1.= 1b. 1q.= 7. 1.= 1. 1.= 4. 1.= f. 1.= b. 6.= 1n. 5.= a. 6.= 4. 1.= 8. 2.= 2. 2.= m. 1.= 7. 1.= 2. 1.= 5. 1.= a. 2.= 2. 2.= 3. 2.= 1. 6.= 1. 5.= 7. 2.= 7. 3.= 5. 3v.= 2k. 1.= 5. u.= 20. 8.= a. 4m.= 1i. 2.= 12. y.= 1x. b.= a. 6.= d. j.= 1m. 6.= a. 1i.= r. 2.= f. 4.= n. 55.= 1o. 2s.= 2b. c.= 8. 2.= 1. 2.= 8. 1.= 2. 1.= u. 1.= 2. 2.= c. 9.= a. 1y.= 8. 2.= 1a. 2.= b. r.= 20. 8.= 2b. d.= 21. 7.= a. 6u.= 9. 1.= 19. 1.= e. a.= t. 3.= w. 2.= m. 1.= e. 21.= 7. 1.= 2. 1.= 18. 3.= 1. 1.= 2. 1.= 9. 8.= a. 6.= 6. 1.= 2. 1.= 11. 1.= 2. 1.= 6. 7.= a. 8m.= p. 7.= h. 1.= 15. 3.= s. 2e.= 1. f.= 1e. d.= pn. 2u.= 33. 1.= 5. b.= 5g. 218.= 2r. d.= uu. 33e.= g7. 6nt.= ft. 7.= v. 1.= a. 4.= 29. 1.= a. 6.= u. 2.= 6. a.= 1y. a.= a. 1.= 7. 1.= l. 5.= j. j4.= 2j. 2t.= 23. 4.= 1l. 7.= h. 1s.= 5. b.= 2. e.= 4qg. 8.= ye. 16.= 9. 6w7.= 4. 1.= 7. 1.= 2. 1.= 83. f.= 1. t.= 3. 2.= 1. e.= 4. 8.= b0. 1s4.= 2z. 5.= d. 3.= 9. 7.= a. 2.= 8. 3mk.= 1a. 2.= n. 9.= 38. 9x.= 1. 50.= d. l.= 1y. 3e.= k. c.= k. c.= 2f. 9.= p. 94.= 1. de.= 2. 1h.= 1.L 1l.= 1.L 1l.= 1.L 1l.= 1.L 1l.= 1.L 6.= 2. 1g.= i4. f.= 5. 1.= f. uo.= v. 6.= 6. 5x.= 7. 1.= h. 2.= 7. 1.= 2. 1.= 5. 5.= 1q. x.= 1. 34.= 19. 3.= e. 2.= a. 4.= 2. 8w.= v. h.= 1m. 5.= 1. cw.= 16. km.= 7. 1.= 4. 1.= 2. 1.= f. 1.= 5h. 2.= g. 15.= 24. 4.= a. 4.= 2. lt.= 1w. 24.= 1p. 5e.= 4. 1.= r. 1.= 2. 1.= 1. 2.= 1. 1.= a. 1.= 4. 1.= 1. 1.= 1. 6.= 1. 4.= 1. 1.= 1. 1.= 1. 1.= 3. 1.= 2. 1.= 1. 2.= 1. 1.= 1. 1.= 1. 1.= 1. 1.= 1. 1.= 2. 1.= 1. 2.= 4. 1.= 7. 1.= 4. 1.= 4. 1.= 1. 1.= a. 1.= h. 5.= 3. 1.= 5. 1.= h. 1g.= 2. 7i.= 18. 4.= 2s. c.= f. 2.= f. 1.= f. 1.= 11. a.= 4u. 1k.= t. d.= 18. 4.= 9. 7.= 2. e.= 6. 4a.= rc. 4.= h. 3.= d. 3.= 3b. 4.= 2n. 6.= c. 4.= 1. f.= c. 4.= 1k. 8.= a. 6.= 14. 8.= u. 2.= 2. 26.= 9g. c.= e. 2.= d. 3.= 9. 7.= 1a. 1.= 7. 8.= e. 4.= 9. 7.= 9. 7.= 43. 1.= 1j. 11.= a. xr1.= 9. w.= 37e. 6.= 66. 2.= 4g2. e.= 5rl. f.= ha. 3he.= 3t7. 5.= 38g. f9e8.= 6o. 47bk.=',
+)
+_OLD_COMBINING = (
+    'nk.= g.0 87.= 1.0 7u.= 1.0 n.= 1.0 a.= 1.0 1.= 1.0 20.= b.0 1n.= a.0 az.= 9.0 9.= 1.0 o.= 4.0 1.= 9.0 1.= 3.0 1.= 5.0 17.= 3.0 1o.= 8.0 16.= o.0 1.= t.0 72.= 1.0 fx.= 1.0 3j.= 1.0 3i.= 2.0 al.= 1.0 an.= 1.0 2a.= 1.0 jz.= 3.0 qd.= 1.0 5j.= 1.0 9n.= 3.0 63.= 2.0 1z.= 1.0 k.= 8.0 2.= 1.0 1c.= e.0 1.= g.0 2t.= 1.0 f.= 1.0 12.= 9.0 1i.= 2.0 1m.= 1.0 b.= 2.0 1v.= 1.0 48.= 3.0 1.= d.0 1.= 7.0 4.= 1.0 6.= 1.0 3.= 2.0 5i.= 1s.0 kr.= 6.0 2da.= 3.0 3x.= 1.0 2o.= w.0 nsf.= 1.0 4.= a.0 w.= 2.0 28.= 2.0 7o.= 1.0 11.= 1.0 47.= 1.0 r.= i.0 1l.= 3.0 11.= 1.0 2n.= 1.0 c.= 1.0 6n.= 1.0 1.= 3.0 2.= 2.0 5.= 2.0 1.= 1.0 1g.= 1.0 6u.= 1.0 g8m.= c.0 r1.= 1.0 6a.= 1.0 45.= 5.0 1aq.= 1.0 1.= 1.0 14.= 3.0 4.= 1.0 4l.= 2.0 fx.= 4.0 ar.= 2.0 28.= 3.0 1y.= b.0 1d.= 4.0 5c.= 1.0 15.= 1.0 e.= 1.0 1l.= 2.0 1x.= 3.0 1c.= 2.0 1q.= 1.0 24.= 1.0 9.= 1.0 2y.= 2.0 4y.= 2.0 28.= 2.0 g.= 1.0 o.= 7.0 3.= 5.0 5p.= 1.0 3.= 1.0 n.= 1.0 2r.= 2.0 6z.= 2.0 3i.= 1.0 3a.= 2.0 37.= 1.0 7h.= 2.0 76.= 2.0 4.= 1.0 4c.= 1.0 2b.= 1.0 i.= 1.0 29.= 1.0 bp.= 1.0 76.= 1.0 1.= 2.0 29.= 1.0 bt.= 2.0 ey5.= 5.0 1n.= 7.0 xl.= 2.0 f58.= 1.0 49v.= 3.0 2pn.= 7.0 1.= h.0 2.= 7.0 1.= 2.0 1.= 5.0 2s.= 1.0 4g.= 7.0 af.= 1.0 1p.= 4.0 e4.= 4.0 rk.= 7.0 31.= 7.0 l705.=',
+)
+_OLD_WIDTH = (
+    'nk.= g.N 2re.= 5.N 36y.= 1.N b4.= 2.N 5p.= 4.N 3.= 1.N 2.= 1.N 7f.= 1.N 71.= 2.N l.= 2.N 1e.= c.N 17.= 1.N j.= 1.N a.= 2.N 1.= 1.N 8.= 2.N h.= 3.N 4.= u.N 1.= 1.N 4.= o.N 5.= 1.N 4.= 2.N s.= 1.N z.= 1.N 1.= 1.N 4.= 3.N 1.= 1.N 1p.= 3.N o.= 1.N e.= 1.N 18.= 2.N ml.= 2.N 1f.= 1.N 4.= 5.N wy.= 4.N 8d.= 3.N 3s.= 18.N b.= 1.N 19.= 2.N 11.= d.N 17.= 3.N 25.= 4.N 1b.= 1.N 3b.= 4.N 2r.= 2.N v.= 1.N 52u.= a.N g6e.= 2i.N 1uo.= t.N fxt.= 2.N 1n.= 3.N 2.= 2y.N mu.= a.N 19.= 2.N mfr.= 5.N b.= 2.N e.= 4qg.N 8.= ye.N 16.= 9.N 6w7.= 4.N 1.= 7.N 1.= 2.N 1.= 83.N f.= 1.N t.= 3.N 2.= 1.N e.= 4.N 8.= b0.N c20.= 1.N 5m.= 1.N 1c.= b.N 5.= u.N 2.= 1m.N 6.= 1p.N 2b.= 3.N d.= 18.N 4.= 9.N 7.= 2.N e.= 6.N 4a.= x.N c.= 9.N 1.= 1y.N 1.= m.N c.= 17.N 4.= 5.N c.= h.N 3.= 1.N 3.= 1z.N 1.= 1.N 1.= 57.N 2.= 1r.N d.= 4.N 1.= o.N i.= 1.N q.= 2.N d.= 1.N 2e.= 2d.N 1c.= 1y.N 6.= 1.N 3.= 3.N 2.= 3.N 4.= 4.N b.= 2.N 7.= 9.N 6b.= c.N 4.= 1.N 7v.= 1b.N 1.= a.N 1.= 55.N 34.= d.N 3.= 9.N 7.= 1a.N 1.= 7.N 8.= e.N 4.= 9.N 7.= 9.N xy6.= 9.N w.= 37e.N 6.= 66.N 2.= 4g2.N e.= 5rl.N f.= ha.N 3he.= 3t7.N 5.= 38g.N f9e8.= 6o.N 47bk.=',
+)
+_OLD_MIRRORED = (
+    '30a.= 4.0 1gd.= 2.0 3dv.= 1.0 2.= 4.0 1.= 2.0 1.= 3.0 u.= 4.0 c1.= 1.1 gs.= 1.0 eb.= 4.0 3.= 2.0 1.= 2.0 e.= 2.0 2.= a.0 17.= 8.0 1530.= 6.0 5.= 2.0 16r9.= 1.0 1l.= 1.0 1l.= 1.0 1l.= 1.0 1l.= 1.0 lags.=',
+)
+_OLD_PARTS = (
+    '467c:2wyy 467o:isz 46cf:dd7 46e7:o8e 46gv:f9z',
+)
+_OLD_NUMBERS = (
+    '1ys:1 1yt:2 1yu:3 1yv:4 1yw: a9x: adf: b3e: bpp: ffo: fiu: fk0: fl4: fs9: ft2: g1y:1000000000000 gg4: ggc: gjo: har:100000000000000000000 inu: iri: jio: ljy: lxi: nf9: o31: rsj: sum: td5: tnl: 1d9n: 1d9v: 1da0: 1dbm: 1dch: 1dcj: 1ddp: 1f7l: 1f7u: 2t4x: 2t7o: 2tb6: 2tcx: 2uy2: 2v0j: 2v0s: 2v18: 2vai: 2vb1: 2vbt: 305s: 31co: 34t7: 3ckt: 468g:',
+)
+_OLD_DECIMALS = '\xb2\xb3\xb9\u1369\u136a\u136b\u136c\u136d\u136e\u136f\u1370\u1371\u2070\u2074\u2075\u2076\u2077\u2078\u2079\u2080\u2081\u2082\u2083\u2084\u2085\u2086\u2087\u2088\u2089'
 
 class _Runs:
     def __init__(self, parts):
@@ -144,6 +167,10 @@ def _load():
             _joined[parts] = chr(at)
 
 def decomposition(chr, /):
+    if "가" <= chr <= "힣":
+        out = []
+        _take_apart(chr, False, out, _parts)
+        return " ".join([f"{ord(x):04X}" for x in out])
     if not _parts:
         _load()
     if chr not in _parts:
@@ -152,7 +179,7 @@ def decomposition(chr, /):
     codes = " ".join([f"{ord(x):04X}" for x in parts])
     return f"<{tag}> {codes}" if tag else codes
 
-def _take_apart(c, compatible, out):
+def _take_apart(c, compatible, out, table):
     n = ord(c)
     if 0xAC00 <= n < 0xD7A4:
         n -= 0xAC00
@@ -161,21 +188,21 @@ def _take_apart(c, compatible, out):
         if n % 28:
             out.append(chr(0x11A7 + n % 28))
         return
-    if c in _parts:
-        tag, parts = _parts[c]
+    if c in table:
+        tag, parts = table[c]
         if compatible or not tag:
             for x in parts:
-                _take_apart(x, compatible, out)
+                _take_apart(x, compatible, out, table)
             return
     out.append(c)
 
-def _decomposed(text, compatible):
+def _decomposed(text, compatible, table):
     out = []
     for c in text:
         if c < "\x80":
             out.append(c)
         else:
-            _take_apart(c, compatible, out)
+            _take_apart(c, compatible, out, table)
     # Marks that follow a character go in the order of their classes.
     i = 0
     while i < len(out):
@@ -190,22 +217,22 @@ def _decomposed(text, compatible):
         i = end
     return out
 
-def _pair(a, b):
+def _pair(a, b, joined):
     x, y = ord(a), ord(b)
     if 0x1100 <= x < 0x1113 and 0x1161 <= y < 0x1176:
         return chr(0xAC00 + ((x - 0x1100) * 21 + (y - 0x1161)) * 28)
     if 0xAC00 <= x < 0xD7A4 and (x - 0xAC00) % 28 == 0 and 0x11A7 < y < 0x11C3:
         return chr(x + y - 0x11A7)
-    return _joined.get(a + b)
+    return joined.get(a + b)
 
-def _composed(chars):
+def _composed(chars, joined):
     out = []
     start = -1
     last = 0
     for c in chars:
         kind = 0 if c < "\u0300" else combining(c)
         if start >= 0 and (last < kind or last == 0 and start == len(out) - 1):
-            both = _pair(out[start], c)
+            both = _pair(out[start], c, joined)
             if both is not None:
                 out[start] = both
                 continue
@@ -222,8 +249,8 @@ def normalize(form, unistr, /):
         return unistr
     if not _parts:
         _load()
-    chars = _decomposed(unistr, "K" in form)
-    return "".join(chars) if form[-1] == "D" else _composed(chars)
+    chars = _decomposed(unistr, "K" in form, _parts)
+    return "".join(chars) if form[-1] == "D" else _composed(chars, _joined)
 
 def is_normalized(form, unistr, /):
     return normalize(form, unistr) == unistr
@@ -239,3 +266,112 @@ def name(chr, default=_NONE, /):
 
 def lookup(name, /):
     raise KeyError(f"undefined character name '{name}'")
+
+class UCD:
+    """The characters as they were in Unicode 3.2"""
+    unidata_version = "3.2.0"
+
+    def __init__(self, made=False):
+        if not made:
+            raise TypeError("cannot create 'unicodedata.UCD' instances")
+        self._category = _Runs(_OLD_CATEGORY)
+        self._bidirectional = _Runs(_OLD_BIDIRECTIONAL)
+        self._combining = _Runs(_OLD_COMBINING)
+        self._width = _Runs(_OLD_WIDTH)
+        self._mirrored = _Runs(_OLD_MIRRORED)
+        self._parts = None
+        self._joined = None
+        self._numbers = None
+
+    def category(self, chr, /):
+        old = self._category.find(chr)
+        return category(chr) if old == "=" else old
+
+    def bidirectional(self, chr, /):
+        old = self._bidirectional.find(chr)
+        return bidirectional(chr) if old == "=" else old
+
+    def combining(self, chr, /):
+        old = self._combining.find(chr)
+        return combining(chr) if old == "=" else int(old)
+
+    def east_asian_width(self, chr, /):
+        old = self._width.find(chr)
+        return east_asian_width(chr) if old == "=" else old
+
+    def mirrored(self, chr, /):
+        old = self._mirrored.find(chr)
+        return mirrored(chr) if old == "=" else int(old)
+
+    def _load(self):
+        if not _parts:
+            _load()
+        changed = {}
+        for piece in "".join(_OLD_PARTS).split(" "):
+            c, _, codes = piece.partition(":")
+            changed[chr(int(c, 36))] = "".join([chr(int(x, 36)) for x in codes.split(",")])
+        parts = {}
+        for c, (tag, text) in _parts.items():
+            if self.category(c) != "Cn":
+                parts[c] = (tag, changed.get(c, text))
+        self._joined = {text: c for text, c in _joined.items() if self.category(c) != "Cn"}
+        self._parts = parts
+
+    def decomposition(self, chr, /):
+        return "" if self.category(chr) == "Cn" else decomposition(chr)
+
+    def normalize(self, form, unistr, /):
+        if form not in ("NFC", "NFD", "NFKC", "NFKD"):
+            raise ValueError("invalid normalization form")
+        if unistr.isascii():
+            return unistr
+        if self._parts is None:
+            self._load()
+        chars = _decomposed(unistr, "K" in form, self._parts)
+        return "".join(chars) if form[-1] == "D" else _composed(chars, self._joined)
+
+    def is_normalized(self, form, unistr, /):
+        return self.normalize(form, unistr) == unistr
+
+    def _known(self, chr):
+        if self._numbers is None:
+            self._numbers = {}
+            for piece in "".join(_OLD_NUMBERS).split(" "):
+                c, _, value = piece.partition(":")
+                self._numbers[int(c, 36)] = value
+        return self._numbers.get(ord(chr))
+
+    def numeric(self, chr, default=_NONE, /):
+        old = self._known(chr)
+        if old:
+            return float(old)
+        if old is None and self.category(chr) != "Cn":
+            return numeric(chr, default)
+        if default is _NONE:
+            raise ValueError("not a numeric character")
+        return default
+
+    def decimal(self, chr, default=_NONE, /):
+        if chr in _OLD_DECIMALS:
+            return digit(chr)
+        if self._known(chr) is None and self.category(chr) != "Cn":
+            return decimal(chr, default)
+        if default is _NONE:
+            raise ValueError("not a decimal")
+        return default
+
+    def digit(self, chr, default=_NONE, /):
+        # CPython takes this one from the new characters.
+        return digit(chr, default)
+
+    def name(self, chr, default=_NONE, /):
+        if self.category(chr) != "Cn":
+            return name(chr, default)
+        if default is _NONE:
+            raise ValueError("no such name")
+        return default
+
+    def lookup(self, name, /):
+        return lookup(name)
+
+ucd_3_2_0 = UCD(True)

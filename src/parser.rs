@@ -11,6 +11,12 @@ pub struct Parser {
     pos: usize,
     // The number of the next expression, function or class.
     pub next_id: usize,
+    // The type parameters of what is around, each with the name of its variable. One without is hidden by a parameter.
+    around: Vec<Vec<(Sym, Option<Sym>)>>,
+    // Statements that go before the one of the module that this is in
+    before: Vec<Stmt>,
+    // How many type parameters there were, or None to leave them out
+    types: Option<usize>,
 }
 
 const KEYWORDS: [&str; 32] = [
@@ -24,14 +30,27 @@ fn is_keyword(s: &str) -> bool {
 }
 
 pub fn parse(src: &str, first_id: usize) -> P<(Vec<Stmt>, usize)> {
-    let mut p = Parser { toks: tokenize(src, 1, false)?, pos: 0, next_id: first_id };
+    parse_with(src, first_id, true)
+}
+
+// As the program is written, or with what stands for its type parameters
+pub fn parse_with(src: &str, first_id: usize, types: bool) -> P<(Vec<Stmt>, usize)> {
+    let mut p = Parser {
+        toks: tokenize(src, 1, false)?, pos: 0, next_id: first_id, around: Vec::new(), before: Vec::new(), types: if types { Some(0) } else { None },
+    };
     let mut out = Vec::new();
     while !matches!(p.peek(), Tok::Eof) {
         if matches!(p.peek(), Tok::Newline) {
             p.advance();
             continue;
         }
+        let at = out.len();
         p.statement(&mut out)?;
+        if !p.before.is_empty() {
+            let rest = out.split_off(at);
+            out.append(&mut p.before);
+            out.extend(rest);
+        }
     }
     Ok((out, p.next_id))
 }
@@ -56,6 +75,53 @@ fn augmented(op: &str) -> Option<&'static str> {
     Some(found)
 }
 
+// Whether a block of `except*` has a statement that would leave it
+fn star_exits(body: &Vec<Stmt>, in_loop: bool) -> bool {
+    body.iter().any(|s| match &s.k {
+        St::Return(_) => true,
+        St::Break | St::Continue => !in_loop,
+        St::While(_, a, b) | St::For(_, _, a, b, _) => star_exits(a, true) || star_exits(b, in_loop),
+        St::If(_, a, b) => star_exits(a, in_loop) || star_exits(b, in_loop),
+        St::With(_, a, _) => star_exits(a, in_loop),
+        St::Try(a, handlers, b, c) => star_exits(a, in_loop) || star_exits(b, in_loop) || star_exits(c, in_loop)
+            || handlers.iter().any(|h| star_exits(&h.body, in_loop)),
+        St::Match(_, cases) => cases.iter().any(|c| star_exits(&c.body, in_loop)),
+        _ => false,
+    })
+}
+
+// What an expression is called where it can't be assigned to
+fn describe(e: &Expr) -> &'static str {
+    match &e.k {
+        Ex::Int(_) | Ex::Big(_, _) | Ex::Float(_) | Ex::Imag(_) | Ex::Str(_) | Ex::Bytes(_) => "literal",
+        Ex::FStr(_) => "f-string expression",
+        Ex::Bool(true) => "True",
+        Ex::Bool(false) => "False",
+        Ex::None => "None",
+        Ex::Ellipsis => "ellipsis",
+        Ex::Name(_) => "name",
+        Ex::List(_) => "list",
+        Ex::Tuple(_) => "tuple",
+        Ex::Set(_) => "set display",
+        Ex::Dict(_) => "dict literal",
+        Ex::Bin(_, _, _) | Ex::Un(_, _) | Ex::And(_) | Ex::Or(_) => "expression",
+        Ex::Cmp(_, _) => "comparison",
+        Ex::Call(_, _) => "function call",
+        Ex::Star(_) => "starred",
+        Ex::Attr(_, _) => "attribute",
+        Ex::Index(_, _) | Ex::Slice(_, _, _) => "subscript",
+        Ex::Lambda(_) => "lambda",
+        Ex::IfExp(_, _, _) => "conditional expression",
+        Ex::Comp(CompKind::List, _, _, _) => "list comprehension",
+        Ex::Comp(CompKind::Set, _, _, _) => "set comprehension",
+        Ex::Comp(CompKind::Dict, _, _, _) => "dict comprehension",
+        Ex::Comp(CompKind::Gen, _, _, _) => "generator expression",
+        Ex::Yield(_) | Ex::YieldFrom(_) => "yield expression",
+        Ex::Await(_) => "await expression",
+        Ex::Walrus(_, _) => "named expression",
+    }
+}
+
 impl Parser {
     fn peek(&self) -> &Tok {
         &self.toks[self.pos].tok
@@ -77,6 +143,7 @@ impl Parser {
     }
 
     fn err<T>(&self, msg: &str) -> P<T> {
+        crate::lexer::set_place(Some(self.toks[self.pos].at));
         Err(format!("line {}: {}", self.line(), msg))
     }
 
@@ -105,11 +172,27 @@ impl Parser {
     }
 
     fn need(&mut self, s: &str) -> P<()> {
-        if self.op(s) { Ok(()) } else { self.err(&format!("expected '{}'", s)) }
+        if self.op(s) {
+            return Ok(());
+        }
+        if s == ":" || s == "(" {
+            return self.err(&format!("expected '{}'", s));
+        }
+        if matches!(s, ")" | "]" | "}") && self.starts_expr() && !self.is_op("*") {
+            let start = self.pos;
+            let id = self.next_id;
+            let fits = self.expr().is_ok();
+            self.pos = start;
+            self.next_id = id;
+            if fits {
+                return self.err("invalid syntax. Perhaps you forgot a comma?");
+            }
+        }
+        self.err("invalid syntax")
     }
 
     fn need_kw(&mut self, s: &str) -> P<()> {
-        if self.kw(s) { Ok(()) } else { self.err(&format!("expected '{}'", s)) }
+        if self.kw(s) { Ok(()) } else { self.err("invalid syntax") }
     }
 
     fn name(&mut self) -> P<Sym> {
@@ -120,7 +203,7 @@ impl Parser {
                 return Ok(s);
             }
         }
-        self.err("invalid syntax: expected a name")
+        self.err("invalid syntax")
     }
 
     fn id(&mut self) -> usize {
@@ -134,7 +217,31 @@ impl Parser {
 
     // Statements
 
-    fn block(&mut self) -> P<Vec<Stmt>> {
+    // `what` is the statement that it belongs to, for an error, and `line` that of its start.
+    fn block_of(&mut self, what: &str, line: usize) -> P<Vec<Stmt>> {
+        // After some words only a colon can come.
+        let made = self.block(matches!(what, "function definition" | "'try' statement" | "'else' statement" | "'finally' statement"));
+        match made {
+            Err(e) if e.ends_with(": expected an indented block") => Err(format!("{} after {} on line {}", e, what, line)),
+            other => other,
+        }
+    }
+
+    // `else:` or `finally:` and its block
+    fn word_block(&mut self) -> P<Vec<Stmt>> {
+        let line = self.line();
+        let word = match self.peek() {
+            Tok::Name(n) => n.clone(),
+            _ => String::new(),
+        };
+        self.advance();
+        self.block_of(&format!("'{}' statement", word), line)
+    }
+
+    fn block(&mut self, forced: bool) -> P<Vec<Stmt>> {
+        if !self.is_op(":") && !matches!(self.peek(), Tok::Newline | Tok::Eof) && !forced {
+            return self.err("invalid syntax");
+        }
         self.need(":")?;
         let mut out = Vec::new();
         if !matches!(self.peek(), Tok::Newline) {
@@ -166,12 +273,12 @@ impl Parser {
         let k = match word.as_str() {
             "if" => {
                 self.advance();
-                self.if_rest()?
+                self.if_rest("if")?
             }
             "while" => {
                 self.advance();
                 let c = self.named()?;
-                let body = self.block()?;
+                let body = self.block_of("'while' statement", line)?;
                 St::While(c, body, self.orelse()?)
             }
             "for" => {
@@ -251,41 +358,58 @@ impl Parser {
                 Ok(())
             }
             Tok::Eof => Ok(()),
-            _ => self.err("invalid syntax"),
+            _ => {
+                if let Some(St::Expr(Expr { k: Ex::Name(n), .. })) = out.last().map(|s| &s.k) {
+                    if (n.is("print") || n.is("exec")) && self.starts_expr() {
+                        return self.err(&format!("Missing parentheses in call to '{0}'. Did you mean {0}(...)?", n.text()));
+                    }
+                }
+                self.err("invalid syntax")
+            }
         }
     }
 
-    fn if_rest(&mut self) -> P<St> {
+    fn if_rest(&mut self, word: &str) -> P<St> {
+        let line = self.line();
         let c = self.named()?;
-        let then = self.block()?;
+        let then = self.block_of(&format!("'{}' statement", word), line)?;
         let line = self.line();
         if self.kw("elif") {
-            let k = self.if_rest()?;
+            let k = self.if_rest("elif")?;
             return Ok(St::If(c, then, vec![Stmt { line, k }]));
         }
         Ok(St::If(c, then, self.orelse()?))
     }
 
     fn orelse(&mut self) -> P<Vec<Stmt>> {
-        if self.kw("else") { self.block() } else { Ok(Vec::new()) }
+        if self.is_kw("else") { self.word_block() } else { Ok(Vec::new()) }
     }
 
     fn for_rest(&mut self, is_async: bool) -> P<St> {
         let target = self.target_list()?;
         self.need_kw("in")?;
+        let line = self.line();
         let iter = self.star_list()?;
-        let body = self.block()?;
+        let body = self.block_of("'for' statement", line)?;
         Ok(St::For(target, iter, body, self.orelse()?, is_async))
     }
 
     fn try_rest(&mut self) -> P<St> {
-        let body = self.block()?;
+        let line = self.line();
+        let body = self.block_of("'try' statement", line)?;
         let mut handlers = Vec::new();
         let mut star = false;
         while self.is_kw("except") {
             let line = self.line();
             self.advance();
+            let was = star;
             star = self.op("*");
+            if star != was && !handlers.is_empty() {
+                return self.err("cannot have both 'except' and 'except*' on the same 'try'");
+            }
+            if star && self.is_op(":") {
+                return self.err("expected one or more exception types");
+            }
             let mut typ = None;
             let mut name = None;
             if !self.is_op(":") {
@@ -303,11 +427,11 @@ impl Parser {
                     name = Some(self.name()?);
                 }
             }
-            let body = self.block()?;
+            let body = self.block_of(if star { "'except*' statement" } else { "'except' statement" }, line)?;
             handlers.push(Handler { line, typ, name, body });
         }
         let orelse = self.orelse()?;
-        let last = if self.kw("finally") { self.block()? } else { Vec::new() };
+        let last = if self.is_kw("finally") { self.word_block()? } else { Vec::new() };
         if handlers.is_empty() && last.is_empty() {
             return self.err("expected 'except' or 'finally' block");
         }
@@ -333,7 +457,7 @@ impl Parser {
         let n = self.next_id;
         let line = handlers[0].line;
         let mut out = self.snippet(line, &format!(
-            "from _groups import wrap as _eg{0}w, split as _eg{0}s, finish as _eg{0}f\n_eg{0}g = _eg{0}w(_eg{0}x)\n_eg{0}r = []\n", n))?;
+            "from _groups import split as _eg{0}s, finish as _eg{0}f\n_eg{0}g = _eg{0}x\n_eg{0}r = []\n", n))?;
         for h in handlers {
             let typ = match h.typ {
                 Some(typ) => typ,
@@ -344,16 +468,23 @@ impl Parser {
                 None => format!("_eg{}e", n),
             };
             let mut part = self.snippet(h.line, &format!(
-                "_eg{0}m, _eg{0}g = _eg{0}s(_eg{0}g, None)\nif _eg{0}m is not None:\n    try:\n        {1} = _eg{0}m\n    except BaseException as _eg{0}y:\n        _eg{0}r.append((_eg{0}m, _eg{0}y))\n",
+                "_eg{0}m, _eg{0}g = _eg{0}s(_eg{0}g, None)\nif _eg{0}m is not None:\n    _eg{0}a = False\n    _eg{0}c = _eg{0}m.__context__\n    try:\n        try:\n            raise _eg{0}m\n        except BaseException as {1}:\n            _eg{0}m.__context__ = _eg{0}c\n    except BaseException as _eg{0}y:\n        _eg{0}r.append((_eg{0}m, _eg{0}y, _eg{0}a))\n",
                 n, name))?;
             if let St::Assign(_, e) = &mut part[0].k {
                 if let Ex::Call(_, args) = &mut e.k {
                     args[1].value = typ;
                 }
             }
+            if star_exits(&h.body, false) {
+                return Err(format!("line {}: 'break', 'continue' and 'return' cannot appear in an except* block", h.line));
+            }
+            let mut body = h.body;
+            self.mark_raises(&mut body, n)?;
             if let St::If(_, then, _) = &mut part[1].k {
-                if let St::Try(body, _, _, _) = &mut then[0].k {
-                    body.extend(h.body);
+                if let St::Try(outer, _, _, _) = &mut then[2].k {
+                    if let St::Try(_, handlers, _, _) = &mut outer[0].k {
+                        handlers[0].body.extend(body);
+                    }
                 }
             }
             out.extend(part);
@@ -361,6 +492,35 @@ impl Parser {
         out.extend(self.snippet(line, &format!("_eg{0}f(_eg{0}x, _eg{0}g, _eg{0}r)\n", n))?);
         let typ = self.make(line, Ex::Name(sym("BaseException")));
         Ok(Handler { line, typ: Some(typ), name: Some(sym(&format!("_eg{}x", n))), body: out })
+    }
+
+    // A `raise` alone gives the part of the group again, which `raise e` doesn't: it notes that.
+    fn mark_raises(&mut self, body: &mut Vec<Stmt>, n: usize) -> P<()> {
+        let mut i = 0;
+        while i < body.len() {
+            let line = body[i].line;
+            match &mut body[i].k {
+                St::Raise(None, _) => {
+                    let mark = self.snippet(line, &format!("_eg{}a = True\n", n))?;
+                    for s in mark {
+                        body.insert(i, s);
+                        i += 1;
+                    }
+                }
+                St::If(_, a, b) | St::While(_, a, b) | St::For(_, _, a, b, _) => {
+                    self.mark_raises(a, n)?;
+                    self.mark_raises(b, n)?;
+                }
+                St::With(_, a, _) => self.mark_raises(a, n)?,
+                St::Try(a, _, b, _) => {
+                    self.mark_raises(a, n)?;
+                    self.mark_raises(b, n)?;
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        Ok(())
     }
 
     fn with_rest(&mut self, is_async: bool) -> P<St> {
@@ -371,14 +531,16 @@ impl Parser {
             self.advance();
             if let Ok(items) = self.with_items(true) {
                 if self.op(")") && self.is_op(":") {
-                    return Ok(St::With(items, self.block()?, is_async));
+                    let line = self.line();
+                    return Ok(St::With(items, self.block_of("'with' statement", line)?, is_async));
                 }
             }
             self.pos = start;
             self.next_id = start_id;
         }
+        let line = self.line();
         let items = self.with_items(false)?;
-        Ok(St::With(items, self.block()?, is_async))
+        Ok(St::With(items, self.block_of("'with' statement", line)?, is_async))
     }
 
     fn with_items(&mut self, inside: bool) -> P<Vec<(Expr, Option<Expr>)>> {
@@ -393,56 +555,206 @@ impl Parser {
         }
     }
 
-    fn type_params(&mut self) -> P<()> {
-        if self.is_op("[") {
-            let mut depth = 0;
-            loop {
-                if self.is_op("[") {
-                    depth += 1;
-                } else if self.is_op("]") {
-                    depth -= 1;
+    // The type parameters after a name, as in `[T: int = bool, *Ts, **P]`. Each becomes a variable of the module with a
+    // name that the program can't write, and stands for that until the caller takes the last of `around` away.
+    fn type_params(&mut self) -> P<Vec<Expr>> {
+        self.around.push(Vec::new());
+        if !self.is_op("[") {
+            return Ok(Vec::new());
+        }
+        let start = self.pos;
+        let mut depth = 0;
+        let mut names: Vec<(Sym, Option<Sym>)> = Vec::new();
+        loop {
+            // A name after `[` or `,`, perhaps with stars: not the one in `*Ts = *tuple[int]`
+            let mut before = self.pos;
+            if before > start && matches!(self.toks[before - 1].tok, Tok::Op("*" | "**")) {
+                before -= 1;
+            }
+            let first = depth == 1 && before > start && matches!(self.toks[before - 1].tok, Tok::Op("[" | ","));
+            let name = match self.peek() {
+                Tok::Name(n) if first && !is_keyword(n) => Some(sym(n)),
+                _ => None,
+            };
+            if let (Some(name), Some(count)) = (name, self.types) {
+                if names.iter().any(|(n, _)| *n == name) {
+                    return self.err(&format!("duplicate type parameter '{}'", name.text()));
                 }
-                if matches!(self.peek(), Tok::Eof) {
-                    return self.err("invalid syntax");
-                }
-                self.advance();
-                if depth == 0 {
-                    break;
-                }
+                names.push((name, Some(sym(&format!("type%{}%{}", name.text(), count)))));
+                self.types = Some(count + 1);
+            }
+            if self.is_op("[") || self.is_op("(") || self.is_op("{") {
+                depth += 1;
+            } else if self.is_op("]") || self.is_op(")") || self.is_op("}") {
+                depth -= 1;
+            }
+            if matches!(self.peek(), Tok::Eof) {
+                return self.err("invalid syntax");
+            }
+            self.advance();
+            if depth == 0 {
+                break;
             }
         }
-        Ok(())
+        if self.types.is_none() {
+            return Ok(Vec::new());
+        }
+        if self.pos == start + 2 {
+            return self.err("Type parameter list cannot be empty");
+        }
+        self.pos = start + 1;
+        if let Some(last) = self.around.last_mut() {
+            *last = names.clone();
+        }
+        let line = self.line();
+        let maker = self.typing(line, "_type_param");
+        let mut out = Vec::new();
+        let mut has_default = false;
+        for (name, hidden) in names {
+            let mut kind = if self.op("*") { 2 } else if self.op("**") { 3 } else { 0 };
+            self.name()?;
+            let mut bound = self.make(line, Ex::None);
+            if self.is_op(":") {
+                if kind > 0 {
+                    return self.err(&format!("cannot use bound with {}", if kind == 2 { "TypeVarTuple" } else { "ParamSpec" }));
+                }
+                self.advance();
+                let e = self.expr()?;
+                if matches!(e.k, Ex::Tuple(_)) {
+                    kind = 1;
+                }
+                bound = self.later(line, e);
+            }
+            let mut default = self.make(line, Ex::None);
+            if self.op("=") {
+                let e = if kind == 2 { self.star_expr()? } else { self.expr()? };
+                let e = match e.k {
+                    Ex::Star(x) => {
+                        // `*Ts = *tuple[int]` has the one item of `(*tuple[int],)`.
+                        let item = self.make(line, Ex::Star(x));
+                        let all = self.make(line, Ex::Tuple(vec![item]));
+                        let first = self.make(line, Ex::Int(0));
+                        self.make(line, Ex::Index(Box::new(all), Box::new(first)))
+                    }
+                    k => Expr { k, ..e },
+                };
+                default = self.later(line, e);
+                has_default = true;
+            } else if has_default {
+                return self.err(&format!("non-default type parameter '{}' follows default type parameter", name.text()));
+            }
+            if !self.op(",") && !self.is_op("]") {
+                return self.err("invalid syntax");
+            }
+            if let Some(hidden) = hidden {
+                let shown = self.make(line, Ex::Str(Rc::new(name.text().to_string())));
+                let kind = self.make(line, Ex::Int(kind));
+                let func = self.make(line, Ex::Name(maker));
+                let args = vec![shown, kind, bound, default].into_iter().map(|value| Arg { kind: ArgKind::Pos, value }).collect();
+                let value = self.make(line, Ex::Call(Box::new(func), args));
+                let target = self.make(line, Ex::Name(hidden));
+                self.before.push(Stmt { line, k: St::Assign(vec![target], value) });
+                out.push(self.make(line, Ex::Name(hidden)));
+            }
+        }
+        self.need("]")?;
+        Ok(out)
+    }
+
+    // A function of the library's `typing`, under a name that the program can't write
+    fn typing(&mut self, line: usize, name: &str) -> Sym {
+        let other = sym(&format!("type%{}%", name));
+        self.before.push(Stmt { line, k: St::From(0, "typing".to_string(), vec![(sym(name), Some(other))]) });
+        other
+    }
+
+    // `lambda: e`
+    fn later(&mut self, line: usize, e: Expr) -> Expr {
+        let def = Def {
+            name: sym("<lambda>"), line, id: self.id(), params: Vec::new(), returns: None, decorators: Vec::new(),
+            body: vec![Stmt { line, k: St::Return(Some(e)) }], is_async: false, types: Vec::new(),
+        };
+        self.make(line, Ex::Lambda(Rc::new(def)))
+    }
+
+    // What a name stands for where type parameters may be around
+    fn known(&self, name: Sym) -> Sym {
+        for names in self.around.iter().rev() {
+            if let Some((_, hidden)) = names.iter().find(|(n, _)| *n == name) {
+                return hidden.unwrap_or(name);
+            }
+        }
+        name
+    }
+
+    fn copies(&mut self, types: &Vec<Expr>) -> Vec<Expr> {
+        let mut out = Vec::new();
+        for x in types.iter() {
+            if let Ex::Name(n) = &x.k {
+                let n = *n;
+                out.push(self.make(x.line, Ex::Name(n)));
+            }
+        }
+        out
     }
 
     fn def_rest(&mut self, line: usize, decorators: Vec<Expr>, is_async: bool) -> P<Rc<Def>> {
         let name = self.name()?;
-        self.type_params()?;
+        let types = self.type_params()?;
         self.need("(")?;
         let params = self.params(")", true)?;
         self.need(")")?;
         let returns = if self.op("->") { Some(self.star_list()?) } else { None };
-        let body = self.block()?;
-        Ok(Rc::new(Def { name, line, id: self.id(), params, returns, decorators, body, is_async }))
+        // A parameter may have the name of a type parameter.
+        self.around.push(params.iter().map(|p| (p.name, None)).collect());
+        let body = self.block_of("function definition", line)?;
+        self.around.pop();
+        self.around.pop();
+        Ok(Rc::new(Def { name, line, id: self.id(), params, returns, decorators, body, is_async, types }))
     }
 
     fn params(&mut self, end: &str, typed: bool) -> P<Vec<Param>> {
         let mut out: Vec<Param> = Vec::new();
         let mut kind = ParamKind::Normal;
         while !self.is_op(end) {
+            if matches!(out.last(), Some(p) if p.kind == ParamKind::VarKw) {
+                return self.err("arguments cannot follow var-keyword argument");
+            }
             if self.op("/") {
+                if out.iter().any(|p| p.kind == ParamKind::PosOnly) {
+                    return self.err("/ may appear only once");
+                }
+                if kind == ParamKind::KwOnly {
+                    return self.err("/ must be ahead of *");
+                }
+                if out.is_empty() {
+                    return self.err(if matches!(self.peek(), Tok::Op(",")) { "at least one argument must precede /" } else { "invalid syntax" });
+                }
                 for p in out.iter_mut() {
                     p.kind = ParamKind::PosOnly;
                 }
             } else if self.op("*") {
+                if kind == ParamKind::KwOnly {
+                    return self.err("* argument may appear only once");
+                }
                 kind = ParamKind::KwOnly;
+                if self.is_op(end) || self.is_op(",") && matches!(self.peek_at(1), Tok::Op(o) if *o == end || *o == "**") {
+                    return self.err("named arguments must follow bare *");
+                }
                 if !self.is_op(",") {
                     let name = self.name()?;
                     let typ = if typed && self.op(":") { Some(self.star_expr()?) } else { None };
+                    if self.is_op("=") {
+                        return self.err("var-positional argument cannot have default value");
+                    }
                     out.push(Param { name, kind: ParamKind::VarPos, default: None, typ });
                 }
             } else if self.op("**") {
                 let name = self.name()?;
                 let typ = if typed && self.op(":") { Some(self.expr()?) } else { None };
+                if self.is_op("=") {
+                    return self.err("var-keyword argument cannot have default value");
+                }
                 out.push(Param { name, kind: ParamKind::VarKw, default: None, typ });
             } else {
                 let name = self.name()?;
@@ -462,12 +774,37 @@ impl Parser {
 
     fn class_rest(&mut self, line: usize, decorators: Vec<Expr>) -> P<Rc<Class>> {
         let name = self.name()?;
-        self.type_params()?;
+        let types = self.type_params()?;
         let mut bases = Vec::new();
         if self.op("(") {
             bases = self.args()?;
         }
-        let body = self.block()?;
+        let mut body = self.block_of("class definition", line)?;
+        if !types.is_empty() {
+            // It comes from Generic[T] as well.
+            let generic = self.typing(line, "Generic");
+            let mut items = self.copies(&types);
+            for (i, s) in self.before.iter().rev().skip(1).take(types.len()).enumerate() {
+                // `Generic[*Ts]`
+                if let St::Assign(_, Expr { k: Ex::Call(_, args), .. }) = &s.k {
+                    if matches!(&args[1].value.k, Ex::Int(2)) {
+                        let at = types.len() - 1 - i;
+                        let x = items.remove(at);
+                        items.insert(at, Expr { line, id: x.id, k: Ex::Star(Box::new(x)) });
+                    }
+                }
+            }
+            let on = self.make(line, Ex::Name(generic));
+            let given = self.make(line, Ex::Tuple(items));
+            let base = self.make(line, Ex::Index(Box::new(on), Box::new(given)));
+            let at = bases.iter().take_while(|b| matches!(b.kind, ArgKind::Pos | ArgKind::Star)).count();
+            bases.insert(at, Arg { kind: ArgKind::Pos, value: base });
+            let target = self.make(line, Ex::Name(sym("__type_params__")));
+            let value = self.make(line, Ex::Tuple(types));
+            let at = if matches!(body.first(), Some(Stmt { k: St::Expr(Expr { k: Ex::Str(_), .. }), .. })) { 1 } else { 0 };
+            body.insert(at, Stmt { line, k: St::Assign(vec![target], value) });
+        }
+        self.around.pop();
         Ok(Rc::new(Class { name, line, id: self.id(), bases, decorators, body }))
     }
 
@@ -529,9 +866,8 @@ impl Parser {
                 first
             };
             let guard = if self.kw("if") { Some(self.named()?) } else { None };
-            let _ = line;
-            let body = self.block()?;
-            cases.push(Case { pattern, guard, body });
+            let body = self.block_of("'case' statement", line)?;
+            cases.push(Case { line, pattern, guard, body });
         }
         if matches!(self.peek(), Tok::Dedent) {
             self.advance();
@@ -554,6 +890,12 @@ impl Parser {
             out = Pattern::Or(items);
         }
         if self.kw("as") {
+            if matches!(self.peek(), Tok::Name(n) if n.as_str() == "_") {
+                return self.err("cannot use '_' as a target");
+            }
+            if !matches!(self.peek(), Tok::Name(n) if !is_keyword(n)) || matches!(self.peek_at(1), Tok::Op("." | "(" | "[")) {
+                return self.err("invalid syntax");
+            }
             let n = self.name()?;
             out = Pattern::As(Box::new(out), n);
         }
@@ -582,7 +924,8 @@ impl Parser {
                 return Ok(Pattern::Seq(Vec::new()));
             }
             let first = self.pattern()?;
-            if self.op(")") {
+            if self.is_op(")") && !matches!(first, Pattern::Rest(_)) {
+                self.advance();
                 return Ok(first);
             }
             self.need(",")?;
@@ -594,10 +937,17 @@ impl Parser {
             let mut items = Vec::new();
             let mut rest = None;
             while !self.is_op("}") {
+                if rest.is_some() {
+                    return self.err("invalid syntax");
+                }
                 if self.op("**") {
-                    rest = Some(self.name()?);
+                    let n = self.name()?;
+                    if n.is("_") {
+                        return self.err("invalid syntax");
+                    }
+                    rest = Some(n);
                 } else {
-                    let key = self.pattern_value()?;
+                    let key = self.pattern_value("mapping pattern keys")?;
                     self.need(":")?;
                     items.push((key, self.pattern()?));
                 }
@@ -631,6 +981,9 @@ impl Parser {
                         self.advance();
                         named.push((n, self.pattern()?));
                     } else {
+                        if !named.is_empty() {
+                            return self.err("positional patterns follow keyword patterns");
+                        }
                         items.push(self.pattern()?);
                     }
                     if !self.op(",") {
@@ -641,16 +994,34 @@ impl Parser {
                 return Ok(Pattern::Class(e, items, named));
             }
         }
-        Ok(Pattern::Value(self.pattern_value()?))
+        Ok(Pattern::Value(self.pattern_value("patterns")?))
     }
 
     // A literal, which may be a sum such as `1 + 2j`, or a dotted name.
-    fn pattern_value(&mut self) -> P<Expr> {
+    fn pattern_value(&mut self, what: &str) -> P<Expr> {
         let line = self.line();
         let a = self.unary()?;
+        let number = if let Ex::Un("-", x) = &a.k { x } else { &a };
+        let is_real = matches!(number.k, Ex::Int(_) | Ex::Big(_, _) | Ex::Float(_));
+        let is_named = |mut e: &Expr| {
+            while let Ex::Attr(x, _) = &e.k {
+                e = x;
+            }
+            matches!(e.k, Ex::Name(_))
+        };
+        if !is_real && !matches!(number.k, Ex::Imag(_)) && !(matches!(a.k, Ex::Attr(_, _)) && is_named(&a))
+            && !matches!(a.k, Ex::Str(_) | Ex::Bytes(_) | Ex::None | Ex::Bool(_)) {
+            return self.err(&if let Ex::FStr(_) = a.k { format!("{} may only match literals and attribute lookups", what) } else { "invalid syntax".to_string() });
+        }
+        if (self.is_op("+") || self.is_op("-")) && !is_real {
+            return self.err("real number required in complex literal");
+        }
         if self.is_op("+") || self.is_op("-") {
             let op = if self.op("+") { "+" } else { self.advance(); "-" };
             let b = self.unary()?;
+            if !matches!(b.k, Ex::Imag(_)) {
+                return self.err(if let Ex::Un(_, _) = b.k { "invalid syntax" } else { "imaginary number required in complex literal" });
+            }
             return Ok(self.make(line, Ex::Bin(Box::new(a), op, Box::new(b))));
         }
         Ok(a)
@@ -731,12 +1102,12 @@ impl Parser {
             }
             "del" => {
                 self.advance();
-                let mut out = vec![self.target()?];
+                let mut out = vec![self.removed()?];
                 while self.op(",") {
                     if self.ends_simple() {
                         break;
                     }
-                    out.push(self.target()?);
+                    out.push(self.removed()?);
                 }
                 return Ok(St::Del(out));
             }
@@ -757,22 +1128,43 @@ impl Parser {
                 return self.from_rest();
             }
             "type" => {
-                // `type Name = ..` only matters to type checkers.
+                // `type Name = ..`
                 if matches!(self.peek_at(1), Tok::Name(n) if !is_keyword(n)) && matches!(self.peek_at(2), Tok::Op("=" | "[")) {
                     let line = self.line();
                     self.advance();
                     let n = self.name()?;
-                    self.type_params()?;
+                    let types = self.type_params()?;
                     self.need("=")?;
-                    self.expr()?;
-                    let target = self.make(line, Ex::Name(n));
-                    let value = self.make(line, Ex::None);
+                    let value = self.expr()?;
+                    self.around.pop();
+                    let target = self.make(line, Ex::Name(self.known(n)));
+                    if self.types.is_none() {
+                        let value = self.make(line, Ex::None);
+                        return Ok(St::Assign(vec![target], value));
+                    }
+                    let maker = self.typing(line, "_type_alias");
+                    let func = self.make(line, Ex::Name(maker));
+                    let shown = self.make(line, Ex::Str(Rc::new(n.text().to_string())));
+                    let value = self.later(line, value);
+                    let types = self.make(line, Ex::Tuple(types));
+                    let args = vec![shown, value, types].into_iter().map(|value| Arg { kind: ArgKind::Pos, value }).collect();
+                    let value = self.make(line, Ex::Call(Box::new(func), args));
                     return Ok(St::Assign(vec![target], value));
                 }
             }
             _ => {}
         }
+        if matches!(self.peek_at(1), Tok::Op(":=")) {
+            return self.err("invalid syntax");
+        }
         let first = self.star_list()?;
+        if self.is_op(":") {
+            match &first.k {
+                Ex::Name(_) | Ex::Attr(_, _) | Ex::Index(_, _) => {}
+                Ex::Tuple(_) | Ex::List(_) => return self.err(&format!("only single target (not {}) can be annotated", describe(&first))),
+                _ => return self.err("illegal target for annotation"),
+            }
+        }
         if self.op(":") {
             let typ = self.expr()?;
             let v = if self.op("=") { Some(self.value_list()?) } else { None };
@@ -780,6 +1172,9 @@ impl Parser {
         }
         if let Tok::Op(op) = self.peek() {
             if let Some(op) = augmented(op) {
+                if !matches!(first.k, Ex::Name(_) | Ex::Attr(_, _) | Ex::Index(_, _)) {
+                    return self.err(&format!("'{}' is an illegal expression for augmented assignment", describe(&first)));
+                }
                 self.advance();
                 return Ok(St::Aug(first, op, self.value_list()?));
             }
@@ -789,6 +1184,9 @@ impl Parser {
         }
         let mut items = vec![first];
         while self.op("=") {
+            if matches!(self.peek_at(1), Tok::Op(":=")) {
+                return self.err("invalid syntax");
+            }
             items.push(self.value_list()?);
         }
         let v = match items.pop() {
@@ -796,22 +1194,37 @@ impl Parser {
             None => return self.err("invalid syntax"),
         };
         for t in items.iter() {
-            self.check_target(t)?;
+            if matches!(t.k, Ex::Yield(_) | Ex::YieldFrom(_)) {
+                return Err(format!("line {}: assignment to yield expression not possible", t.line));
+            }
+            self.check_target(t, "assign to", match &t.k {
+                Ex::Comp(CompKind::Gen, _, _, _) => "",
+                Ex::Int(_) | Ex::Big(_, _) | Ex::Float(_) | Ex::Imag(_) | Ex::Str(_) | Ex::Bytes(_) | Ex::FStr(_) | Ex::Ellipsis | Ex::Bin(_, _, _)
+                | Ex::Call(_, _) | Ex::Dict(_) | Ex::Set(_) | Ex::Comp(_, _, _, _) | Ex::Await(_) => " here. Maybe you meant '==' instead of '='?",
+                Ex::Un(op, _) if *op != "not" => " here. Maybe you meant '==' instead of '='?",
+                _ => "",
+            })?;
         }
         Ok(St::Assign(items, v))
     }
 
-    fn check_target(&self, t: &Expr) -> P<()> {
+    fn removed(&mut self) -> P<Expr> {
+        let e = self.postfix()?;
+        self.check_target(&e, "delete", "")?;
+        Ok(e)
+    }
+
+    fn check_target(&self, t: &Expr, what: &str, more: &str) -> P<()> {
         match &t.k {
             Ex::Name(_) | Ex::Attr(_, _) | Ex::Index(_, _) => Ok(()),
-            Ex::Star(x) => self.check_target(x),
+            Ex::Star(x) if what != "delete" => self.check_target(x, what, ""),
             Ex::Tuple(items) | Ex::List(items) => {
                 for x in items.iter() {
-                    self.check_target(x)?;
+                    self.check_target(x, what, "")?;
                 }
                 Ok(())
             }
-            _ => Err(format!("line {}: cannot assign to this expression", t.line)),
+            _ => Err(format!("line {}: cannot {} {}{}", t.line, what, describe(t), more)),
         }
     }
 
@@ -917,7 +1330,7 @@ impl Parser {
         } else {
             self.postfix()?
         };
-        self.check_target(&e)?;
+        self.check_target(&e, "assign to", "")?;
         Ok(e)
     }
 
@@ -934,13 +1347,17 @@ impl Parser {
 
     fn named(&mut self) -> P<Expr> {
         let line = self.line();
-        if matches!(self.peek_at(1), Tok::Op(":=")) {
+        if matches!(self.peek_at(1), Tok::Op(":=")) && !matches!(self.peek(), Tok::Name(n) if matches!(n.as_str(), "True" | "False" | "None")) {
             let n = self.name()?;
             self.advance();
             let v = self.expr()?;
             return Ok(self.make(line, Ex::Walrus(n, Box::new(v))));
         }
-        self.expr()
+        let e = self.expr()?;
+        if self.is_op(":=") && !matches!(e.k, Ex::Name(_)) {
+            return self.err(&format!("cannot use assignment expressions with {}", describe(&e)));
+        }
+        Ok(e)
     }
 
     fn expr(&mut self) -> P<Expr> {
@@ -959,6 +1376,7 @@ impl Parser {
                 decorators: Vec::new(),
                 body,
                 is_async: false,
+                types: Vec::new(),
             };
             return Ok(self.make(line, Ex::Lambda(Rc::new(def))));
         }
@@ -1167,6 +1585,7 @@ impl Parser {
             decorators: Vec::new(),
             body: vec![Stmt { line, k: St::Return(Some(e)) }],
             is_async: false,
+            types: Vec::new(),
         };
         let value = self.make(line, Ex::Lambda(Rc::new(def)));
         out.insert(1, Arg { kind: ArgKind::Pos, value });
@@ -1179,21 +1598,41 @@ impl Parser {
         let mut out = Vec::new();
         while !self.is_op(")") {
             if self.op("*") {
+                if out.iter().any(|a: &Arg| a.kind == ArgKind::DStar) {
+                    return self.err("iterable argument unpacking follows keyword argument unpacking");
+                }
                 out.push(Arg { kind: ArgKind::Star, value: self.expr()? });
             } else if self.op("**") {
                 out.push(Arg { kind: ArgKind::DStar, value: self.expr()? });
             } else if matches!(self.peek(), Tok::Name(_)) && matches!(self.peek_at(1), Tok::Op("=")) {
+                if let Tok::Name(n) = self.peek() {
+                    if matches!(n.as_str(), "None" | "True" | "False") {
+                        return self.err(&format!("cannot assign to {}", n));
+                    }
+                }
                 let n = self.name()?;
                 self.advance();
+                if self.is_op(")") || self.is_op(",") {
+                    return self.err("expected argument value expression");
+                }
                 out.push(Arg { kind: ArgKind::Kw(n), value: self.expr()? });
             } else {
                 let line = self.line();
                 let e = self.named()?;
-                let value = if self.is_kw("for") || self.is_kw("async") {
-                    self.comp(line, CompKind::Gen, e, None)?
-                } else {
-                    e
-                };
+                let is_comp = self.is_kw("for") || self.is_kw("async");
+                let value = if is_comp { self.comp(line, CompKind::Gen, e, None)? } else { e };
+                if is_comp && (!out.is_empty() || self.is_op(",") && !matches!(self.peek_at(1), Tok::Op(")"))) {
+                    return self.err("Generator expression must be parenthesized");
+                }
+                if self.is_op("=") {
+                    return self.err("expression cannot contain assignment, perhaps you meant \"==\"?");
+                }
+                if out.iter().any(|a: &Arg| a.kind == ArgKind::DStar) {
+                    return self.err("positional argument follows keyword argument unpacking");
+                }
+                if out.iter().any(|a: &Arg| matches!(a.kind, ArgKind::Kw(_))) {
+                    return self.err("positional argument follows keyword argument");
+                }
                 out.push(Arg { kind: ArgKind::Pos, value });
             }
             if !self.op(",") {
@@ -1208,7 +1647,8 @@ impl Parser {
         let line = self.line();
         let first = self.slice()?;
         if !self.is_op(",") {
-            return Ok(first);
+            // `x[*items]` takes a tuple.
+            return Ok(if let Ex::Star(_) = first.k { self.make(line, Ex::Tuple(vec![first])) } else { first });
         }
         let mut items = vec![first];
         while self.op(",") {
@@ -1307,7 +1747,10 @@ impl Parser {
                     self.advance();
                     Ex::Bool(false)
                 }
-                _ => Ex::Name(self.name()?),
+                _ => {
+                    let name = self.name()?;
+                    Ex::Name(self.known(name))
+                }
             },
             Tok::Op("...") => {
                 self.advance();
@@ -1466,7 +1909,9 @@ impl Parser {
                 FTok::Lit(s) => add_text(out, &s),
                 FTok::Value(source, line, conversion, spec) => {
                     let toks = tokenize(&source, line, true)?;
-                    let mut inner = Parser { toks, pos: 0, next_id: self.next_id };
+                    let mut inner = Parser {
+                        toks, pos: 0, next_id: self.next_id, around: self.around.clone(), before: Vec::new(), types: self.types,
+                    };
                     let e = inner.star_list()?;
                     if !matches!(inner.peek(), Tok::Eof) {
                         return inner.err("f-string: invalid syntax");

@@ -71,6 +71,9 @@ fn strong(v: &V) -> Up {
 
 fn up_of(v: &V) -> R<Up> {
     Ok(match v {
+        V::Inst(i) if i.class().is_held() => {
+            return Err(type_error(&format!("cannot create weak reference to '{}' object", type_name(v))));
+        }
         V::Inst(i) => {
             let weak = Rc::downgrade(i);
             Rc::new(move || match weak.upgrade() {

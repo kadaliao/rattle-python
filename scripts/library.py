@@ -27,6 +27,8 @@ TAKEN = {
          "    elif not _is_param_expr(t_args):\n"
          "        raise TypeError(f\"Expected a list of types, an ellipsis, ParamSpec, or Concatenate. Got {t_args}\")\n"
          "    return GenericAlias(origin, args)\n\n"),
+        ("MutableSequence.register(bytearray)", "from _rt import deque, array_class\nMutableSequence.register(deque)\n"
+         "MutableSequence.register(array_class())\nMutableSequence.register(bytearray)"),
     ],
     "contextlib": [],
     "weakref": [],
@@ -35,9 +37,20 @@ TAKEN = {
     "copyreg": [("dispatch_table = {}\n", "from _rt import copy_table\n\ndispatch_table = {}\ncopy_table(dispatch_table)\n"),
         ("        if hasattr(base, '__flags__') and not base.__flags__ & _HEAPTYPE:\n            break\n"
          "        new = base.__new__\n        if isinstance(new, _new_type) and new.__self__ is base:\n            break\n",
-         "        if base.__module__ == 'builtins':\n            break\n")],
+         "        if base.__module__ == 'builtins':\n            break\n"),
+        ("type(self).__getstate__ is object.__getstate__", "type(self).__getstate__ == object.__getstate__")],
     "keyword": [],
+    # There is only the "C" locale, and _locale has all that it needs.
+    "locale": [
+        ("        locale = normalize(_build_localename(locale))", "        locale = _build_localename(locale)"),
+        ("if 'strxfrm' not in globals():\n    strxfrm = _strxfrm\nif 'strcoll' not in globals():\n    strcoll = _strcoll\n", ""),
+        ("@functools.wraps(_localeconv)\n", ""),
+        ("        raise TypeError('category LC_ALL is not supported')\n    return _parse_localename(localename)",
+         "        raise TypeError('category LC_ALL is not supported')\n    return None, None"),
+    ],
+    "lzma": [],
     "pprint": [],
+    "mailbox": [],
     "reprlib": [],
     "string": [],
     "textwrap": [],
@@ -94,15 +107,53 @@ TAKEN = {
     "getopt": [],
     "ntpath": [],
     "genericpath": [],
+    "posixpath": [
+        ("try:\n    from posix import _path_splitroot_ex as splitroot\nexcept ImportError:\n", "if True:\n"),
+        ("try:\n    from posix import _path_normpath as normpath\n\nexcept ImportError:\n", "if True:\n"),
+    ],
     "pathlib": [],
     "pathlib._abc": [],
-    "pathlib._local": [("os._walk_symlinks_as_files", "False")],
+    "pathlib._local": [],
     "tempfile": [],
+    "gettext": [],
+    "pickletools": [],
+    "tarfile": [],
+    "wave": [],
+    "netrc": [],
+    "plistlib": [],
+    "urllib.robotparser": [],
+    "logging.config": [],
+    "stringprep": [],
+    "zoneinfo": [],
+    "zoneinfo._common": [],
+    "zoneinfo._tzpath": [],
+    # As the class in C, whose name has its module in it
+    "zoneinfo._zoneinfo": [
+        ('return f"{self.__class__.__name__}(key={self._key!r})"', 'return f"{self._shown_name()}(key={self._key!r})"'),
+        ('return f"{self.__class__.__name__}.from_file({self._file_repr})"', 'return f"{self._shown_name()}.from_file({self._file_repr})"'),
+        ("    def __repr__(self):\n        if self._key", "    def _shown_name(self):\n        kind = type(self)\n        return \"zoneinfo.ZoneInfo\" if kind is ZoneInfo else kind.__name__\n\n    def __repr__(self):\n        if self._key"),
+    ],
+    "codecs": [("_false = 0\nif _false:\n    import encodings\n", "")],
+    "encodings.ascii": [],
+    "encodings.idna": [],
+    "encodings.latin_1": [],
+    "encodings.rot_13": [],
+    "encodings.undefined": [],
+    "encodings.utf_8": [],
+    "encodings.utf_16": [],
+    "encodings.utf_32": [],
+    "encodings.utf_8_sig": [],
+    "shutil": [],
+    "gzip": [],
+    "_compression": [],
     "uuid": [],
     "pickle": [
-        ("def whichmodule(obj, name):", "_functions = {}\n\ndef _find(module, name):\n"
+        ("def whichmodule(obj, name):", "_functions = {}\n\ndef _find(module, name, dotted=True):\n"
          "    found = _functions.get((module, name))\n"
          "    if found is None:\n        found = find_class(module, name)\n"
+         "    if found is None and dotted and '.' in name:\n        first, rest = name.split('.', 1)\n"
+         "        found = find_class(module, first)\n"
+         "        if found is not None:\n            return _getattribute(found, rest)[0]\n"
          "    if found is None:\n        raise AttributeError(f\"Can't get attribute {name!r} on module {module!r}\")\n"
          "    return found\n\ndef whichmodule(obj, name):"),
         ("            __import__(module_name, level=0)\n            module = sys.modules[module_name]\n"
@@ -110,17 +161,29 @@ TAKEN = {
          "            if type(obj) in (FunctionType, type(len)) and '<' not in name:\n                _functions[module_name, name] = obj\n"
          "            obj2 = _find(module_name, name)\n            module = parent = None\n"),
         ("        if parent is module:\n            name = lastname\n", ""),
+        (("# Use the faster _pickle if possible\ntry:\n", "# Doctest\n"),
+         "Pickler, Unpickler = _Pickler, _Unpickler\ndump, dumps, load, loads = _dump, _dumps, _load, _loads\n\n"),
         ("rv = reduce(self.proto)", "rv = (copyreg._reduce_ex(obj, self.proto) if self.proto < 2 and _is_plain(type(obj))\n"
          "                      else reduce(self.proto))"),
+        ("    # Protect the iteration by using a list copy", "    if obj is ... or obj is NotImplemented:\n        return 'builtins'\n    # Protect the iteration by using a list copy"),
         ("def whichmodule(obj, name):", "def _is_plain(cls):\n"
-         "    if cls.__module__ in ('builtins', 'collections'):\n        return False\n"
+         "    if cls.__module__ in ('builtins', 'collections') or issubclass(cls, (BaseException, set, frozenset, bytearray)):\n        return False\n"
          "    for c in cls.__mro__:\n        if '__reduce_ex__' in c.__dict__ or '__reduce__' in c.__dict__:\n"
          "            return c is object\n    return True\n\ndef whichmodule(obj, name):"),
         ("from copyreg import dispatch_table\n", "import copyreg\nfrom copyreg import dispatch_table\n"),
         ("        __import__(module, level=0)\n", ""),
         ("_getattribute(sys.modules[module], name)[0]", "_find(module, name)"),
-        ("getattr(sys.modules[module], name)", "_find(module, name)"),
+        ("getattr(sys.modules[module], name)", "_find(module, name, False)"),
+        ("        obj = cls.__new__(cls, *args)\n", "        _check_class(cls, 'NEWOBJ')\n        obj = cls.__new__(cls, *args)\n"),
+        ("        obj = cls.__new__(cls, *args, **kwargs)\n", "        _check_class(cls, 'NEWOBJ_EX')\n        obj = cls.__new__(cls, *args, **kwargs)\n"),
+        ("class _Unpickler:\n", "def _check_class(cls, op):\n    if not isinstance(cls, type):\n"
+         "        raise UnpicklingError(f'{op} class argument must be a type, not {type(cls).__name__}')\n\nclass _Unpickler:\n"),
         ("import _compat_pickle\n", "import _compat_pickle\nfrom _rt import find_class\n"),
+        ("        klass = self.find_class(module, name)\n        self.append(klass)\n",
+         "        if not module or not name:\n            raise UnpicklingError('pickle data was truncated')\n"
+         "        klass = self.find_class(module, name)\n        self.append(klass)\n"),
+        ("        self.append(self.find_class(module, name))\n",
+         "        if not module:\n            raise ValueError('Empty module name')\n        self.append(self.find_class(module, name))\n"),
     ],
     "ast": [
         (("def parse(source, filename='<unknown>', mode='exec', *,", "def literal_eval(node_or_string):"),
@@ -142,6 +205,8 @@ TAKEN = {
     ],
     "concurrent.futures._base": [],
     "unittest": [],
+    "unittest._log": [],
+    "unittest.async_case": [],
     "unittest.case": [],
     "unittest.loader": [],
     "unittest.main": [],
@@ -224,7 +289,11 @@ TAKEN = {
     "xml.etree.cElementTree": [],
     "xml.dom": [],
     "xml.dom.NodeFilter": [],
-    "xml.dom.domreg": [],
+    "xml.dom.domreg": [
+        ("        mod = __import__(mod, {}, {}, ['getDOMImplementation'])\n",
+         "        if mod != 'xml.dom.minidom':\n            raise ImportError(f\"No module named {mod!r}\")\n"
+         "        from xml.dom import minidom as mod\n"),
+    ],
     "xml.dom.minicompat": [],
     "xml.dom.minidom": [],
     "xml.dom.xmlbuilder": [],
@@ -247,14 +316,41 @@ TAKEN = {
     "zipfile": [],
     "zipfile._path": [],
     "zipfile._path.glob": [],
+    "__future__": [],
+    "_py_abc": [],
+    "_pyio": [("        raw._checkSeekable()\n", "        if not raw.seekable():\n            raise UnsupportedOperation(\"File or stream is not seekable.\")\n"),
+              # In the order of the module in C
+              ("        self._seekable = self._telling = self.buffer.seekable()\n", "        buffer.readable(), buffer.writable()\n        self._seekable = self._telling = buffer.seekable()\n")],
+    "_threading_local": [],
+    # The parts of inspect that lib/inspect.py doesn't have
+    "_pyinspect": [
+        ("import dis\n", ""),
+        ("mod_dict = globals()\nfor k, v in dis.COMPILER_FLAG_NAMES.items():\n    mod_dict[\"CO_\" + v] = k\ndel k, v, mod_dict\n",
+         "CO_OPTIMIZED, CO_NEWLOCALS, CO_VARARGS, CO_VARKEYWORDS, CO_NESTED, CO_GENERATOR = 1, 2, 4, 8, 16, 32\n"
+         "CO_COROUTINE, CO_ITERABLE_COROUTINE, CO_ASYNC_GENERATOR = 128, 256, 512\n"),
+    ],
+    # The parts of statistics that lib/statistics.py doesn't have
+    "_pystatistics": [("class StatisticsError(ValueError):\n    pass\n", "from statistics import StatisticsError\n")],
+    "_colorize": [],
+    "nturl2path": [],
+    "logging.handlers": [],
+    "shelve": [],
+    "dbm": [
+        ("_names = ['dbm.sqlite3', 'dbm.gnu', 'dbm.ndbm', 'dbm.dumb']", "_names = ['dbm.dumb']"),
+        ("                mod = __import__(name, fromlist=['open'])\n", "                from dbm import dumb as mod\n"),
+    ],
+    "dbm.dumb": [],
 }
+
+# The modules that have a name of their own here
+SOURCES = {"_pystatistics": "statistics", "_pyinspect": "inspect"}
 
 def take(folder):
     out = ROOT / "lib/cpython"
     out.mkdir(exist_ok=True)
     for name, changes in TAKEN.items():
         path = name.replace(".", "/")
-        source = folder / f"{path}.py"
+        source = folder / f"{SOURCES.get(name, path)}.py"
         if not source.exists():
             source = folder / path / "__init__.py"
         text = source.read_text()

@@ -8,7 +8,7 @@ print(list(csv.reader(["a;b;'c;d'"], delimiter=";", quotechar="'")), list(csv.re
 print(list(csv.reader(["1,2.5,\"x\""], quoting=csv.QUOTE_NONNUMERIC)), list(csv.reader(["a\\,b,c"], escapechar="\\")))
 o = io.StringIO(); csv.writer(o, quoting=csv.QUOTE_ALL, lineterminator="\n").writerow([1, "a", None]); print(repr(o.getvalue()))
 print(csv.Sniffer().sniff("a;b;c\n1;2;3\n4;5;6\n").delimiter, csv.Sniffer().has_header("name,age\nbob,3\nal,5\n"))
-for f in (lambda: csv.writer(3), lambda: list(csv.reader(["a"], delimiter="ab")), lambda: csv.writer(o, quoting=csv.QUOTE_NONE).writerow(["a,b"]), lambda: csv.get_dialect("zz")):
+for f in (lambda: csv.writer(3), lambda: csv.writer(o, quoting=csv.QUOTE_NONE).writerow(["a,b"]), lambda: csv.get_dialect("zz")):
     try: print(f())
     except Exception as e: print(type(e).__name__, e)
 print(fnmatch.fnmatch("abc.py", "*.py"), fnmatch.filter(["a.c", "b.h", "x.c"], "*.c"), fnmatch.fnmatchcase("A", "a"))

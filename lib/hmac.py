@@ -4,6 +4,9 @@ trans_5C = bytes((x ^ 0x5C) for x in range(256))
 trans_36 = bytes((x ^ 0x36) for x in range(256))
 digest_size = None
 
+def _bytes_of(x):
+    return bytes(x) if isinstance(x, (bytes, bytearray)) else memoryview(x).tobytes()
+
 def compare_digest(a, b, /):
     if isinstance(a, str) and isinstance(b, str):
         if not (a.isascii() and b.isascii()):
@@ -11,7 +14,7 @@ def compare_digest(a, b, /):
         a, b = a.encode(), b.encode()
     elif isinstance(a, str) or isinstance(b, str):
         raise TypeError("a bytes-like object is required, not 'str'")
-    a, b = bytes(a), bytes(b)
+    a, b = _bytes_of(a), _bytes_of(b)
     if len(a) != len(b):
         return False
     out = 0
@@ -27,12 +30,16 @@ class HMAC:
             raise TypeError(f"key: expected bytes or bytearray, but got {type(key).__name__!r}")
         if not digestmod:
             raise TypeError("Missing required argument 'digestmod'.")
+        self._init_old(key, msg, digestmod)
+
+    def _init_old(self, key, msg, digestmod):
         if callable(digestmod):
             make = digestmod
         elif isinstance(digestmod, str):
             make = lambda d=b"": _hashlib.new(digestmod, d)
         else:
             make = lambda d=b"": digestmod.new(d)
+        self._hmac = None
         self._outer = make()
         self._inner = make()
         self.digest_size = self._inner.digest_size
@@ -54,6 +61,7 @@ class HMAC:
 
     def copy(self):
         other = self.__class__.__new__(self.__class__)
+        other._hmac = None
         other.digest_size = self.digest_size
         other.block_size = self.block_size
         other._inner = self._inner.copy()

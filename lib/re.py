@@ -258,3 +258,34 @@ def escape(pattern):
 
 def purge():
     _cache.clear()
+
+class Scanner:
+    def __init__(self, lexicon, flags=0):
+        self.lexicon = lexicon
+        self._actions = {}
+        parts = []
+        group = 1
+        for phrase, action in lexicon:
+            self._actions[group] = action
+            parts.append(f"({phrase})")
+            group += compile(phrase, flags).groups + 1
+        self.scanner = compile("|".join(parts), flags)
+
+    def scan(self, string):
+        result = []
+        i = 0
+        while True:
+            m = self.scanner.match(string, i)
+            if m is None:
+                break
+            j = m.end()
+            if i == j:
+                break
+            action = self._actions[m.lastindex]
+            if callable(action):
+                self.match = m
+                action = action(self, m.group())
+            if action is not None:
+                result.append(action)
+            i = j
+        return result, string[i:]

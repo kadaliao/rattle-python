@@ -22,7 +22,7 @@ impl Clone for Exc {
 }
 
 // The builtin classes, with the base of each. A class's place here is its number.
-pub const BUILTIN_CLASSES: [(&str, u32); 116] = [
+pub const BUILTIN_CLASSES: [(&str, u32); 128] = [
     ("object", 0), ("type", 0), ("int", 0), ("bool", 2), ("float", 0), ("complex", 0), ("str", 0), ("bytes", 0),
     ("bytearray", 0), ("list", 0), ("tuple", 0), ("dict", 0), ("set", 0), ("frozenset", 0), ("range", 0), ("slice", 0),
     ("function", 0), ("method", 0), ("generator", 0), ("NoneType", 0), ("NotImplementedType", 0), ("ellipsis", 0),
@@ -48,6 +48,9 @@ pub const BUILTIN_CLASSES: [(&str, u32); 116] = [
     ("GenericAlias", 0), ("Union", 0), ("traceback", 0), ("frame", 0),
     ("ConnectionRefusedError", 82), ("ConnectionResetError", 82), ("ConnectionAbortedError", 82),
     ("EncodingWarning", 71),
+    ("enumerate", 0), ("zip", 0), ("map", 0), ("filter", 0), ("reversed", 0),
+    ("BufferedWriter", 95), ("BufferedRandom", 95), ("FileIO", 93), ("TabError", 88), ("PythonFinalizationError", 57),
+    ("member_descriptor", 0), ("_IncompleteInputError", 62),
 ];
 
 // The numbers of the classes that the runtime itself names.
@@ -90,6 +93,7 @@ pub mod k {
     pub const GENERATOR_EXIT: u32 = 38;
     pub const IMPORT_ERROR: u32 = 39;
     pub const MODULE_NOT_FOUND_ERROR: u32 = 40;
+    pub const BUFFER_ERROR: u32 = 35;
     pub const LOOKUP_ERROR: u32 = 41;
     pub const INDEX_ERROR: u32 = 42;
     pub const KEY_ERROR: u32 = 43;
@@ -109,15 +113,20 @@ pub mod k {
     pub const STOP_ITERATION: u32 = 60;
     pub const STOP_ASYNC_ITERATION: u32 = 61;
     pub const SYNTAX_ERROR: u32 = 62;
+    pub const INDENTATION_ERROR: u32 = 88;
     pub const SYSTEM_ERROR: u32 = 63;
     pub const SYSTEM_EXIT: u32 = 64;
     pub const TYPE_ERROR: u32 = 65;
     pub const VALUE_ERROR: u32 = 66;
     pub const UNICODE_DECODE_ERROR: u32 = 68;
     pub const UNICODE_ENCODE_ERROR: u32 = 69;
+    pub const UNICODE_TRANSLATE_ERROR: u32 = 89;
+    pub const MEMBER: u32 = 126;
+    pub const BLOCKING_IO_ERROR: u32 = 87;
     pub const ZERO_DIVISION_ERROR: u32 = 70;
     pub const BASE_EXCEPTION_GROUP: u32 = 90;
     pub const ITERATOR: u32 = 92;
+    pub const DEPRECATION_WARNING: u32 = 72;
     pub const IO_BASE: u32 = 93;
     pub const FILE: u32 = 96;
     pub const STRING_IO: u32 = 97;
@@ -135,6 +144,15 @@ pub mod k {
     pub const UNION: u32 = 109;
     pub const TRACEBACK: u32 = 110;
     pub const FRAME: u32 = 111;
+    pub const ENUMERATE: u32 = 116;
+    pub const ZIP: u32 = 117;
+    pub const MAP: u32 = 118;
+    pub const FILTER: u32 = 119;
+    pub const REVERSED: u32 = 120;
+    pub const BUFFERED_WRITER: u32 = 121;
+    pub const BUFFERED_RANDOM: u32 = 122;
+    pub const FILE_IO: u32 = 123;
+    pub const INCOMPLETE_INPUT_ERROR: u32 = 127;
     pub const TIMEOUT_ERROR: u32 = 54;
     pub const BROKEN_PIPE_ERROR: u32 = 83;
     pub const CONNECTION_REFUSED_ERROR: u32 = 112;
@@ -353,6 +371,9 @@ fn made(raised: Raised) -> Exc {
     if !place.is_empty() {
         RAISED_AT.with(|at| at.set(place));
     }
+    if let Raised::Object(V::Inst(i)) = &raised {
+        i.mark_raised();
+    }
     let out = Exc(Rc::new(RefCell::new(raised)));
     let last = HANDLED.with(|slot| match slot.get() {
         Some(all) => all.borrow().last().map(|e| e.clone()),
@@ -363,6 +384,23 @@ fn made(raised: Raised) -> Exc {
         let before = before.value();
         if let (V::Inst(new), V::Inst(old)) = (&out.value(), &before) {
             if !Rc::ptr_eq(new, old) && new.get(n::__context__).is_none() {
+                // The old one may have come up while this one was handled, and the chain must not go round.
+                let mut at = old.clone();
+                let mut steps = 0;
+                while let Some(V::Inst(next)) = at.get(n::__context__) {
+                    steps += 1;
+                    if steps > 100_000 {
+                        break;
+                    }
+                    if Rc::ptr_eq(&next, new) {
+                        drop(at.take(n::__context__));
+                        break;
+                    }
+                    if Rc::ptr_eq(&next, old) {
+                        break;
+                    }
+                    at = next;
+                }
                 new.set(n::__context__, before.clone());
             }
         }
@@ -377,7 +415,14 @@ impl Exc {
             Raised::Object(v) => return v.clone(),
             Raised::Fresh(class, arg) => {
                 let args: Vec<V> = arg.iter().map(|v| v.clone()).collect();
-                new_exception(&builtin_class(*class), &args)
+                let made = new_exception(&builtin_class(*class), &args);
+                if let V::Inst(i) = &made {
+                    i.mark_raised();
+                    if let [V::Str(message)] = &args[..] {
+                        name_exception(i, *class, message.as_str());
+                    }
+                }
+                made
             }
         };
         *self.0.borrow_mut() = Raised::Object(made.clone());
@@ -507,6 +552,12 @@ pub fn too_deep() -> Exc {
 
 // The exception that `raise` without a value raises again.
 pub fn no_exception() -> Exc {
+    // A function that a handler calls raises the exception that the handler is at.
+    if handled_count().is_some() {
+        if let Some(e) = handled().borrow().last() {
+            return e.clone();
+        }
+    }
     raise(k::RUNTIME_ERROR, "No active exception to reraise")
 }
 
@@ -528,14 +579,44 @@ pub fn bound<'a, T>(v: &'a Option<T>, name: &str) -> R<&'a T> {
 
 #[cold]
 #[inline(never)]
-fn unbound(name: &str) -> Exc {
+pub fn unbound(name: &str) -> Exc {
     raise(k::UNBOUND_LOCAL_ERROR, &format!("cannot access local variable '{}' where it is not associated with a value", name))
 }
 
 #[cold]
 #[inline(never)]
 pub fn undefined(name: &str) -> Exc {
+    // A name that is read from another module comes with that one's.
+    if let Some((module, name)) = name.split_once('\0') {
+        return raise(k::ATTRIBUTE_ERROR, &format!("module '{}' has no attribute '{}'", module, name));
+    }
+    if let Some((module, name)) = name.split_once('\u{1}') {
+        return raise(k::IMPORT_ERROR, &format!("cannot import name '{}' from '{}' (unknown location)", name, module));
+    }
     raise(k::NAME_ERROR, &format!("name '{}' is not defined", name))
+}
+
+thread_local! {
+    // What shows a warning, once the program looks at warnings
+    static WARN: Cell<Option<&'static V>> = const { Cell::new(None) };
+}
+
+pub fn hook_warnings(f: &V) {
+    let kept: &'static V = Box::leak(Box::new(f.clone()));
+    WARN.with(|w| w.set(Some(kept)));
+}
+
+// Warns that a use of the builtins is deprecated.
+#[cold]
+#[inline(never)]
+pub fn deprecated(text: &str) -> R<()> {
+    match WARN.with(|w| w.get()) {
+        Some(f) => {
+            call(f, &[V::Str(Str::new(text)), V::Class(builtin_class(k::DEPRECATION_WARNING))], &[])?;
+            Ok(())
+        }
+        None => Ok(()),
+    }
 }
 
 #[cold]

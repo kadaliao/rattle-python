@@ -1,5 +1,7 @@
 from abc import get_cache_token
+from collections import namedtuple
 from _rt import it_reduce, lru_make, call_partial
+from _thread import RLock
 
 __all__ = ["update_wrapper", "wraps", "WRAPPER_ASSIGNMENTS", "WRAPPER_UPDATES", "total_ordering", "cache", "cmp_to_key",
            "lru_cache", "reduce", "partial", "partialmethod", "singledispatch", "singledispatchmethod", "cached_property"]
@@ -16,8 +18,11 @@ def update_wrapper(wrapper, wrapped, assigned=WRAPPER_ASSIGNMENTS, updated=WRAPP
         else:
             setattr(wrapper, attr, value)
     for attr in updated:
-        for name, value in getattr(wrapped, attr, {}).items():
-            setattr(wrapper, name, value)
+        if attr == "__dict__":
+            for name, value in getattr(wrapped, attr, {}).items():
+                setattr(wrapper, name, value)
+        else:
+            getattr(wrapper, attr).update(getattr(wrapped, attr, {}))
     wrapper.__wrapped__ = wrapped
     return wrapper
 
@@ -30,6 +35,8 @@ def reduce(function, iterable, initial=NotImplemented, /):
     return it_reduce(function, iterable, initial)
 
 class partial:
+    __slots__ = ("func", "args", "keywords", "__dict__", "__weakref__")
+
     def __new__(cls, func, /, *args, **keywords):
         if not callable(func):
             raise TypeError("the first argument must be callable")
@@ -47,60 +54,109 @@ class partial:
         return call_partial(self.func, self.args, self.keywords, args, keywords)
 
     def __repr__(self):
-        parts = [repr(self.func)]
-        parts.extend(repr(x) for x in self.args)
-        parts.extend(f"{k}={v!r}" for (k, v) in self.keywords.items())
-        return f"functools.partial({', '.join(parts)})"
+        if id(self) in _shown:
+            return "..."
+        _shown.append(id(self))
+        try:
+            cls = type(self)
+            # A __repr__() below may change it.
+            func, args, keywords = self.func, self.args, self.keywords
+            parts = [repr(func)]
+            parts.extend(repr(x) for x in args)
+            parts.extend(f"{k}={v!r}" for (k, v) in keywords.items())
+            return f"{cls.__module__}.{cls.__qualname__}({', '.join(parts)})"
+        finally:
+            _shown.pop()
 
     def __get__(self, obj, objtype=None):
         return self
+
+    def __reduce__(self):
+        return type(self), (self.func,), (self.func, self.args, self.keywords or None, self.__dict__ or None)
+
+    def __setstate__(self, state):
+        if not isinstance(state, tuple):
+            raise TypeError("argument to __setstate__ must be a tuple")
+        if len(state) != 4:
+            raise TypeError(f"expected 4 items in state, got {len(state)}")
+        func, args, keywords, namespace = state
+        if (not callable(func) or not isinstance(args, tuple) or keywords is not None and not isinstance(keywords, dict) or
+                namespace is not None and not isinstance(namespace, dict)):
+            raise TypeError("invalid partial state")
+        self.__dict__.clear()
+        if namespace is not None:
+            self.__dict__.update(namespace)
+        self.func = func
+        self.args = args if type(args) is tuple else tuple(args)
+        self.keywords = {} if keywords is None else keywords if type(keywords) is dict else dict(keywords)
+
+    def __class_getitem__(cls, item):
+        return _alias(cls, item)
+
+_alias = type(list[int])
+
+# The partial objects that a __repr__() is at
+_shown = []
 
 class partialmethod:
     def __init__(self, func, /, *args, **keywords):
         if not callable(func) and not hasattr(func, "__get__"):
             raise TypeError(f"{func!r} is not callable or a descriptor")
-        self.func = func
-        self.args = args
-        self.keywords = keywords
+        if isinstance(func, partialmethod):
+            self.func = func.func
+            self.args = func.args + args
+            self.keywords = {**func.keywords, **keywords}
+        else:
+            self.func = func
+            self.args = args
+            self.keywords = keywords
+
+    def __repr__(self):
+        cls = type(self)
+        args = [repr(self.func)]
+        args.extend(map(repr, self.args))
+        args.extend(f"{k}={v!r}" for k, v in self.keywords.items())
+        return f"{cls.__module__}.{cls.__qualname__}({', '.join(args)})"
 
     def _make_unbound_method(self):
         def _method(cls_or_self, /, *args, **keywords):
-            return self.func(cls_or_self, *self.args, *args, **{**self.keywords, **keywords})
+            keywords = {**self.keywords, **keywords}
+            return self.func(cls_or_self, *self.args, *args, **keywords)
+        _method.__isabstractmethod__ = self.__isabstractmethod__
+        _method.__partialmethod__ = self
         return _method
 
     def __get__(self, obj, cls=None):
         get = getattr(self.func, "__get__", None)
-        if get is not None and not callable(self.func):
-            return partial(get(obj, cls), *self.args, **self.keywords)
-        method = self._make_unbound_method()
-        if obj is None:
-            return method
-        return partial(method, obj)
+        if get is not None and not isinstance(self.func, partial):
+            new_func = get(obj, cls)
+            if new_func is not self.func:
+                # A descriptor that made something new made something to call.
+                result = partial(new_func, *self.args, **self.keywords)
+                try:
+                    result.__self__ = new_func.__self__
+                except AttributeError:
+                    pass
+                return result
+        return self._make_unbound_method().__get__(obj, cls)
 
-class _CacheInfo:
-    def __init__(self, parts):
-        self.hits, self.misses, self.maxsize, self.currsize = parts
-        self._parts = parts
+    @property
+    def __isabstractmethod__(self):
+        return getattr(self.func, "__isabstractmethod__", False)
 
-    def __iter__(self):
-        return iter(self._parts)
+    def __class_getitem__(cls, item):
+        return _alias(cls, item)
 
-    def __getitem__(self, i):
-        return self._parts[i]
-
-    def __len__(self):
-        return 4
-
-    def __eq__(self, other):
-        return self._parts == tuple(other)
-
-    def __repr__(self):
-        return f"CacheInfo(hits={self.hits}, misses={self.misses}, maxsize={self.maxsize}, currsize={self.currsize})"
+_CacheInfo = namedtuple("CacheInfo", ["hits", "misses", "maxsize", "currsize"])
 
 def _cached(function, maxsize, typed):
     wrapper, info, clear = lru_make(function, maxsize, typed)
-    wrapper.cache_info = lambda: _CacheInfo(info())
-    wrapper.cache_clear = clear
+    def cache_info():
+        return _CacheInfo(*info())
+    def cache_clear():
+        clear()
+    wrapper.cache_info = cache_info
+    wrapper.cache_clear = cache_clear
     wrapper.cache_parameters = lambda: {"maxsize": maxsize, "typed": typed}
     return update_wrapper(wrapper, function)
 
@@ -148,6 +204,7 @@ class cached_property:
         self.func = func
         self.attrname = None
         self.__doc__ = func.__doc__
+        self.__module__ = func.__module__
 
     def __set_name__(self, owner, name):
         if self.attrname is None:
@@ -161,12 +218,23 @@ class cached_property:
             return self
         if self.attrname is None:
             raise TypeError("Cannot use cached_property instance without calling __set_name__ on it.")
-        cache = instance.__dict__
+        try:
+            cache = instance.__dict__
+        except AttributeError:
+            raise TypeError(f"No '__dict__' attribute on {type(instance).__name__!r} "
+                            f"instance to cache {self.attrname!r} property.") from None
         val = cache.get(self.attrname, _NOT_FOUND)
         if val is _NOT_FOUND:
             val = self.func(instance)
-            instance.__dict__[self.attrname] = val
+            try:
+                instance.__dict__[self.attrname] = val
+            except TypeError:
+                raise TypeError(f"The '__dict__' attribute on {type(instance).__name__!r} instance "
+                                f"does not support item assignment for caching {self.attrname!r} property.") from None
         return val
+
+    def __class_getitem__(cls, item):
+        return _alias(cls, item)
 
 def _gt_from_lt(self, other):
     'Return a > b.  Computed by @total_ordering from (not a < b) and (a != b).'

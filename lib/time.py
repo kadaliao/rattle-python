@@ -92,7 +92,13 @@ def _whole(seconds):
         seconds = now()
     if not isinstance(seconds, (int, float)):
         raise TypeError(f"'{type(seconds).__name__}' object cannot be interpreted as an integer")
-    return int(seconds // 1)
+    if isinstance(seconds, float):
+        if seconds != seconds:
+            raise ValueError("Invalid value NaN (not a number)")
+        seconds //= 1
+    if not -1 << 63 <= seconds < 1 << 63:
+        raise OverflowError("timestamp out of range for platform time_t")
+    return int(seconds)
 
 def gmtime(seconds=None, /):
     return _struct(_whole(seconds), 0, "UTC", 0)

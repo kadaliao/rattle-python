@@ -505,6 +505,16 @@ fn with_twister<T>(which: i64, f: fn(&mut Twister, i64) -> T, arg: i64) -> R<T> 
     })
 }
 
+// Whether the int needs more than 64 bits
+pub fn is_big(v: &V) -> R<bool> {
+    Ok(matches!(v, V::Big(_)))
+}
+
+// Whether something isn't an int yet, so that its __index__ has to give one
+pub fn needs_index(v: &V) -> R<bool> {
+    Ok(!matches!(v, V::Int(_) | V::Big(_)))
+}
+
 // Makes a generator and returns its number.
 pub fn random_new() -> R<i64> {
     TWISTERS.with(|all| {

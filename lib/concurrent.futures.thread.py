@@ -5,6 +5,27 @@ from concurrent.futures import _base
 class BrokenThreadPool(_base.BrokenExecutor):
     pass
 
+class _WorkItem:
+    def __init__(self, future, fn, args, kwargs):
+        self.future = future
+        self.fn = fn
+        self.args = args
+        self.kwargs = kwargs
+
+    def run(self):
+        if not self.future.set_running_or_notify_cancel():
+            return
+        try:
+            result = self.fn(*self.args, **self.kwargs)
+        except BaseException as error:
+            self.future.set_exception(error)
+        else:
+            self.future.set_result(result)
+
+    def __class_getitem__(cls, item):
+        from types import GenericAlias
+        return GenericAlias(cls, item)
+
 class ThreadPoolExecutor(_base.Executor):
     def __init__(self, max_workers=None, thread_name_prefix="", initializer=None, initargs=()):
         if max_workers is None:
@@ -23,13 +44,7 @@ class ThreadPoolExecutor(_base.Executor):
         if self._shutdown:
             raise RuntimeError("cannot schedule new futures after shutdown")
         f = _base.Future()
-        f.set_running_or_notify_cancel()
-        try:
-            result = fn(*args, **kwargs)
-        except BaseException as error:
-            f.set_exception(error)
-        else:
-            f.set_result(result)
+        _WorkItem(f, fn, args, kwargs).run()
         return f
 
     def shutdown(self, wait=True, *, cancel_futures=False):

@@ -85,6 +85,8 @@ struct Spec {
     fill: char,
     align: char,
     sign: char,
+    // No minus before what rounds to zero
+    unsigned_zero: bool,
     alternate: bool,
     zero: bool,
     width: i64,
@@ -93,17 +95,25 @@ struct Spec {
     kind: char,
 }
 
-fn read_spec(spec: &str, of: &str) -> R<Spec> {
+// How messages show a character of a format
+fn shown_code(c: char) -> String {
+    if c > ' ' && (c as u32) < 128 { c.to_string() } else { format!("\\x{:x}", c as u32) }
+}
+
+fn read_spec(spec: &str, of: &str, default: char) -> R<Spec> {
     let c: Vec<char> = spec.chars().collect();
     let n = c.len();
     let mut out = Spec {
-        fill: ' ', align: ' ', sign: '-', alternate: false, zero: false, width: 0, group: ' ', precision: None, kind: ' ',
+        fill: ' ', align: ' ', sign: if default == 's' { 's' } else { '-' }, unsigned_zero: false, alternate: false, zero: false, width: 0,
+        group: ' ', precision: None, kind: ' ',
     };
     let is_align = |c: char| c == '<' || c == '>' || c == '^' || c == '=';
     let mut i = 0;
+    let mut filled = false;
     if n >= 2 && is_align(c[1]) {
         out.fill = c[0];
         out.align = c[1];
+        filled = true;
         i = 2;
     } else if n >= 1 && is_align(c[0]) {
         out.align = c[0];
@@ -114,34 +124,46 @@ fn read_spec(spec: &str, of: &str) -> R<Spec> {
         i += 1;
     }
     if i < n && c[i] == 'z' {
+        out.unsigned_zero = true;
         i += 1;
     }
     if i < n && c[i] == '#' {
         out.alternate = true;
         i += 1;
     }
-    if i < n && c[i] == '0' {
-        out.zero = true;
+    if !filled && i < n && c[i] == '0' {
+        out.fill = '0';
+        out.zero = out.align == ' ' && default != 's';
         i += 1;
     }
     while i < n && c[i].is_ascii_digit() {
-        out.width = out.width * 10 + (c[i] as i64 - '0' as i64);
-        if out.width > 1 << 31 {
+        out.width = out.width.saturating_mul(10).saturating_add(c[i] as i64 - '0' as i64);
+        if out.width == i64::MAX {
             return Err(value_error("Too many decimal digits in format string"));
         }
         i += 1;
     }
-    if i < n && (c[i] == ',' || c[i] == '_') {
-        out.group = c[i];
+    if i < n && c[i] == ',' {
+        out.group = ',';
         i += 1;
+    }
+    if i < n && c[i] == '_' {
+        if out.group == ',' {
+            return Err(value_error("Cannot specify both ',' and '_'."));
+        }
+        out.group = '_';
+        i += 1;
+        if i < n && c[i] == ',' {
+            return Err(value_error("Cannot specify both ',' and '_'."));
+        }
     }
     if i < n && c[i] == '.' {
         i += 1;
         let mut p = 0usize;
         let from = i;
         while i < n && c[i].is_ascii_digit() {
-            p = p * 10 + (c[i] as usize - '0' as usize);
-            if p > 1 << 31 {
+            p = p.saturating_mul(10).saturating_add(c[i] as usize - '0' as usize);
+            if p > i64::MAX as usize {
                 return Err(value_error("Too many decimal digits in format string"));
             }
             i += 1;
@@ -151,12 +173,18 @@ fn read_spec(spec: &str, of: &str) -> R<Spec> {
         }
         out.precision = Some(p);
     }
-    if i < n {
-        out.kind = c[i];
-        i += 1;
-    }
-    if i < n {
+    if i + 1 < n {
         return Err(value_error(&format!("Invalid format specifier '{}' for object of type '{}'", spec, of)));
+    }
+    if i < n && c[i] != '\0' {
+        out.kind = c[i];
+    }
+    let kind = if out.kind == ' ' { default } else { out.kind };
+    if out.group != ' ' {
+        let fits = matches!(kind, 'd' | 'e' | 'f' | 'g' | 'E' | 'G' | '%' | 'F' | ' ') || out.group == '_' && matches!(kind, 'b' | 'o' | 'x' | 'X');
+        if !fits {
+            return Err(value_error(&format!("Cannot specify '{}' with '{}'.", out.group, shown_code(kind))));
+        }
     }
     Ok(out)
 }
@@ -221,28 +249,32 @@ fn lay_out_number(negative: bool, prefix: &str, digits: &str, spec: &Spec, every
 }
 
 fn bad_kind(kind: char, of: &str) -> Exc {
-    value_error(&format!("Unknown format code '{}' for object of type '{}'", kind, of))
+    value_error(&format!("Unknown format code '{}' for object of type '{}'", shown_code(kind), of))
 }
 
 pub fn format_int(v: i64, spec: &str) -> R<Str> {
     if spec.is_empty() {
         return Ok(int_text(v));
     }
-    let spec = read_spec(spec, "int")?;
+    format_int_as(v, spec, "int")
+}
+
+fn format_int_as(v: i64, spec: &str, of: &str) -> R<Str> {
+    let spec = read_spec(spec, of, 'd')?;
     match spec.kind {
-        ' ' | 'd' | 'n' if spec.precision.is_none() => {
+        ' ' | 'd' | 'n' if spec.precision.is_none() && !spec.unsigned_zero => {
             return Ok(lay_out_number(v < 0, "", int_text(v).as_str().trim_start_matches('-'), &spec, 3));
         }
         _ => {}
     }
-    format_big_spec(&Big::from_i64(v), &spec)
+    format_big_spec(&Big::from_i64(v), &spec, of)
 }
 
 pub fn format_big(v: &Big, spec: &str) -> R<Str> {
-    format_big_spec(v, &read_spec(spec, "int")?)
+    format_big_spec(v, &read_spec(spec, "int", 'd')?, "int")
 }
 
-fn format_big_spec(v: &Big, spec: &Spec) -> R<Str> {
+fn format_big_spec(v: &Big, spec: &Spec, of: &str) -> R<Str> {
     let negative = v.is_negative();
     match spec.kind {
         'e' | 'E' | 'f' | 'F' | 'g' | 'G' | '%' => {
@@ -253,10 +285,22 @@ fn format_big_spec(v: &Big, spec: &Spec) -> R<Str> {
         }
         _ => {}
     }
+    if !matches!(spec.kind, ' ' | 'd' | 'n' | 'x' | 'X' | 'b' | 'o' | 'c') {
+        return Err(bad_kind(spec.kind, of));
+    }
     if spec.precision.is_some() {
         return Err(value_error("Precision not allowed in integer format specifier"));
     }
+    if spec.unsigned_zero {
+        return Err(value_error("Negative zero coercion (z) not allowed in integer format specifier"));
+    }
     if spec.kind == 'c' {
+        if spec.sign != '-' {
+            return Err(value_error("Sign not allowed with integer format specifier 'c'"));
+        }
+        if spec.alternate {
+            return Err(value_error("Alternate form (#) not allowed with integer format specifier 'c'"));
+        }
         let c = match v.to_i64() {
             Some(code) => chr(code)?,
             None => return Err(raise(k::OVERFLOW_ERROR, "%c arg not in range(0x110000)")),
@@ -269,7 +313,7 @@ fn format_big_spec(v: &Big, spec: &Spec) -> R<Str> {
         'X' => (16, "0X"),
         'b' => (2, "0b"),
         'o' => (8, "0o"),
-        other => return Err(bad_kind(other, "int")),
+        other => return Err(bad_kind(other, of)),
     };
     let mut digits = v.text(radix).trim_start_matches('-').to_string();
     if spec.kind == 'X' {
@@ -283,31 +327,43 @@ pub fn format_float(v: f64, spec: &str) -> R<Str> {
     if spec.is_empty() {
         return Ok(Str::from(float_text(v)));
     }
-    format_float_spec(v, &read_spec(spec, "float")?)
+    format_float_spec(v, &read_spec(spec, "float", ' ')?)
 }
 
 fn format_float_spec(v: f64, spec: &Spec) -> R<Str> {
-    let negative = v < 0.0 || (v == 0.0 && v.to_bits() != 0);
-    let size = v.abs();
-    if !is_finite(v) {
-        let text = if v != v { "nan" } else { "inf" };
-        let text = if spec.kind.is_ascii_uppercase() { text.to_uppercase() } else { text.to_string() };
-        let text = if spec.kind == '%' { format!("{}%", text) } else { text };
-        let plain = Spec { zero: false, group: ' ', fill: if spec.zero { ' ' } else { spec.fill }, ..copy_spec(spec) };
-        return Ok(lay_out_number(negative, "", &text, &plain, 3));
+    let digits = float_digits(v.abs(), spec)?;
+    let mut negative = v < 0.0 || (v == 0.0 && v.to_bits() != 0);
+    if spec.unsigned_zero && negative && !digits.contains(|c: char| c != '0' && c != '.' && c != '%') {
+        negative = false;
     }
-    let places = match spec.precision {
-        Some(p) => p,
-        None => 6,
-    };
-    let digits = match spec.kind {
-        'f' | 'F' => {
-            let text = format!("{:.*}", places, size);
-            if spec.alternate && places == 0 { format!("{}.", text) } else { text }
-        }
-        '%' => format!("{:.*}%", places, size * 100.0),
-        'e' => with_exponent(&format!("{:.*e}", places, size)),
-        'E' => with_exponent(&format!("{:.*e}", places, size)).to_uppercase(),
+    if !is_finite(v) {
+        return Ok(lay_out_number(negative, "", &digits, &Spec { group: ' ', ..copy_spec(spec) }, 3));
+    }
+    Ok(lay_out_number(negative, "", &digits, spec, 3))
+}
+
+// The digits of a number that isn't negative
+fn float_digits(size: f64, spec: &Spec) -> R<String> {
+    if !is_finite(size) {
+        let text = if size != size { "nan" } else { "inf" };
+        return Ok(match spec.kind {
+            'E' | 'F' | 'G' => text.to_uppercase(),
+            '%' => format!("{}%", text),
+            ' ' | 'e' | 'f' | 'g' | 'n' => text.to_string(),
+            other => return Err(bad_kind(other, "float")),
+        });
+    }
+    if spec.precision.map_or(false, |p| p > i32::MAX as usize) {
+        return Err(value_error("precision too big"));
+    }
+    let places = spec.precision.unwrap_or(6);
+    let whole = |text: String| if spec.alternate && places == 0 { format!("{}.", text) } else { text };
+    let exponent = |text: String| if spec.alternate && places == 0 { text.replacen('e', ".e", 1) } else { text };
+    Ok(match spec.kind {
+        'f' | 'F' => whole(format!("{:.*}", places, size)),
+        '%' => format!("{}%", whole(format!("{:.*}", places, size * 100.0))),
+        'e' => with_exponent(&exponent(format!("{:.*e}", places, size))),
+        'E' => with_exponent(&exponent(format!("{:.*e}", places, size))).to_uppercase(),
         'g' | 'n' => general(size, places, spec.alternate, false),
         'G' => general(size, places, spec.alternate, false).to_uppercase(),
         ' ' => match spec.precision {
@@ -315,14 +371,44 @@ fn format_float_spec(v: f64, spec: &Spec) -> R<Str> {
             None => float_text(size),
         },
         other => return Err(bad_kind(other, "float")),
+    })
+}
+
+fn format_complex(re: f64, im: f64, text: &str) -> R<Str> {
+    let spec = read_spec(text, "complex", ' ')?;
+    if !matches!(spec.kind, ' ' | 'e' | 'E' | 'f' | 'F' | 'g' | 'G' | 'n') {
+        return Err(bad_kind(spec.kind, "complex"));
+    }
+    if spec.fill == '0' {
+        return Err(value_error("Zero padding is not allowed in complex format specifier"));
+    }
+    if spec.align == '=' {
+        return Err(value_error("'=' alignment flag is not allowed in complex format specifier"));
+    }
+    let of = |v: f64, sign: char| -> R<Str> {
+        let kind = if spec.kind == ' ' && spec.precision.is_some() { 'g' } else { spec.kind };
+        let one = Spec { fill: ' ', align: ' ', sign, width: 0, kind, ..copy_spec(&spec) };
+        if kind == ' ' {
+            // Like str(), which leaves out `.0`
+            let digits = float_digits(v.abs(), &one)?;
+            let negative = v < 0.0 || (v == 0.0 && v.to_bits() != 0);
+            return Ok(lay_out_number(negative, "", digits.strip_suffix(".0").unwrap_or(&digits), &one, 3));
+        }
+        format_float_spec(v, &one)
     };
-    Ok(lay_out_number(negative, "", &digits, spec, 3))
+    let body = if spec.kind == ' ' && re == 0.0 && re.to_bits() == 0 {
+        format!("{}j", of(im, spec.sign)?.as_str())
+    } else {
+        let both = format!("{}{}j", of(re, spec.sign)?.as_str(), of(im, '+')?.as_str());
+        if spec.kind == ' ' { format!("({})", both) } else { both }
+    };
+    Ok(lay_out_text(&body, &spec, '>'))
 }
 
 fn copy_spec(s: &Spec) -> Spec {
     Spec {
-        fill: s.fill, align: s.align, sign: s.sign, alternate: s.alternate, zero: s.zero, width: s.width, group: s.group,
-        precision: s.precision, kind: s.kind,
+        fill: s.fill, align: s.align, sign: s.sign, unsigned_zero: s.unsigned_zero, alternate: s.alternate, zero: s.zero, width: s.width,
+        group: s.group, precision: s.precision, kind: s.kind,
     }
 }
 
@@ -337,19 +423,25 @@ fn general(x: f64, precision: usize, keep_zeros: bool, plain: bool) -> String {
         },
         None => 0,
     };
-    let limit = if plain && p > 1 { p as i64 - 1 } else { p as i64 };
-    if x != 0.0 && (exponent < -4 || exponent >= limit) {
+    let limit = if plain { p as i64 - 1 } else { p as i64 };
+    if exponent < -4 || exponent >= limit {
         let mut parts = scientific.split('e');
         let digits = match parts.next() {
             Some(d) => d.to_string(),
             None => String::new(),
         };
-        let digits = if keep_zeros { digits } else { without_zeros(&digits) };
+        let digits = if !keep_zeros {
+            without_zeros(&digits)
+        } else if digits.contains('.') {
+            digits
+        } else {
+            format!("{}.", digits)
+        };
         return with_exponent(&format!("{}e{}", digits, exponent));
     }
     let text = format!("{:.*}", (p as i64 - 1 - exponent) as usize, x);
     if keep_zeros {
-        return text;
+        return if text.contains('.') { text } else { format!("{}.", text) };
     }
     let text = without_zeros(&text);
     if plain && !text.contains('.') { format!("{}.0", text) } else { text }
@@ -381,9 +473,22 @@ pub fn format_str(v: &Str, spec: &str) -> R<Str> {
     if spec.is_empty() {
         return Ok(v.clone());
     }
-    let spec = read_spec(spec, "str")?;
+    let spec = read_spec(spec, "str", 's')?;
     if spec.kind != ' ' && spec.kind != 's' {
         return Err(bad_kind(spec.kind, "str"));
+    }
+    if spec.sign != 's' {
+        return Err(value_error(if spec.sign == ' ' {
+            "Space not allowed in string format specifier"
+        } else {
+            "Sign not allowed in string format specifier"
+        }));
+    }
+    if spec.unsigned_zero {
+        return Err(value_error("Negative zero coercion (z) not allowed in string format specifier"));
+    }
+    if spec.alternate {
+        return Err(value_error("Alternate form (#) not allowed in string format specifier"));
     }
     if spec.align == '=' {
         return Err(value_error("'=' alignment not allowed in string format specifier"));
@@ -418,15 +523,12 @@ pub fn format_v(v: &V, spec: &str) -> R<Str> {
         V::Int(i) => format_int(*i, spec),
         V::Float(x) => format_float(*x, spec),
         V::Big(b) => format_big(b, spec),
-        V::Bool(b) => if spec.is_empty() { str_of(v) } else { format_int(*b as i64, spec) },
+        V::Bool(b) => if spec.is_empty() { str_of(v) } else { format_int_as(*b as i64, spec, "bool") },
         V::Complex(c) => {
             if spec.is_empty() {
                 return str_of(v);
             }
-            let re = format_float(c.0, spec)?;
-            let im = format_float(c.1, spec)?;
-            let sign = if im.as_str().starts_with('-') || im.as_str().starts_with('+') { "" } else { "+" };
-            Ok(Str::from(format!("{}{}{}j", re.as_str(), sign, im.as_str())))
+            format_complex(c.0, c.1, spec)
         }
         V::Inst(_) | V::Obj(_) | V::Class(_) => {
             if let Some(out) = decimal_format(v, spec) {
@@ -468,11 +570,25 @@ pub fn convert(v: &V, how: char) -> R<V> {
 // str.format(*args, **kw)
 pub fn format_text(text: &str, args: &[V], kw: &[Kw]) -> R<Str> {
     let mut next = 0;
-    let out = fill_fields(text, args, kw, &mut next, 2)?;
+    let out = fill_fields(text, &Given::Args(args, kw), &mut next, 2)?;
     Ok(Str::from(out))
 }
 
-fn fill_fields(text: &str, args: &[V], kw: &[Kw], next: &mut i64, depth: i64) -> R<String> {
+// str.format_map(names)
+pub fn format_from(text: &str, names: &V) -> R<Str> {
+    let mut next = 0;
+    let out = fill_fields(text, &Given::Names(names), &mut next, 2)?;
+    Ok(Str::from(out))
+}
+
+// Where the fields of a format come from
+enum Given<'a> {
+    Args(&'a [V], &'a [Kw]),
+    Names(&'a V),
+}
+
+// `next` is the number of the next field without one, or -1 after a field that has its number.
+fn fill_fields(text: &str, given: &Given, next: &mut i64, depth: i64) -> R<String> {
     if depth < 0 {
         return Err(value_error("Max string recursion exceeded"));
     }
@@ -504,7 +620,7 @@ fn fill_fields(text: &str, args: &[V], kw: &[Kw], next: &mut i64, depth: i64) ->
                 return Err(value_error(if i + 1 >= c.len() { "Single '{' encountered in format string" } else { "expected '}' before end of string" }));
             }
             let field: String = c[i + 1..j].iter().collect();
-            out.push_str(&fill_field(&field, args, kw, next, depth)?);
+            out.push_str(&fill_field(&field, given, next, depth)?);
             i = j + 1;
         } else if c[i] == '}' {
             if i + 1 < c.len() && c[i + 1] == '}' {
@@ -521,7 +637,7 @@ fn fill_fields(text: &str, args: &[V], kw: &[Kw], next: &mut i64, depth: i64) ->
     Ok(out)
 }
 
-fn fill_field(field: &str, args: &[V], kw: &[Kw], next: &mut i64, depth: i64) -> R<String> {
+fn fill_field(field: &str, given: &Given, next: &mut i64, depth: i64) -> R<String> {
     let c: Vec<char> = field.chars().collect();
     let mut i = 0;
     let mut name = String::new();
@@ -552,22 +668,35 @@ fn fill_field(field: &str, args: &[V], kw: &[Kw], next: &mut i64, depth: i64) ->
     let first: String = n[..at].iter().collect();
     let mut v = if first.is_empty() || first.chars().all(|c| c.is_ascii_digit()) {
         let place = if first.is_empty() {
+            if *next < 0 {
+                return Err(value_error("cannot switch from manual field specification to automatic field numbering"));
+            }
             *next += 1;
             *next - 1
         } else {
+            if *next > 0 {
+                return Err(value_error("cannot switch from automatic field numbering to manual field specification"));
+            }
+            *next = -1;
             match first.parse::<i64>() {
                 Ok(i) => i,
                 Err(_) => return Err(value_error("Too many decimal digits in format string")),
             }
         };
-        match args.get(place as usize) {
-            Some(v) => v.clone(),
-            None => return Err(raise(k::INDEX_ERROR, &format!("Replacement index {} out of range for positional args tuple", place))),
+        match given {
+            Given::Names(_) => return Err(value_error("Format string contains positional fields")),
+            Given::Args(args, _) => match args.get(place as usize) {
+                Some(v) => v.clone(),
+                None => return Err(raise(k::INDEX_ERROR, &format!("Replacement index {} out of range for positional args tuple", place))),
+            },
         }
     } else {
-        match kw.iter().find(|(k, _)| k.is(&first)) {
-            Some((_, v)) => v.clone(),
-            None => return Err(raise(k::KEY_ERROR, &first)),
+        match given {
+            Given::Names(names) => getitem(names, &V::Str(Str::new(&first)))?,
+            Given::Args(_, kw) => match kw.iter().find(|(k, _)| k.is(&first)) {
+                Some((_, v)) => v.clone(),
+                None => return Err(raise(k::KEY_ERROR, &first)),
+            },
         }
     };
     while at < n.len() {
@@ -596,19 +725,39 @@ fn fill_field(field: &str, args: &[V], kw: &[Kw], next: &mut i64, depth: i64) ->
     if how != ' ' {
         v = convert(&v, how)?;
     }
-    let spec = if spec.contains('{') { fill_fields(&spec, args, kw, next, depth - 1)? } else { spec };
+    let spec = if spec.contains('{') { fill_fields(&spec, given, next, depth - 1)? } else { spec };
     Ok(format_v(&v, &spec)?.as_str().to_string())
 }
 
 // `text % args`
 pub fn percent(text: &str, args: &V) -> R<Str> {
+    percent_of(text, args, false)
+}
+
+// The text that a value has in the format of a bytes object, with a character for each byte
+fn byte_text(v: &V) -> R<String> {
+    let bytes = if is_buffer(v) {
+        bytes_of(v)?
+    } else {
+        match call_special(v, n::__bytes__, &[])? {
+            Some(out) => bytes_of(&out)?,
+            None => return Err(type_error(&format!(
+                "%b requires a bytes-like object, or an object that implements __bytes__, not '{}'", type_name(v)))),
+        }
+    };
+    Ok(bytes.iter().map(|b| *b as char).collect())
+}
+
+// `raw` is for the format of a bytes object, which `text` is with a character for each byte.
+pub fn percent_of(text: &str, args: &V, raw: bool) -> R<Str> {
     let c = text.as_bytes();
     let items: &[V] = match args {
         V::Tuple(items) => items,
         other => std::slice::from_ref(other),
     };
     let is_map = match args {
-        V::Dict(_) | V::List(_) | V::Bytes(_) | V::Range(_) => true,
+        V::Bytes(_) => !raw,
+        V::Dict(_) | V::List(_) | V::Range(_) => true,
         V::Inst(_) | V::Obj(_) => class_of(args).lookup(n::__getitem__).is_some(),
         _ => false,
     };
@@ -647,7 +796,8 @@ pub fn percent(text: &str, args: &V) -> R<Str> {
             i += 1;
         }
         let mut spec = Spec {
-            fill: ' ', align: ' ', sign: '-', alternate: false, zero: false, width: 0, group: ' ', precision: None, kind: ' ',
+            fill: ' ', align: ' ', sign: '-', unsigned_zero: false, alternate: false, zero: false, width: 0, group: ' ', precision: None,
+            kind: ' ',
         };
         let mut left = false;
         while i < c.len() && matches!(c[i], b'-' | b'+' | b' ' | b'#' | b'0') {
@@ -714,7 +864,7 @@ pub fn percent(text: &str, args: &V) -> R<Str> {
                 if !is_map {
                     return Err(type_error("format requires a mapping"));
                 }
-                getitem(args, &V::Str(Str::new(name)))?
+                getitem(args, &if raw { V::Bytes(std::rc::Rc::new(name.chars().map(|c| c as u32 as u8).collect())) } else { V::Str(Str::new(name)) })?
             }
             None => take()?,
         };
@@ -724,7 +874,7 @@ pub fn percent(text: &str, args: &V) -> R<Str> {
         }
         if spec.width == 0 && spec.precision.is_none() {
             match (kind, &v) {
-                ('s', _) => {
+                ('s', _) if !raw => {
                     show_v(&v, &mut out)?;
                     continue;
                 }
@@ -736,6 +886,28 @@ pub fn percent(text: &str, args: &V) -> R<Str> {
             }
         }
         let shown = match kind {
+            's' | 'b' if raw => {
+                spec.zero = false;
+                let body: String = match spec.precision {
+                    Some(p) => byte_text(&v)?.chars().take(p).collect(),
+                    None => byte_text(&v)?,
+                };
+                lay_out_text(&body, &spec, '>')
+            }
+            'c' if raw => {
+                let body = match &v {
+                    V::Bytes(_) | V::ByteArray(_) if bytes_of(&v)?.len() == 1 => byte_text(&v)?,
+                    V::Int(i) => if *i < 0 || *i > 255 {
+                        return Err(raise(k::OVERFLOW_ERROR, "%c arg not in range(256)"));
+                    } else {
+                        String::from(*i as u8 as char)
+                    },
+                    V::Big(_) => return Err(raise(k::OVERFLOW_ERROR, "%c arg not in range(256)")),
+                    _ => return Err(type_error(&format!("%c requires an integer in range(256) or a single byte, not {}", type_name(&v)))),
+                };
+                lay_out_text(&body, &spec, '>')
+            }
+            'r' if raw => lay_out_text(&escape_text(repr(&v)?.as_str()), &spec, '>'),
             's' | 'r' | 'a' => {
                 let body = match kind {
                     's' => str_of(&v)?,
@@ -762,11 +934,21 @@ pub fn percent(text: &str, args: &V) -> R<Str> {
                     V::Int(_) | V::Big(_) => v.clone(),
                     V::Bool(b) => V::Int(*b as i64),
                     V::Float(x) if matches!(kind, 'd' | 'i' | 'u') => float_int_v(*x)?,
-                    other => match call_special(other, if matches!(kind, 'd' | 'i' | 'u') { n::__int__ } else { n::__index__ }, &[])? {
-                        Some(v) => v,
-                        None => return Err(type_error(&format!("%{} format: {} is required, not {}", kind,
-                            if matches!(kind, 'd' | 'i' | 'u') { "a real number" } else { "an integer" }, type_name(other)))),
-                    },
+                    other => {
+                        let real = matches!(kind, 'd' | 'i' | 'u');
+                        let found = match plain(other) {
+                            base @ (V::Int(_) | V::Big(_)) => Some(base),
+                            _ => match if real { call_special(other, n::__int__, &[])? } else { None } {
+                                Some(v) => Some(v),
+                                None => index_value(other)?,
+                            },
+                        };
+                        match found {
+                            Some(v) => v,
+                            None => return Err(type_error(&format!("%{} format: {} is required, not {}", kind,
+                                if real { "a real number" } else { "an integer" }, type_name(other)))),
+                        }
+                    }
                 };
                 spec.kind = if matches!(kind, 'd' | 'i' | 'u') { 'd' } else { kind };
                 let digits = spec.precision.take();
@@ -787,7 +969,7 @@ pub fn percent(text: &str, args: &V) -> R<Str> {
                         }
                         lay_out_number(big.is_negative(), "", &text, &spec, 3)
                     }
-                    None => format_big_spec(&big_of(&whole)?, &spec)?,
+                    None => format_big_spec(&big_of(&whole)?, &spec, "int")?,
                 }
             }
             'e' | 'E' | 'f' | 'F' | 'g' | 'G' => {
@@ -801,7 +983,7 @@ pub fn percent(text: &str, args: &V) -> R<Str> {
         out.push_str(shown.as_str());
     }
     if !named && used < items.len() && !is_map {
-        return Err(type_error("not all arguments converted during string formatting"));
+        return Err(type_error(if raw { "not all arguments converted during bytes formatting" } else { "not all arguments converted during string formatting" }));
     }
     Ok(Str::from(out))
 }

@@ -1,7 +1,7 @@
 import sys as _sys
 import _collections_abc
 import _collections_abc as abc
-from _rt import deque, defaultdict, OrderedDict, it_count_into
+from _rt import deque, defaultdict, OrderedDict, it_count_into, running_module as _running_module
 from _rt import it_chain as _chain, it_repeat as _repeat, it_starmap as _starmap
 from operator import itemgetter as _itemgetter
 from keyword import iskeyword as _iskeyword
@@ -9,7 +9,13 @@ from heapq import nlargest as _nlargest
 
 __all__ = ["ChainMap", "Counter", "OrderedDict", "UserDict", "UserList", "UserString", "defaultdict", "deque", "namedtuple"]
 
+_count_elements = it_count_into
+
 def namedtuple(typename, field_names, *, rename=False, defaults=None, module=None):
+    return type(str(typename), (tuple,), _tuple_space(typename, field_names, rename, defaults, module))
+
+# What the class of a named tuple has
+def _tuple_space(typename, field_names, rename, defaults, module):
     if isinstance(field_names, str):
         field_names = field_names.replace(",", " ").split()
     field_names = list(map(str, field_names))
@@ -80,12 +86,11 @@ def namedtuple(typename, field_names, *, rename=False, defaults=None, module=Non
         "_asdict": _asdict,
         "__getnewargs__": __getnewargs__,
         "__match_args__": fields,
+        "__module__": _running_module() if module is None else module,
     }
     for index, name in enumerate(fields):
         space[name] = property(_itemgetter(index))
-    if module is not None:
-        space["__module__"] = module
-    return type(typename, (tuple,), space)
+    return space
 
 def _complete(typename, fields, defaults, args, kwargs):
     if len(args) > len(fields):

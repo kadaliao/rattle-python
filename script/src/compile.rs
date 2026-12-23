@@ -40,6 +40,8 @@ pub struct Unit<'a> {
     // The code of a module that isn't a class body, a function or a comprehension prints its values.
     shows: bool,
     is_async: bool,
+    // Annotations are kept as text.
+    keeps_hints: bool,
 }
 
 fn kept_params(params: Vec<(&'static str, char, bool)>) -> &'static [(&'static str, char, bool)] {
@@ -103,7 +105,7 @@ impl<'a> Unit<'a> {
         Ok(Unit {
             scopes, scope, file, class, qualname, ops: Vec::new(), labels: Vec::new(), consts: Vec::new(), inner: Vec::new(),
             names: Vec::new(), slots: HashMap::new(), next_slot: 0, loops: 0, cells, ctx: Vec::new(), tidy: false, shows: false,
-            is_async: false,
+            is_async: false, keeps_hints: false,
         })
     }
 
@@ -257,6 +259,7 @@ impl<'a> Unit<'a> {
         }
         qualname.push_str(&name.text());
         let mut out = Unit::new(self.scopes, id, self.file, self.class, qualname)?;
+        out.keeps_hints = self.keeps_hints;
         out.setup();
         Ok(out)
     }
@@ -326,7 +329,7 @@ impl<'a> Unit<'a> {
             if let Some(typ) = typ {
                 let n = self.name_const(n);
                 self.put(I::Const(n));
-                self.expr(typ)?;
+                self.hint(typ)?;
                 hints += 1;
             }
         }
@@ -340,6 +343,10 @@ impl<'a> Unit<'a> {
         inner.end();
         let code = inner.finish(def.name, params, def.line, doc);
         let i = self.add_inner(code)?;
+        for x in def.types.iter() {
+            self.expr(x)?;
+        }
+        self.put(I::Tuple(def.types.len() as u32));
         self.put(I::Func(i, defaults, hints > 0));
         Ok(())
     }
@@ -541,6 +548,15 @@ impl<'a> Unit<'a> {
         }
     }
 
+    fn hint(&mut self, typ: &'a Expr) -> C<()> {
+        if self.keeps_hints {
+            let text = self.constant(V::Str(Str::new(&crate::written::written(typ))));
+            self.put(I::Const(text));
+            return Ok(());
+        }
+        self.expr(typ)
+    }
+
     fn stmt(&mut self, s: &'a Stmt) -> C<()> {
         match &s.k {
             St::Expr(e) => {
@@ -563,7 +579,7 @@ impl<'a> Unit<'a> {
                 }
                 if self.scope.kind != Kind::Func {
                     if let Ex::Name(n) = &t.k {
-                        self.expr(typ)?;
+                        self.hint(typ)?;
                         let all = self.name_const(sym("__annotations__"));
                         self.put(I::LoadName(all));
                         let n = self.name_const(*n);
@@ -666,7 +682,7 @@ impl<'a> Unit<'a> {
             }
             St::Pass | St::Global(_) => {}
             St::Nonlocal(names) => for n in names.iter() {
-                if self.cell(*n).is_none() {
+                if self.cell(*n).is_none() && !n.is("__class__") {
                     return Err(format!("line {}: no binding for nonlocal '{}' found", s.line, n.text()));
                 }
             },
@@ -1018,7 +1034,7 @@ impl<'a> Unit<'a> {
                 self.put(I::StoreSlot(keys));
                 self.put(I::LoadSlot(slot));
                 self.put(I::LoadSlot(keys));
-                self.put(I::MatchMap(first, items.len() as u32, fail));
+                self.put(I::MatchMap(first, fail));
                 for (i, (_, x)) in items.iter().enumerate() {
                     self.pattern(x, first + i as u32, fail)?;
                 }
@@ -1372,6 +1388,7 @@ pub fn compile_module(body: &[Stmt], file: &str, mode: &str) -> C<Code> {
     let scopes = crate::scope::scopes(body);
     let mut unit = Unit::new(&scopes, 0, leak(file), None, String::new())?;
     unit.shows = mode == "single";
+    unit.keeps_hints = crate::written::keeps_hints(body);
     match (mode, body) {
         ("eval", [Stmt { k: St::Expr(e), .. }]) => {
             unit.expr(e)?;

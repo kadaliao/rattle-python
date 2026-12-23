@@ -57,3 +57,25 @@ def get_ident():
 
 def get_native_id():
     return 1
+
+def start_new_thread(function, args=(), kwargs={}, /):
+    """Runs the function at once: threads run one after another in a compiled program."""
+    function(*args, **kwargs)
+    return 1
+
+start_new = start_new_thread
+
+def exit():
+    raise SystemExit
+
+def stack_size(size=0, /):
+    return 0
+
+def _count():
+    return 0
+
+def __getattr__(name):
+    if name == "_local":
+        from _threading_local import local
+        return local
+    raise AttributeError(f"module '_thread' has no attribute '{name}'")

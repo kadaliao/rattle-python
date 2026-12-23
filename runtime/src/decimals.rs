@@ -656,7 +656,7 @@ const METHODS: [(&str, Do); 92] = [
     })),
 ];
 
-const CONTEXT_METHODS: [(&str, Do); 22] = [
+const CONTEXT_METHODS: [(&str, Do); 23] = [
     ("divmod", Do::Own(|c| {
         check(c, &["a", "b"], 2)?;
         let ctx = context_of(&c.all[0])?;
@@ -681,6 +681,10 @@ const CONTEXT_METHODS: [(&str, Do); 22] = [
     ("minus", Do::One(|a, p, st| dec_plus(a, !a.neg, p, st))),
     ("plus", Do::One(|a, p, st| dec_plus(a, a.neg, p, st))),
     ("copy", Do::Own(copy)),
+    ("_apply", Do::Own(|c| {
+        check(c, &["a"], 1)?;
+        rounded_from(&context_of(&c.all[0])?, &give(operand(c.arg(1, "a"))?))
+    })),
     ("create_decimal", Do::Own(|c| {
         check(c, &["num"], 0)?;
         let ctx = context_of(&c.all[0])?;
