@@ -5,7 +5,7 @@ Python, implemented in [Rattle](https://github.com/anthropics/rattle), Anthropic
 - **It runs real Python**: classes, exceptions, generators, `async`, closures, decorators, `match`, metaclasses, big integers, `exec` and `eval`, and about 200 modules of the standard library.
 - **It passes 88% of CPython's own tests** for the language and for the modules that we have: 23,228 of the 26,388 that CPython 3.13 passes. [Below](#what-the-proof-says) is what that counts.
 - **It runs well-known packages unchanged**: Flask serves web pages, requests talks HTTP, and Jinja2, rich, Pygments, PyYAML, BeautifulSoup, click and 30 more print the same as in CPython, though not faster.
-- **It runs 35 programs of [pyperformance](https://github.com/python/pyperformance)**, Python's own benchmark suite, without changing a line. On average they're 4.0 to 4.4 times as fast as in CPython 3.10. Code whose types the compiler can work out gains the most: up to 37 times.
+- **It runs 35 programs of [pyperformance](https://github.com/python/pyperformance)**, Python's own benchmark suite, without changing a line. On average they're 4.1 to 4.4 times as fast as in CPython 3.10. Code whose types the compiler can work out gains the most: up to 36 times.
 - **The proof covers everything in the executable**, down to the memory allocator. No proof is written by hand. The compiler itself is proved too.
 
 [中文说明](README.zh-CN.md)
@@ -45,52 +45,52 @@ These are the unmodified programs, compiled with the proof. A time is that of on
 
 | Benchmark | Intel: compiled | Intel: CPython | AMD: compiled | AMD: CPython |
 |---|---|---|---|---|
-| `richards_super` | 3.60 (**37×** faster) | 132 | 3.15 (**34×** faster) | 108 |
-| `richards` | 3.35 (**32×** faster) | 109 | 2.83 (**32×** faster) | 90.0 |
-| `chaos` | 5.56 (**28×** faster) | 157 | 4.24 (**31×** faster) | 130 |
-| `float` | 7.97 (**21×** faster) | 165 | 4.15 (**29×** faster) | 119 |
-| `go` | 19.8 (**17×** faster) | 343 | 14.2 (**18×** faster) | 261 |
-| `raytrace` | 40.6 (**17×** faster) | 702 | 37.3 (**15×** faster) | 544 |
-| `nbody` | 15.3 (**13×** faster) | 200 | 11.4 (**13×** faster) | 148 |
-| `hexiom` | 1.34 (**10×** faster) | 13.6 | 0.987 (**11×** faster) | 10.6 |
-| `deepcopy_memo` | 0.0068 (**11×** faster) | 0.076 | 0.0057 (**10×** faster) | 0.057 |
-| `coroutines` | 6.27 (**7.6×** faster) | 48.0 | 4.54 (**7.9×** faster) | 35.6 |
-| `typing_runtime_protocols` | 0.086 (**8.7×** faster) | 0.752 | 0.095 (**6.1×** faster) | 0.583 |
-| `deltablue` | 1.78 (**6.4×** faster) | 11.4 | 1.58 (**5.8×** faster) | 9.14 |
-| `scimark_monte_carlo` | 22.0 (**7.5×** faster) | 165 | 21.9 (**5.6×** faster) | 123 |
-| `json_dumps` | 3.10 (**6.1×** faster) | 18.8 | 2.66 (**5.5×** faster) | 14.6 |
-| `comprehensions` | 0.0068 (**5.6×** faster) | 0.038 | 0.0058 (**5.3×** faster) | 0.030 |
-| `deepcopy` | 0.099 (**6.8×** faster) | 0.667 | 0.094 (**5.2×** faster) | 0.489 |
-| `fannkuch` | 155 (**4.6×** faster) | 713 | 108 (**5.2×** faster) | 556 |
-| `scimark_fft` | 101 (**5.8×** faster) | 587 | 90.1 (**5.2×** faster) | 464 |
-| `regex_effbot` | 0.918 (**4.6×** faster) | 4.20 | 0.685 (**5.1×** faster) | 3.53 |
-| `spectral_norm` | 46.3 (**4.9×** faster) | 227 | 37.6 (**4.8×** faster) | 182 |
-| `generators` | 17.6 (**4.5×** faster) | 79.3 | 12.5 (**4.7×** faster) | 58.5 |
-| `nqueens` | 28.6 (**5.4×** faster) | 154 | 26.4 (**4.5×** faster) | 119 |
-| `scimark_sor` | 57.4 (**5.1×** faster) | 291 | 55.5 (**4.2×** faster) | 234 |
-| `btree` | 1129 (**4.2×** faster) | 4741 | 1024 (**3.6×** faster) | 3701 |
-| `scimark_lu` | 52.3 (**4.6×** faster) | 240 | 51.6 (**3.6×** faster) | 187 |
-| `mdp` | 1584 (**3.0×** faster) | 4806 | 1274 (**3.1×** faster) | 3998 |
-| `scimark_sparse_mat_mult` | 2.18 (**3.6×** faster) | 7.84 | 1.75 (**3.1×** faster) | 5.50 |
-| `json_loads` | 0.013 (**2.9×** faster) | 0.037 | 0.0096 (**3.1×** faster) | 0.030 |
-| `deepcopy_reduce` | 0.0013 (**4.2×** faster) | 0.0054 | 0.0014 (**3.1×** faster) | 0.0043 |
-| `crypto_pyaes` | 58.2 (**3.0×** faster) | 172 | 49.0 (**2.8×** faster) | 135 |
-| `async_generators` | 228 (**2.7×** faster) | 620 | 173 (**2.8×** faster) | 478 |
-| `meteor_contest` | 73.9 (**2.3×** faster) | 168 | 55.5 (**2.2×** faster) | 124 |
-| `bpe_tokeniser` | 3483 (**2.3×** faster) | 8103 | 2893 (**2.1×** faster) | 6080 |
+| `richards_super` | 3.61 (**36×** faster) | 132 | 3.12 (**35×** faster) | 109 |
+| `chaos` | 5.56 (**28×** faster) | 158 | 4.07 (**32×** faster) | 130 |
+| `richards` | 3.37 (**33×** faster) | 110 | 2.80 (**31×** faster) | 86.7 |
+| `float` | 8.06 (**20×** faster) | 165 | 4.18 (**29×** faster) | 120 |
+| `go` | 19.7 (**17×** faster) | 344 | 14.2 (**19×** faster) | 270 |
+| `raytrace` | 39.3 (**18×** faster) | 692 | 36.8 (**15×** faster) | 552 |
+| `nbody` | 15.3 (**13×** faster) | 198 | 11.1 (**13×** faster) | 144 |
+| `hexiom` | 1.32 (**10×** faster) | 13.5 | 0.991 (**11×** faster) | 11.1 |
+| `deepcopy_memo` | 0.0069 (**11×** faster) | 0.076 | 0.0053 (**11×** faster) | 0.058 |
+| `coroutines` | 6.27 (**7.7×** faster) | 48.5 | 4.41 (**8.0×** faster) | 35.3 |
+| `typing_runtime_protocols` | 0.087 (**8.5×** faster) | 0.747 | 0.092 (**6.2×** faster) | 0.574 |
+| `scimark_monte_carlo` | 21.6 (**7.4×** faster) | 159 | 21.3 (**6.2×** faster) | 131 |
+| `scimark_fft` | 97.1 (**6.0×** faster) | 578 | 79.3 (**5.9×** faster) | 469 |
+| `deltablue` | 1.74 (**6.5×** faster) | 11.3 | 1.58 (**5.7×** faster) | 9.05 |
+| `json_dumps` | 3.12 (**5.9×** faster) | 18.6 | 2.65 (**5.5×** faster) | 14.7 |
+| `spectral_norm` | 47.1 (**4.8×** faster) | 225 | 34.3 (**5.4×** faster) | 184 |
+| `deepcopy` | 0.099 (**6.4×** faster) | 0.631 | 0.093 (**5.3×** faster) | 0.491 |
+| `fannkuch` | 151 (**4.7×** faster) | 713 | 107 (**5.2×** faster) | 561 |
+| `comprehensions` | 0.0068 (**5.7×** faster) | 0.038 | 0.0059 (**5.2×** faster) | 0.031 |
+| `regex_effbot` | 0.891 (**5.0×** faster) | 4.46 | 0.689 (**5.1×** faster) | 3.54 |
+| `nqueens` | 28.5 (**5.1×** faster) | 146 | 23.9 (**4.9×** faster) | 117 |
+| `generators` | 17.7 (**4.6×** faster) | 81.0 | 12.3 (**4.7×** faster) | 58.6 |
+| `scimark_sor` | 57.2 (**5.0×** faster) | 287 | 52.4 (**4.6×** faster) | 240 |
+| `btree` | 1102 (**4.0×** faster) | 4437 | 938 (**3.8×** faster) | 3590 |
+| `scimark_sparse_mat_mult` | 2.11 (**3.6×** faster) | 7.67 | 1.54 (**3.7×** faster) | 5.77 |
+| `scimark_lu` | 50.6 (**4.5×** faster) | 229 | 51.7 (**3.6×** faster) | 188 |
+| `deepcopy_reduce` | 0.0013 (**4.2×** faster) | 0.0055 | 0.0014 (**3.1×** faster) | 0.0044 |
+| `mdp` | 1378 (**3.6×** faster) | 4906 | 1271 (**3.1×** faster) | 3982 |
+| `json_loads` | 0.013 (**2.9×** faster) | 0.037 | 0.0095 (**3.1×** faster) | 0.029 |
+| `crypto_pyaes` | 57.1 (**2.9×** faster) | 166 | 45.8 (**3.0×** faster) | 135 |
+| `async_generators` | 226 (**2.8×** faster) | 622 | 173 (**2.8×** faster) | 476 |
+| `bpe_tokeniser` | 3427 (**2.4×** faster) | 8111 | 2844 (**2.2×** faster) | 6251 |
+| `meteor_contest` | 70.8 (**2.4×** faster) | 169 | 55.4 (**2.2×** faster) | 121 |
 | `logging_silent` | 0.0001 (**3.0×** faster) | 0.0003 | 0.0001 (**2.0×** faster) | 0.0002 |
-| `pyflate` | 522 (**1.9×** faster) | 1009 | 459 (**1.7×** faster) | 779 |
-| `tomli_loads` | 2083 (**2.1×** faster) | 4360 | 1985 (**1.7×** faster) | 3320 |
-| `decimal_pi` | 222 (**2.2×** faster) | 488 | 195 (**1.6×** faster) | 317 |
-| `pprint_safe_repr` | 840 (**1.8×** faster) | 1490 | 871 (**1.3×** faster) | 1135 |
-| `logging_format` | 0.011 (**1.5×** faster) | 0.016 | 0.0082 (**1.3×** faster) | 0.011 |
-| `logging_simple` | 0.0092 (**1.5×** faster) | 0.013 | 0.0073 (**1.3×** faster) | 0.0093 |
-| `pprint_pformat` | 1773 (**1.7×** faster) | 3024 | 1859 (**1.2×** faster) | 2323 |
-| `pidigits` | 332 (0.8×, slower) | 263 | 213 (same) | 209 |
-| `telco` | 9.28 (**1.1×** faster) | 10.00 | 9.35 (0.9×, slower) | 8.74 |
-| `genshi_text` | 55.1 (0.8×, slower) | 43.2 | 51.5 (0.6×, slower) | 32.3 |
-| `genshi_xml` | 167 (0.6×, slower) | 93.8 | 126 (0.6×, slower) | 72.2 |
-| **Geometric mean** | **4.4×** faster | | **4.0×** faster | |
+| `pyflate` | 514 (**2.0×** faster) | 1026 | 458 (**1.7×** faster) | 782 |
+| `tomli_loads` | 2059 (**2.1×** faster) | 4244 | 1944 (**1.6×** faster) | 3192 |
+| `decimal_pi` | 219 (**1.9×** faster) | 419 | 198 (**1.6×** faster) | 318 |
+| `pprint_safe_repr` | 856 (**1.7×** faster) | 1494 | 853 (**1.4×** faster) | 1186 |
+| `pprint_pformat` | 1769 (**1.7×** faster) | 3036 | 1815 (**1.3×** faster) | 2415 |
+| `logging_simple` | 0.0086 (**1.6×** faster) | 0.013 | 0.0076 (**1.2×** faster) | 0.0094 |
+| `logging_format` | 0.010 (**1.5×** faster) | 0.015 | 0.0084 (**1.2×** faster) | 0.010 |
+| `pidigits` | 338 (0.8×, slower) | 262 | 207 (same) | 205 |
+| `telco` | 9.40 (**1.1×** faster) | 10.0 | 9.29 (0.9×, slower) | 8.66 |
+| `genshi_text` | 55.3 (0.8×, slower) | 42.3 | 51.1 (0.6×, slower) | 32.8 |
+| `genshi_xml` | 160 (0.6×, slower) | 89.7 | 124 (0.6×, slower) | 73.0 |
+| **Geometric mean** | **4.4×** faster | | **4.1×** faster | |
 
 The table leaves out the programs of pyperformance that need big packages, such as Django and SQLAlchemy, or modules that we don't have. One more that we tried, `sqlglot_v2`, stops with an error in CPython 3.13 itself.
 

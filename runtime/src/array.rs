@@ -226,8 +226,16 @@ impl Array {
     fn shown(&self, bits: u64) -> V {
         match self.kind {
             Kind::Float => V::Float(f64::from_bits(bits)),
+            Kind::Char | Kind::Wide => self.shown_slow(bits),
+            _ => V::Int(bits as i64),
+        }
+    }
+
+    #[inline(never)]
+    fn shown_slow(&self, bits: u64) -> V {
+        match self.kind {
             Kind::Char => V::Str(Str::of_char(char_of(bits as u32))),
-            Kind::Wide if bits > i64::MAX as u64 => Big::from_u64(bits, false).into_v(),
+            _ if bits > i64::MAX as u64 => Big::from_u64(bits, false).into_v(),
             _ => V::Int(bits as i64),
         }
     }
@@ -246,6 +254,7 @@ impl Array {
         if self.size == 4 { (x as f32 as f64).to_bits() } else { x.to_bits() }
     }
 
+    #[inline(never)]
     fn kept_slow(&self, v: &V) -> R<u64> {
         if self.kind == Kind::Float {
             return Ok(self.float_bits(to_float(v)?));

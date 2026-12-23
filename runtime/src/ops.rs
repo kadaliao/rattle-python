@@ -140,7 +140,7 @@ pub fn mul_v(a: &V, b: &V) -> R<V> {
 #[inline(never)]
 pub fn binary(op: Op, a: &V, b: &V) -> R<V> {
     if is_object(a) || is_object(b) {
-        if let (Op::Add, V::Obj(o)) = (op, b) {
+        if let (Op::Add, V::Bytes(_) | V::ByteArray(_) | V::Inst(_), V::Obj(o)) = (op, a, b) {
             // Bytes take those of a memoryview or an array.
             if (o.as_view().is_some() || o.as_array().is_some()) && matches!(plain(a), V::Bytes(_) | V::ByteArray(_)) {
                 let mut all = bytes_of(a)?;
